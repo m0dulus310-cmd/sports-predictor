@@ -388,6 +388,98 @@ def test_predictions_log_roundtrip():
     print("  [OK] Predictions log save + result checking roundtrip verified")
 
 
+def test_basketball_database_and_box_scores():
+    """Test that basketball_matches table exists and has NBA games with box scores."""
+    db_path = os.path.join(project_root, "data", "matches.db")
+    from src.db.models import BasketballMatch, get_session
+
+    session = get_session(db_path)
+    total = session.query(BasketballMatch).count()
+    with_box = session.query(BasketballMatch).filter(
+        BasketballMatch.home_fg_pct.isnot(None),
+        BasketballMatch.home_rebounds.isnot(None),
+        BasketballMatch.home_assists.isnot(None),
+        BasketballMatch.home_turnovers.isnot(None),
+    ).count()
+    with_quarters = session.query(BasketballMatch).filter(
+        BasketballMatch.home_q1.isnot(None)
+    ).count()
+    session.close()
+
+    assert total > 0, "No basketball matches in database"
+    assert with_box > 0, "No basketball box score stats in database"
+    assert with_quarters > 0, "No basketball quarter scores in database"
+    print(f"  [OK] Basketball DB has {total} games ({with_box} w/ box scores, {with_quarters} w/ quarters)")
+
+
+def test_basketball_api_parser_and_rate_limit():
+    """Test API-Sports Basketball game/stats parser and 90/day quota limit."""
+    import tempfile
+    from src.core.settings import get_settings
+    from src.core.usage_tracker import ApiUsageTracker
+    from src.sports.basketball.collectors.api_basketball import parse_basketball_game
+
+    key = get_settings().get_basketball_api_key()
+    assert key and key != "your_basketball_api_key_here"
+
+    sample_game = {
+        "id": 400924,
+        "date": "2024-06-18T00:30:00+00:00",
+        "stage": None,
+        "league": {"id": 12, "name": "NBA", "season": "2023-2024"},
+        "teams": {
+            "home": {"id": 133, "name": "Boston Celtics"},
+            "away": {"id": 138, "name": "LA Clippers"},
+        },
+        "scores": {
+            "home": {"quarter_1": 28, "quarter_2": 39, "quarter_3": 19, "quarter_4": 20, "over_time": None, "total": 106},
+            "away": {"quarter_1": 18, "quarter_2": 28, "quarter_3": 21, "quarter_4": 21, "over_time": None, "total": 88},
+        },
+    }
+    sample_stats = [
+        {
+            "game": {"id": 400924},
+            "team": {"id": 133},
+            "field_goals": {"total": 38, "attempts": 89, "percentage": 42},
+            "threepoint_goals": {"total": 13, "attempts": 39, "percentage": 33},
+            "freethrows_goals": {"total": 17, "attempts": 20, "percentage": 85},
+            "rebounds": {"total": 51, "offence": 15, "defense": 36},
+            "assists": 25,
+            "steals": 9,
+            "blocks": 2,
+            "turnovers": 9,
+            "personal_fouls": 15,
+        },
+        {
+            "game": {"id": 400924},
+            "team": {"id": 138},
+            "field_goals": {"total": 34, "attempts": 78, "percentage": 44},
+            "threepoint_goals": {"total": 11, "attempts": 37, "percentage": 29},
+            "freethrows_goals": {"total": 7, "attempts": 13, "percentage": 53},
+            "rebounds": {"total": 35, "offence": 7, "defense": 28},
+            "assists": 18,
+            "steals": 4,
+            "blocks": 4,
+            "turnovers": 13,
+            "personal_fouls": 20,
+        },
+    ]
+    parsed = parse_basketball_game(sample_game, sample_stats)
+    assert parsed["home_team"] == "Boston Celtics"
+    assert parsed["away_team"] == "Los Angeles Clippers"
+    assert parsed["home_score"] == 106 and parsed["away_score"] == 88
+    assert parsed["home_q1"] == 28 and parsed["away_q4"] == 21
+    assert parsed["home_fg_pct"] == 0.42 and parsed["home_rebounds"] == 51
+    assert parsed["away_turnovers"] == 13
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tracker = ApiUsageTracker(os.path.join(tmpdir, "bball_usage.json"), daily_limit=90)
+        assert tracker.can_make_request(90) is True
+        tracker.record_request(90)
+        assert tracker.can_make_request(1) is False
+    print("  [OK] Basketball API parser, team normalization, and 90/day cap verified")
+
+
 def main():
     """Run all tests."""
     print("="*60)
@@ -408,6 +500,8 @@ def main():
         ("API Odds Parsing & Rate Limit", test_api_odds_parsing_and_rate_limit),
         ("Value Backtest Output", test_value_backtest_output),
         ("Predictions Log Roundtrip", test_predictions_log_roundtrip),
+        ("Basketball Database & Box Scores", test_basketball_database_and_box_scores),
+        ("Basketball API Parser & Rate Limit", test_basketball_api_parser_and_rate_limit),
     ]
     
     passed = 0

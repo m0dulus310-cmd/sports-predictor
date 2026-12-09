@@ -171,6 +171,94 @@ class PredictionLog(Base):
         return f"<PredictionLog {self.bet_type}: {self.pick} ({self.status})>"
 
 
+class BasketballMatch(Base):
+    __tablename__ = 'basketball_matches'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    external_id = Column(String(100), unique=True, nullable=False, index=True)
+    league = Column(String(50), nullable=False, index=True)
+    season = Column(String(20), nullable=False, index=True)
+    season_type = Column(String(30))  # Regular Season, Playoffs, etc.
+    match_date = Column(Date, nullable=False, index=True)
+    match_time = Column(String(10))
+    home_team = Column(String(100), nullable=False)
+    away_team = Column(String(100), nullable=False)
+
+    # Final score (no draws in basketball; OT decides winner)
+    home_score = Column(Integer)
+    away_score = Column(Integer)
+    result = Column(String(1))  # H or A
+
+    # Points per quarter + overtime
+    home_q1 = Column(Integer)
+    home_q2 = Column(Integer)
+    home_q3 = Column(Integer)
+    home_q4 = Column(Integer)
+    home_ot = Column(Integer)
+    away_q1 = Column(Integer)
+    away_q2 = Column(Integer)
+    away_q3 = Column(Integer)
+    away_q4 = Column(Integer)
+    away_ot = Column(Integer)
+
+    # Team box score stats - Home
+    home_fgm = Column(Integer)
+    home_fga = Column(Integer)
+    home_fg_pct = Column(Float)
+    home_3pm = Column(Integer)
+    home_3pa = Column(Integer)
+    home_3p_pct = Column(Float)
+    home_ftm = Column(Integer)
+    home_fta = Column(Integer)
+    home_ft_pct = Column(Float)
+    home_off_rebounds = Column(Integer)
+    home_def_rebounds = Column(Integer)
+    home_rebounds = Column(Integer)
+    home_assists = Column(Integer)
+    home_turnovers = Column(Integer)
+    home_steals = Column(Integer)
+    home_blocks = Column(Integer)
+    home_fouls = Column(Integer)
+
+    # Team box score stats - Away
+    away_fgm = Column(Integer)
+    away_fga = Column(Integer)
+    away_fg_pct = Column(Float)
+    away_3pm = Column(Integer)
+    away_3pa = Column(Integer)
+    away_3p_pct = Column(Float)
+    away_ftm = Column(Integer)
+    away_fta = Column(Integer)
+    away_ft_pct = Column(Float)
+    away_off_rebounds = Column(Integer)
+    away_def_rebounds = Column(Integer)
+    away_rebounds = Column(Integer)
+    away_assists = Column(Integer)
+    away_turnovers = Column(Integer)
+    away_steals = Column(Integer)
+    away_blocks = Column(Integer)
+    away_fouls = Column(Integer)
+
+    # Odds placeholders for later value-analysis stage
+    home_odds = Column(Float)
+    away_odds = Column(Float)
+    spread_line = Column(Float)
+    total_line = Column(Float)
+    over_odds = Column(Float)
+    under_odds = Column(Float)
+
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    __table_args__ = (
+        UniqueConstraint('external_id', name='uq_bball_match_external_id'),
+        Index('ix_bball_match_date_teams', 'match_date', 'home_team', 'away_team'),
+    )
+
+    def __repr__(self):
+        return f"<BasketballMatch {self.home_team} vs {self.away_team} on {self.match_date}>"
+
+
 def ensure_schema(engine):
     """Add any new columns to existing SQLite tables without losing data."""
     expected_columns = {
@@ -190,6 +278,11 @@ def ensure_schema(engine):
             "value_edge": "FLOAT",
             "is_value": "INTEGER DEFAULT 0",
             "profit": "FLOAT",
+        },
+        "basketball_matches": {
+            "season_type": "VARCHAR(30)",
+            "home_ot": "INTEGER",
+            "away_ot": "INTEGER",
         },
     }
     with engine.begin() as conn:

@@ -63,10 +63,14 @@ class Settings(BaseSettings):
     def get_basketball_api_key(self) -> str:
         key = self.BASKETBALL_API_KEY
         if not key or key == "your_basketball_api_key_here":
-            raise ValueError(
-                "BASKETBALL_API_KEY is not set. "
-                "Get a key from your basketball data provider and add it to your .env file."
-            )
+            # API-Sports shares the same API key across sports if BASKETBALL_API_KEY isn't set separately
+            try:
+                return self.get_football_api_key()
+            except ValueError:
+                raise ValueError(
+                    "BASKETBALL_API_KEY is not set. "
+                    "Add BASKETBALL_API_KEY (or your API-Sports FOOTBALL_API_KEY) to your .env file."
+                )
         return key
     
     def get_american_football_api_key(self) -> str:

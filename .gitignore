@@ -25,6 +25,8 @@ Thumbs.db
 
 # Data files (large CSVs, databases)
 data/*.csv
+data/basketball/
+data/*api_usage.json
 data/*.db
 data/*.sqlite
 data/*.parquet

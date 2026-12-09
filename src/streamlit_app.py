@@ -11,7 +11,7 @@ import plotly.graph_objects as go
 project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, project_root)
 
-from src.db.models import Match, TeamMatchStats, PredictionLog, get_session, init_db
+from src.db.models import Match, BasketballMatch, TeamMatchStats, PredictionLog, get_session, init_db
 from sports.football.backtest.predict import BacktestEngine, get_calibrated_prob
 from sports.football.picks.top_picks import find_top_picks, load_backtest_results
 from sports.football.value.analysis import (
@@ -755,11 +755,97 @@ def render_match_predictor_page():
     if sport == "Football":
         render_football_match_predictor()
     elif sport == "Basketball":
-        st.info("🏀 **Basketball - Not set up yet.** Data download, stats, and accuracy tests are coming.")
+        render_basketball_match_predictor()
     elif sport == "American Football":
         st.info("🏈 **American Football - Not set up yet.** Data download, stats, and accuracy tests are coming.")
     
     render_disclaimer()
+
+
+def render_basketball_match_predictor():
+    db_path = get_db_path()
+    session = get_session(db_path)
+
+    leagues = session.query(BasketballMatch.league).distinct().all()
+    league_names = sorted([l[0] for l in leagues if l[0]])
+
+    if not league_names:
+        st.warning("No basketball data downloaded yet. Run `python src/download_basketball.py --import-csv`.")
+        session.close()
+        return
+
+    selected_league = st.selectbox("🏆 League", league_names, key="bball_league")
+
+    home_q = session.query(BasketballMatch.home_team).filter(BasketballMatch.league == selected_league).distinct().all()
+    away_q = session.query(BasketballMatch.away_team).filter(BasketballMatch.league == selected_league).distinct().all()
+    team_names = sorted({t[0] for t in home_q} | {t[0] for t in away_q})
+
+    if not team_names:
+        st.warning(f"No teams found for {selected_league}")
+        session.close()
+        return
+
+    col1, col2 = st.columns(2)
+    with col1:
+        home_team = st.selectbox("🏠 Home Team", team_names, key="bball_home")
+    with col2:
+        available_away = [t for t in team_names if t != home_team]
+        away_team = st.selectbox("✈️ Away Team", available_away, key="bball_away")
+
+    st.info(
+        "🏀 **Basketball Stage 1 (Setup & Data Only):** League, teams, scores, quarter scores, and box scores are loaded. "
+        "Rolling stats and predictions will be added in Stage 2."
+    )
+
+    def _render_last5(team_name: str):
+        games = (
+            session.query(BasketballMatch)
+            .filter(
+                BasketballMatch.league == selected_league,
+                (BasketballMatch.home_team == team_name) | (BasketballMatch.away_team == team_name),
+                BasketballMatch.home_score.isnot(None),
+            )
+            .order_by(BasketballMatch.match_date.desc())
+            .limit(5)
+            .all()
+        )
+        st.markdown(f"#### {team_name} — Last 5 Completed Games")
+        if not games:
+            st.write("No completed games found.")
+            return
+        rows = []
+        for g in games:
+            is_h = g.home_team == team_name
+            opp = g.away_team if is_h else g.home_team
+            pts_for = g.home_score if is_h else g.away_score
+            pts_ag = g.away_score if is_h else g.home_score
+            wl = "W" if pts_for > pts_ag else "L"
+            q_str = (
+                f"{g.home_q1}-{g.home_q2}-{g.home_q3}-{g.home_q4}"
+                if is_h and g.home_q1 is not None
+                else (f"{g.away_q1}-{g.away_q2}-{g.away_q3}-{g.away_q4}" if not is_h and g.away_q1 is not None else "N/A")
+            )
+            fg = g.home_fg_pct if is_h else g.away_fg_pct
+            reb = g.home_rebounds if is_h else g.away_rebounds
+            ast = g.home_assists if is_h else g.away_assists
+            tov = g.home_turnovers if is_h else g.away_turnovers
+            rows.append({
+                "Date": str(g.match_date),
+                "Season": g.season,
+                "Venue": "Home" if is_h else "Away",
+                "Opponent": opp,
+                "Score": f"{pts_for}-{pts_ag} ({wl})",
+                "Quarters": q_str,
+                "FG%": f"{fg:.1%}" if fg is not None else "N/A",
+                "REB": reb if reb is not None else "N/A",
+                "AST": ast if ast is not None else "N/A",
+                "TOV": tov if tov is not None else "N/A",
+            })
+        st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+
+    _render_last5(home_team)
+    _render_last5(away_team)
+    session.close()
 
 def render_football_match_predictor():
     db_path = get_db_path()

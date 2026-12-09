@@ -28,7 +28,9 @@ sportizzy/
 │   │   │   ├── stats/      # Team statistics computation
 │   │   │   ├── backtest/   # Historical accuracy testing
 │   │   │   └── picks/      # Top pick selection
-│   │   ├── basketball/     # Future: basketball module
+│   │   ├── basketball/     # Basketball (NBA) - Stage 1: setup & data
+│   │   │   ├── collectors/ # API-Sports Basketball v1 client
+│   │   │   └── importers/  # Open NBA CSV importer + team name normalization
 │   │   └── american_football/  # Future: NFL module
 │   ├── db/                 # Database models (shared)
 │   └── download_data.py    # Entry point for data collection
@@ -139,6 +141,10 @@ streamlit run src/streamlit_app.py
 python -m src.sports.football.stats.compute_stats --team "Arsenal"
 python src/sports/football/stats/validate_stats.py --team "Arsenal"
 python src/sports/football/stats/validate_stats.py --quality
+
+# Basketball (Stage 1: Setup & Data)
+python src/download_basketball.py --import-csv --enrich-quarters --import-api-2024
+python src/download_basketball.py --summary
 ```
 
 ## Data Sources
