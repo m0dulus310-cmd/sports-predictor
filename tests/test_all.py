@@ -166,6 +166,228 @@ def test_no_future_leakage():
     return True
 
 
+def test_implied_prob_and_margin_removal():
+    """Test implied probability conversion, margin removal, and Double Chance math."""
+    from src.sports.football.value.analysis import (
+        odds_to_implied_prob,
+        remove_margin,
+        bookmaker_probs_match_winner,
+        bookmaker_probs_over_under,
+        bookmaker_probs_btts,
+        bookmaker_probs_double_chance,
+        compute_double_chance_odds,
+    )
+
+    assert abs(odds_to_implied_prob(2.0) - 0.5) < 1e-6
+    assert odds_to_implied_prob(1.0) is None
+
+    norm = remove_margin([0.55, 0.30, 0.20])
+    assert abs(sum(norm) - 1.0) < 1e-6
+
+    mw = bookmaker_probs_match_winner(2.0, 3.5, 4.0)
+    assert abs(sum(mw) - 1.0) < 1e-6
+
+    ou = bookmaker_probs_over_under(1.90, 1.95)
+    assert abs(sum(ou) - 1.0) < 1e-6
+
+    btts = bookmaker_probs_btts(1.80, 2.00)
+    assert abs(sum(btts) - 1.0) < 1e-6
+
+    dc = bookmaker_probs_double_chance(2.0, 3.5, 4.0)
+    # P(1X) + P(A) must equal 1.0 (not halved!)
+    assert abs((dc[0] + mw[2]) - 1.0) < 1e-6
+    assert abs((dc[1] + mw[0]) - 1.0) < 1e-6
+    assert abs((dc[2] + mw[1]) - 1.0) < 1e-6
+
+    dc_1x, dc_x2, dc_12 = compute_double_chance_odds(2.0, 3.5, 4.0)
+    assert dc_1x > 1.0 and dc_x2 > 1.0 and dc_12 > 1.0
+    print("  [OK] Implied probability and margin removal verified for all 4 bet types")
+
+
+def test_value_pick_threshold():
+    """Test value edge calculation and 5% threshold qualification."""
+    from src.sports.football.value.analysis import is_value_pick, value_edge
+
+    assert abs(value_edge(0.60, 0.52) - 0.08) < 1e-6
+    assert is_value_pick(0.60, 0.52) is True
+    assert is_value_pick(0.54, 0.52) is False
+    assert is_value_pick(0.60, None) is False
+    print("  [OK] Value pick threshold verified")
+
+
+def test_api_odds_parsing_and_rate_limit():
+    """Test API-Football /odds parser for all 4 bet types and 90/day rate limit."""
+    import tempfile
+    from src.sports.football.collectors.api_football import parse_odds_response
+    from src.download_upcoming import ApiUsageTracker
+
+    sample_payload = [
+        {
+            "fixture": {"id": 999001},
+            "bookmakers": [
+                {
+                    "id": 8,
+                    "name": "Bet365",
+                    "bets": [
+                        {
+                            "id": 1,
+                            "name": "Match Winner",
+                            "values": [
+                                {"value": "Home", "odd": "1.85"},
+                                {"value": "Draw", "odd": "3.60"},
+                                {"value": "Away", "odd": "4.20"},
+                            ],
+                        },
+                        {
+                            "id": 12,
+                            "name": "Double Chance",
+                            "values": [
+                                {"value": "Home/Draw", "odd": "1.22"},
+                                {"value": "Draw/Away", "odd": "1.90"},
+                                {"value": "Home/Away", "odd": "1.28"},
+                            ],
+                        },
+                        {
+                            "id": 5,
+                            "name": "Goals Over/Under",
+                            "values": [
+                                {"value": "Over 2.5", "odd": "1.95"},
+                                {"value": "Under 2.5", "odd": "1.85"},
+                            ],
+                        },
+                        {
+                            "id": 8,
+                            "name": "Both Teams Score",
+                            "values": [
+                                {"value": "Yes", "odd": "1.75"},
+                                {"value": "No", "odd": "2.05"},
+                            ],
+                        },
+                    ],
+                }
+            ],
+        }
+    ]
+    parsed = parse_odds_response(sample_payload)
+    assert "999001" in parsed
+    o = parsed["999001"]
+    assert o["home_odds"] == 1.85
+    assert o["dc_1x_odds"] == 1.22
+    assert o["over_25_odds"] == 1.95
+    assert o["btts_yes_odds"] == 1.75
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        usage_file = os.path.join(tmpdir, "usage.json")
+        tracker = ApiUsageTracker(usage_file=usage_file, daily_limit=90)
+        assert tracker.can_make_request(90) is True
+        tracker.record_request(90)
+        assert tracker.can_make_request(1) is False
+        assert tracker.get_remaining() == 0
+    print("  [OK] API odds parsing and 90/day rate limit verified")
+
+
+def test_value_backtest_output():
+    """Test that backtest_results.json includes calibration and honest value backtest P&L."""
+    import json
+    results_path = os.path.join(project_root, "results", "backtest_results.json")
+    with open(results_path) as f:
+        data = json.load(f)
+
+    assert "calibration" in data, "Missing calibration in backtest_results.json"
+    assert "value_backtest" in data, "Missing value_backtest in backtest_results.json"
+    vb = data["value_backtest"]["summary"]
+    assert "qualified_value_picks" in vb
+    assert "betting_on_everything" in vb
+    assert vb["betting_on_everything"]["bets"] > 0
+    print(
+        f"  [OK] Value backtest present: Qualified Value {vb['qualified_value_picks']['bets']} bets "
+        f"({vb['qualified_value_picks']['profit']:+.2f}u) vs Everything {vb['betting_on_everything']['bets']} bets "
+        f"({vb['betting_on_everything']['profit']:+.2f}u)"
+    )
+
+
+def test_predictions_log_roundtrip():
+    """Test saving predictions before a match and checking results afterwards."""
+    import tempfile
+    from datetime import timedelta
+    from src.db.models import Match, init_db, get_session
+    from src.sports.football.backtest.predict import BacktestEngine
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+        db_path = os.path.join(tmpdir, "test.db")
+        engine = init_db(db_path)
+        sess = get_session(db_path)
+        tomorrow = date.today() + timedelta(days=1)
+        m = Match(
+            external_id="test_future_1",
+            league="Premier League",
+            season="2026",
+            match_date=tomorrow,
+            home_team="Arsenal",
+            away_team="Chelsea",
+            home_odds=2.0,
+            draw_odds=3.5,
+            away_odds=3.8,
+            dc_1x_odds=1.28,
+        )
+        sess.add(m)
+        sess.commit()
+        match_id = m.id
+        sess.close()
+        sess.get_bind().dispose()
+
+        eng = BacktestEngine(db_path)
+        saved = eng.save_predictions(
+            [
+                {
+                    "match_id": match_id,
+                    "match": "Arsenal vs Chelsea",
+                    "date": str(tomorrow),
+                    "type": "double_chance",
+                    "pick": "1X",
+                    "confidence": 0.65,
+                    "tested_accuracy": 0.72,
+                    "sample_size": 100,
+                    "odds": 1.28,
+                    "model_prob": 0.74,
+                    "bookmaker_prob": 0.68,
+                    "value_edge": 0.06,
+                    "is_value": True,
+                    "reasons": ["Strong home form"],
+                }
+            ],
+            prediction_date=date.today(),
+        )
+        assert saved == 1
+
+        # Match has not finished yet -> check_predictions resolves 0
+        before = eng.check_predictions()
+        assert before["checked"] == 0
+        assert before["running_summary"]["pending"] == 1
+
+        # Simulate match finishing 2-1 (Arsenal wins -> 1X wins)
+        sess2 = get_session(db_path)
+        m_done = sess2.query(Match).filter(Match.id == match_id).first()
+        m_done.home_score = 2
+        m_done.away_score = 1
+        m_done.result = "H"
+        sess2.commit()
+        sess2.close()
+        sess2.get_bind().dispose()
+
+        after = eng.check_predictions()
+        assert after["checked"] == 1
+        assert after["correct"] == 1
+        assert abs(after["profit"] - 0.28) < 1e-4
+        assert after["running_summary"]["overall_accuracy"] == 1.0
+        eng.session.get_bind().dispose()
+        eng.predictor.session.get_bind().dispose()
+        eng.close()
+        engine.dispose()
+
+    print("  [OK] Predictions log save + result checking roundtrip verified")
+
+
 def main():
     """Run all tests."""
     print("="*60)
@@ -181,6 +403,11 @@ def main():
         ("Stats Validation", test_stats_validation),
         ("Backtest Runs", test_backtest_runs),
         ("No Future Leakage", test_no_future_leakage),
+        ("Implied Prob & Margin Removal", test_implied_prob_and_margin_removal),
+        ("Value Pick Threshold", test_value_pick_threshold),
+        ("API Odds Parsing & Rate Limit", test_api_odds_parsing_and_rate_limit),
+        ("Value Backtest Output", test_value_backtest_output),
+        ("Predictions Log Roundtrip", test_predictions_log_roundtrip),
     ]
     
     passed = 0

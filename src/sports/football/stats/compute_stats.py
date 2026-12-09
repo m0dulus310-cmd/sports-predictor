@@ -359,7 +359,34 @@ class TeamStatsCalculator:
         
         self.session.commit()
         print(f"\nDone! Processed: {processed}, Skipped (already had stats): {skipped}")
+        self.compute_upcoming_team_stats()
         return processed, skipped
+
+    def compute_upcoming_team_stats(self) -> int:
+        """Compute or refresh stats for upcoming (unfinished) matches using prior completed matches."""
+        upcoming_matches = self.session.query(Match).filter(
+            Match.home_score.is_(None),
+            Match.away_score.is_(None),
+            Match.match_date.isnot(None)
+        ).order_by(Match.match_date).all()
+
+        if not upcoming_matches:
+            return 0
+
+        updated = 0
+        for match in upcoming_matches:
+            self.session.query(TeamMatchStats).filter(
+                TeamMatchStats.match_id == match.id
+            ).delete()
+            home_stats, away_stats = self.compute_team_stats_for_match(match)
+            if home_stats and away_stats:
+                self.session.add(home_stats)
+                self.session.add(away_stats)
+                updated += 1
+
+        self.session.commit()
+        print(f"Computed stats for {updated} upcoming matches")
+        return updated
     
     def get_team_latest_stats(self, team_name: str) -> Optional[TeamMatchStats]:
         """Get the most recent stats for a team."""

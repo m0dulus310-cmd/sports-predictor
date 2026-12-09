@@ -11,9 +11,15 @@ import plotly.graph_objects as go
 project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, project_root)
 
-from src.db.models import Match, TeamMatchStats, get_session, init_db
-from sports.football.backtest.predict import BacktestEngine
+from src.db.models import Match, TeamMatchStats, PredictionLog, get_session, init_db
+from sports.football.backtest.predict import BacktestEngine, get_calibrated_prob
 from sports.football.picks.top_picks import find_top_picks, load_backtest_results
+from sports.football.value.analysis import (
+    VALUE_THRESHOLD,
+    get_pick_odds_and_bookmaker_prob,
+    is_value_pick,
+    value_edge,
+)
 
 # Page config
 st.set_page_config(
@@ -149,15 +155,26 @@ def render_header():
 def render_sidebar():
     with st.sidebar:
         st.header("📊 Navigation")
-        page = st.radio("Go to", ["🏠 Home - Top Picks", "🏟️ Team Stats", "📈 Accuracy Report", "🎯 Match Predictor", "🔄 Refresh Data"])
+        page = st.radio(
+            "Go to",
+            [
+                "🏠 Home - Top Picks",
+                "🏟️ Team Stats",
+                "📈 Accuracy Report",
+                "📋 Predictions Log",
+                "🎯 Match Predictor",
+                "🔄 Refresh Data",
+            ],
+        )
         
         st.markdown("---")
         st.subheader("ℹ️ About")
         st.markdown("""
         This app uses historical match data to:
         - Compute team stats (form, shots, goals)
-        - Backtest prediction accuracy
-        - Show only picks that beat the baseline
+        - Backtest accuracy & profit against bookmaker odds
+        - Highlight value picks where our model sees a higher chance
+        - Track real forward-test predictions over time
         """)
         
         st.markdown("---")
@@ -170,58 +187,86 @@ def render_sidebar():
 # PAGE: HOME - TOP PICKS
 # ============================================================
 def render_home_page():
-    st.header("🏠 Top 5 Qualified Picks")
-    
+    st.header("🏠 Top 5 Qualified Picks (Ranked by Value)")
+
+    st.info(
+        "**How Value Picks work (in plain English):** Winning a lot of bets isn't enough if the bookmaker's odds are too short. "
+        "We remove the bookmaker's profit margin to get their implied probability, then compare it with our model's calibrated chance. "
+        "A pick is marked as a **Value Pick** only if our model's chance is at least **5 percentage points higher** than the bookmaker's."
+    )
+
     backtest_data = load_backtest_results()
     if not backtest_data:
         st.warning("No backtest results found. Run the backtest first:")
-        st.code("python src/sports/football/backtest/predict.py --test-start 2024-12-01")
+        st.code("python src/sports/football/backtest/predict.py --test-start 2024-01-01")
         render_disclaimer()
         return
-    
-    # Get qualified bet types
+
     results = backtest_data.get("results", {})
     qualified_types = {k for k, v in results.items() if v.get("qualified", False)}
-    
+
     if not qualified_types:
         st.info("No bet types currently qualify at 60%+ accuracy with edge over baseline.")
         st.markdown("Run the backtest to update qualifications.")
         render_disclaimer()
         return
-    
-    # Get picks
+
+    value_only = st.checkbox("Show only Value Picks (model chance 5%+ higher than bookmaker)", value=False)
+
     db_path = get_db_path()
-    picks = find_top_picks(db_path, days_ahead=7)
-    
+    picks = find_top_picks(db_path, days_ahead=7, log_predictions=True, value_only=value_only)
+
     if not picks:
-        # Show diagnostic info
-        st.info("No upcoming matches with enough data for qualified bet types.")
-        render_diagnostic_info(db_path, backtest_data)
+        if value_only:
+            st.warning("No upcoming qualified picks currently beat the bookmaker's probability by 5% or more.")
+        else:
+            st.info("No upcoming matches with enough data for qualified bet types.")
+            render_diagnostic_info(db_path, backtest_data)
         render_disclaimer()
         return
-    
-    # Display picks
+
     for i, pick in enumerate(picks, 1):
         with st.container():
-            st.markdown(f'<div class="pick-card">', unsafe_allow_html=True)
-            
+            st.markdown('<div class="pick-card">', unsafe_allow_html=True)
+
             col1, col2 = st.columns([3, 1])
             with col1:
-                st.markdown(f'<div class="pick-header">{i}. {pick["date"]} — {pick["match"]}</div>', unsafe_allow_html=True)
+                time_str = f" {pick['time']}" if pick.get("time") else ""
+                league_str = f" · {pick['league']}" if pick.get("league") else ""
+                st.markdown(f'<div class="pick-header">{i}. {pick["date"]}{time_str} — {pick["match"]}{league_str}</div>', unsafe_allow_html=True)
                 st.markdown(f'<div class="pick-meta"><strong>Pick:</strong> {pick["pick"]} ({pick["type"].replace("_", " ").title()})</div>', unsafe_allow_html=True)
             with col2:
-                st.metric("Confidence", f"{pick['confidence']:.0%}")
-            
-            st.markdown(f'<div class="pick-meta"><strong>Tested Accuracy:</strong> {pick["tested_accuracy"]:.1%} ({pick["sample_size"]} matches)</div>', unsafe_allow_html=True)
-            
+                if pick.get("is_value"):
+                    st.markdown('<span class="qualified-badge">💎 VALUE PICK</span>', unsafe_allow_html=True)
+                elif pick.get("bookmaker_prob") is not None:
+                    st.markdown('<span class="not-qualified-badge">⚠️ NO VALUE EDGE</span>', unsafe_allow_html=True)
+                else:
+                    st.caption("Odds not fetched yet")
+
+            m1, m2, m3, m4 = st.columns(4)
+            with m1:
+                st.metric("Bookmaker Odds", f"{pick['odds']:.2f}" if pick.get("odds") else "N/A")
+            with m2:
+                st.metric("Model Chance", f"{pick.get('model_prob', pick['confidence']):.1%}")
+            with m3:
+                bm_p = pick.get("bookmaker_prob")
+                st.metric("Bookmaker Chance", f"{bm_p:.1%}" if bm_p is not None else "N/A")
+            with m4:
+                edge = pick.get("value_edge")
+                st.metric("Value Edge", f"{edge:+.1%}" if edge is not None else "N/A")
+
+            st.markdown(
+                f'<div class="pick-meta"><strong>Tested Accuracy:</strong> {pick["tested_accuracy"]:.1%} ({pick["sample_size"]} historical matches)</div>',
+                unsafe_allow_html=True,
+            )
+
             st.markdown("**Why this pick:**")
-            st.markdown('<div class="reason-list">', unsafe_allow_html=True)
             for reason in pick["reasons"]:
                 st.markdown(f"• {reason}")
+
             st.markdown('</div>', unsafe_allow_html=True)
-            
-            st.markdown('</div>', unsafe_allow_html=True)
-    
+
+    st.caption("Picks shown above are automatically saved to the Predictions Log before kickoff for honest forward testing.")
     render_disclaimer()
 
 def render_diagnostic_info(db_path, backtest_data):
@@ -529,7 +574,168 @@ def render_accuracy_page():
         st.success(f"✅ **Qualified bet types:** {', '.join(q.replace('_', ' ').title() for q in qualified)}")
     else:
         st.error("❌ No bet types currently qualify")
-    
+
+    # Value & Profit Backtest Section
+    value_bt = backtest_data.get("value_backtest")
+    if value_bt:
+        st.markdown("---")
+        st.subheader("💰 Value & Profit Backtest (Does It Beat Bookmaker Odds?)")
+        st.markdown(
+            "Tested on past matches that had real CSV bookmaker odds, using **only earlier matches** to estimate our model's probabilities "
+            "(1 unit flat bet per pick, value threshold = +5% above margin-free bookmaker probability):"
+        )
+
+        vb_summary = value_bt.get("summary", {})
+        c1, c2, c3, c4 = st.columns(4)
+        cards = [
+            (c1, "Qualified Value Picks", vb_summary.get("qualified_value_picks", {})),
+            (c2, "All Qualified Picks", vb_summary.get("qualified_all_picks", {})),
+            (c3, "All Value Picks", vb_summary.get("all_value_picks", {})),
+            (c4, "Betting on Everything", vb_summary.get("betting_on_everything", {})),
+        ]
+        for col, title, stats in cards:
+            with col:
+                bets = stats.get("bets", 0)
+                wr = stats.get("win_rate", 0.0)
+                prof = stats.get("profit", 0.0)
+                roi = stats.get("roi", 0.0)
+                st.markdown(f"**{title}**")
+                st.metric("Bets / Win Rate", f"{bets} ({wr:.1%})")
+                st.metric("Profit / Loss", f"{prof:+.2f} u", delta=f"{roi:+.1%} ROI")
+
+        qv = vb_summary.get("qualified_value_picks", {})
+        ev = vb_summary.get("betting_on_everything", {})
+        if qv.get("bets", 0) == 0:
+            st.info("No qualified value picks were triggered in this test period.")
+        elif qv.get("profit", 0) > 0:
+            st.success(
+                f"In this backtest, **Qualified Value Picks** returned **{qv['profit']:+.2f} units** "
+                f"({qv['roi']:+.1%} ROI) across {qv['bets']} bets, vs **{ev.get('profit', 0):+.2f} units** "
+                f"when betting on everything. Still, treat past results cautiously and wait for forward-test proof."
+            )
+        else:
+            st.warning(
+                f"**Honest result:** Even **Qualified Value Picks** lost **{abs(qv.get('profit', 0)):.2f} units** "
+                f"({qv.get('roi', 0):+.1%} ROI, {qv.get('win_rate', 0):.1%} win rate over {qv.get('bets', 0)} bets) — "
+                f"compared with **{ev.get('profit', 0):+.2f} units** ({ev.get('roi', 0):+.1%} ROI) when betting on everything. "
+                "Bookmaker odds are already very sharp, so this simple model does **not** beat them yet."
+            )
+
+        by_type = value_bt.get("by_type", {})
+        bt_rows = []
+        for bt, info in by_type.items():
+            if info.get("odds_available", 0) == 0:
+                bt_rows.append({
+                    "Bet Type": bt.replace("_", " ").title(),
+                    "Odds Coverage": "0 (no CSV odds)",
+                    "All Bets": "—",
+                    "All P&L (ROI)": "—",
+                    "Value Bets": "—",
+                    "Value P&L (ROI)": "—",
+                })
+            else:
+                ab = info["all_bets"]
+                vb = info["value_bets"]
+                bt_rows.append({
+                    "Bet Type": bt.replace("_", " ").title(),
+                    "Odds Coverage": str(info["odds_available"]),
+                    "All Bets": f"{ab['bets']} ({ab['win_rate']:.1%})",
+                    "All P&L (ROI)": f"{ab['profit']:+.2f}u ({ab['roi']:+.1%})",
+                    "Value Bets": f"{vb['bets']} ({vb['win_rate']:.1%})" if vb["bets"] else "0",
+                    "Value P&L (ROI)": f"{vb['profit']:+.2f}u ({vb['roi']:+.1%})" if vb["bets"] else "—",
+                })
+        if bt_rows:
+            st.markdown("**Breakdown by Bet Type:**")
+            st.dataframe(pd.DataFrame(bt_rows), use_container_width=True, hide_index=True)
+
+    render_disclaimer()
+
+
+# ============================================================
+# PAGE: PREDICTIONS LOG (FORWARD TEST)
+# ============================================================
+def render_predictions_log_page():
+    st.header("📋 Predictions Log (Forward Test)")
+    st.markdown(
+        "Every time the app generates picks for upcoming matches, they are saved here **before the match is played**. "
+        "Checking them against real final scores afterwards gives honest proof of real-world accuracy."
+    )
+
+    db_path = get_db_path()
+    engine = BacktestEngine(db_path)
+
+    if st.button("🔍 Check Pending Predictions Against Results", type="primary"):
+        check_res = engine.check_predictions()
+        st.success(
+            f"Checked pending predictions: **{check_res['checked']}** newly resolved "
+            f"({check_res['correct']} correct, accuracy {check_res['accuracy']:.1%})."
+        )
+
+    summary = engine.get_forward_test_summary()
+
+    c1, c2, c3, c4 = st.columns(4)
+    with c1:
+        st.metric("Resolved Predictions", summary["total_predictions"])
+    with c2:
+        st.metric("Running Accuracy", f"{summary['overall_accuracy']:.1%}" if summary["total_predictions"] else "N/A")
+    with c3:
+        st.metric("Pending Matches", summary["pending"])
+    with c4:
+        if summary["resolved_with_odds"] > 0:
+            st.metric("Real P&L (1u stake)", f"{summary['total_profit']:+.2f}u", delta=f"{summary['roi']:+.1%} ROI")
+        else:
+            st.metric("Real P&L", "N/A")
+
+    if summary["by_type"]:
+        st.subheader("Accuracy by Bet Type")
+        type_rows = [
+            {
+                "Bet Type": bt.replace("_", " ").title(),
+                "Resolved": info["total"],
+                "Correct": info["correct"],
+                "Accuracy": f"{info['accuracy']:.1%}",
+            }
+            for bt, info in summary["by_type"].items()
+        ]
+        st.dataframe(pd.DataFrame(type_rows), use_container_width=True, hide_index=True)
+
+    logs = (
+        engine.session.query(PredictionLog)
+        .order_by(PredictionLog.prediction_date.desc(), PredictionLog.id.desc())
+        .limit(100)
+        .all()
+    )
+    if logs:
+        st.subheader("Logged Predictions")
+        rows = []
+        for entry in logs:
+            match = entry.match
+            match_label = f"{match.home_team} vs {match.away_team}" if match else f"Match #{entry.match_id}"
+            match_date_str = str(match.match_date) if match else ""
+            rows.append({
+                "Logged": str(entry.prediction_date),
+                "Match Date": match_date_str,
+                "Match": match_label,
+                "Bet Type": entry.bet_type.replace("_", " ").title(),
+                "Pick": entry.pick,
+                "Odds": f"{entry.odds:.2f}" if entry.odds else "N/A",
+                "Model %": f"{entry.model_prob:.1%}" if entry.model_prob is not None else f"{entry.confidence:.0%}",
+                "Bookie %": f"{entry.bookmaker_prob:.1%}" if entry.bookmaker_prob is not None else "N/A",
+                "Edge": f"{entry.value_edge:+.1%}" if entry.value_edge is not None else "N/A",
+                "Value": "✅" if entry.is_value else "—",
+                "Status": entry.status.upper(),
+                "Result": entry.result or "Pending",
+                "P&L": f"{entry.profit:+.2f}u" if entry.profit is not None else "—",
+            })
+        st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+    else:
+        st.info(
+            "No predictions logged yet. Download upcoming fixtures (`python src/download_upcoming.py`) "
+            "and visit the Home - Top Picks page to start logging predictions before kickoff."
+        )
+
+    engine.close()
+    st.caption("CLI command: `python src/sports/football/backtest/predict.py --check-predictions`")
     render_disclaimer()
 
 # ============================================================
@@ -743,46 +949,65 @@ def render_match_prediction(home_team, away_team, league):
     st.markdown("---")
     st.subheader("🔮 Predictions for This Match")
     
-    # Load backtest results for qualification info
+    # Load backtest results for qualification & calibration info
     backtest_data = load_backtest_results()
     results = backtest_data.get("results", {}) if backtest_data else {}
     baselines = backtest_data.get("baselines", {}) if backtest_data else {}
-    
+    calibration = backtest_data.get("calibration", {}) if backtest_data else {}
+
+    # Check if there is an upcoming match in DB between these teams (for live odds)
+    check_sess = get_session(db_path)
+    upcoming_match = check_sess.query(Match).filter(
+        Match.home_team == home_team,
+        Match.away_team == away_team,
+        Match.home_score.is_(None),
+    ).order_by(Match.match_date.asc()).first()
+
     # Create prediction engine
     engine = BacktestEngine(db_path)
-    
+
     predictions = engine.predictor.make_all_predictions(home_stats, away_stats)
-    
+
     for pred in predictions:
         bet_type = pred["type"]
         res = results.get(bet_type, {})
         baseline = baselines.get(bet_type, {}).get("accuracy", 0)
+        model_prob = get_calibrated_prob(bet_type, pred["confidence"], calibration)
         edge = pred["confidence"] - baseline if baseline else 0
         qualified = res.get("qualified", False)
-        
+
+        odds, bm_prob = get_pick_odds_and_bookmaker_prob(upcoming_match, bet_type, pred["pick"])
+        val_edge = value_edge(model_prob, bm_prob) if bm_prob is not None else None
+        is_val = is_value_pick(model_prob, bm_prob, VALUE_THRESHOLD)
+
         with st.container():
             col1, col2, col3 = st.columns([3, 1, 1])
-            
+
             with col1:
                 st.markdown(f"**{bet_type.replace('_', ' ').title()}**: {pred['pick']}")
-            
+
             with col2:
-                st.metric("Confidence", f"{pred['confidence']:.0%}")
-            
+                st.metric("Model Chance", f"{model_prob:.1%}")
+
             with col3:
-                if qualified:
+                if qualified and is_val:
+                    st.markdown('<span class="qualified-badge">QUALIFIED + VALUE 💎</span>', unsafe_allow_html=True)
+                elif qualified:
                     st.markdown('<span class="qualified-badge">QUALIFIED ✅</span>', unsafe_allow_html=True)
                 else:
                     st.markdown('<span class="not-qualified-badge">NOT RELIABLE YET ⚠️</span>', unsafe_allow_html=True)
-            
-            # Details
-            st.markdown(f"Tested accuracy: {res.get('accuracy', 0):.1%} ({res.get('total', 0)} matches) | Baseline: {baseline:.1%} | Edge: {edge:+.1%}")
+
+            details = f"Tested accuracy: {res.get('accuracy', 0):.1%} ({res.get('total', 0)} matches) | Baseline: {baseline:.1%} | Edge vs baseline: {edge:+.1%}"
+            if odds is not None and bm_prob is not None:
+                details += f" | Odds: {odds:.2f} | Bookmaker Chance: {bm_prob:.1%} | Value Edge: {val_edge:+.1%}"
+            st.markdown(details)
             st.markdown("**Reasons:**")
             for reason in pred["reasons"]:
                 st.markdown(f"• {reason}")
-            
+
             st.markdown("")
-    
+
+    check_sess.close()
     engine.close()
 
 # ============================================================
@@ -835,16 +1060,16 @@ def render_refresh_page():
     col1, col2 = st.columns(2)
     
     with col1:
-        if st.button("📥 Download New Matches", type="primary", use_container_width=True):
-            with st.spinner("Downloading... Check terminal for progress."):
-                st.info("Run this command in your terminal:")
-                st.code("python src/download_data.py")
-                st.markdown("The script will show progress and respect the daily API limit.")
+        if st.button("📥 Download Upcoming Fixtures & Odds", type="primary", use_container_width=True):
+            st.info("Run this command in your terminal:")
+            st.code("python src/download_upcoming.py")
+            st.markdown("Fetches upcoming matches + bookmaker odds using minimal API requests (max 90/day).")
     
     with col2:
-        if st.button("📊 Recompute Team Stats", use_container_width=True):
+        if st.button("🔍 Check Logged Predictions", use_container_width=True):
             st.info("Run this command in your terminal:")
-            st.code("python -m src.sports.football.stats.compute_stats --compute-all")
+            st.code("python src/sports/football/backtest/predict.py --check-predictions")
+            st.markdown("Checks pending predictions against final results and updates your forward-test accuracy.")
     
     st.markdown("---")
     
@@ -888,6 +1113,8 @@ def main():
         render_team_page()
     elif page == "📈 Accuracy Report":
         render_accuracy_page()
+    elif page == "📋 Predictions Log":
+        render_predictions_log_page()
     elif page == "🎯 Match Predictor":
         render_match_predictor_page()
     elif page == "🔄 Refresh Data":

@@ -1,4 +1,4 @@
-from sqlalchemy import create_engine, Column, Integer, String, DateTime, Float, Date, Text, UniqueConstraint, ForeignKey, Index
+from sqlalchemy import create_engine, Column, Integer, String, DateTime, Float, Date, Text, UniqueConstraint, ForeignKey, Index, text
 from sqlalchemy.orm import declarative_base, sessionmaker, relationship
 from sqlalchemy.exc import IntegrityError
 from datetime import datetime
@@ -37,6 +37,10 @@ class Match(Base):
     home_odds = Column(Float)
     draw_odds = Column(Float)
     away_odds = Column(Float)
+    # Double chance odds (1X, X2, 12)
+    dc_1x_odds = Column(Float)
+    dc_x2_odds = Column(Float)
+    dc_12_odds = Column(Float)
     # Over/Under 2.5 goals odds
     over_25_odds = Column(Float)
     under_25_odds = Column(Float)
@@ -144,6 +148,12 @@ class PredictionLog(Base):
     confidence = Column(Float)
     tested_accuracy = Column(Float)
     sample_size = Column(Integer)
+    odds = Column(Float)
+    model_prob = Column(Float)
+    bookmaker_prob = Column(Float)
+    value_edge = Column(Float)
+    is_value = Column(Integer, default=0)
+    profit = Column(Float)
     reasons = Column(Text)  # JSON string
     status = Column(String(20), default='pending')  # pending, correct, incorrect, void
     result = Column(String(50))  # actual result when resolved
@@ -161,6 +171,38 @@ class PredictionLog(Base):
         return f"<PredictionLog {self.bet_type}: {self.pick} ({self.status})>"
 
 
+def ensure_schema(engine):
+    """Add any new columns to existing SQLite tables without losing data."""
+    expected_columns = {
+        "matches": {
+            "dc_1x_odds": "FLOAT",
+            "dc_x2_odds": "FLOAT",
+            "dc_12_odds": "FLOAT",
+            "over_25_odds": "FLOAT",
+            "under_25_odds": "FLOAT",
+            "btts_yes_odds": "FLOAT",
+            "btts_no_odds": "FLOAT",
+        },
+        "prediction_log": {
+            "odds": "FLOAT",
+            "model_prob": "FLOAT",
+            "bookmaker_prob": "FLOAT",
+            "value_edge": "FLOAT",
+            "is_value": "INTEGER DEFAULT 0",
+            "profit": "FLOAT",
+        },
+    }
+    with engine.begin() as conn:
+        for table, columns in expected_columns.items():
+            existing = {
+                row[1]
+                for row in conn.execute(text(f"PRAGMA table_info({table})")).fetchall()
+            }
+            for col_name, col_type in columns.items():
+                if col_name not in existing:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_type}"))
+
+
 def get_engine(db_path: str = None):
     if db_path is None:
         db_path = os.path.join(Path(__file__).parent.parent.parent, 'data', 'matches.db')
@@ -171,10 +213,12 @@ def get_engine(db_path: str = None):
 def get_session(db_path: str = None):
     engine = get_engine(db_path)
     Base.metadata.create_all(engine)
+    ensure_schema(engine)
     Session = sessionmaker(bind=engine)
     return Session()
 
 def init_db(db_path: str = None):
     engine = get_engine(db_path)
     Base.metadata.create_all(engine)
+    ensure_schema(engine)
     return engine

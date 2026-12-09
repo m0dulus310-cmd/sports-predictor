@@ -4,12 +4,14 @@ A beginner-friendly sports prediction app for football (soccer) that collects ma
 
 ## What It Does
 
-- Collects past match data for football leagues (shots on target, goals, corners, cards, form)
-- Computes team statistics from historical matches
-- Tests different bet types (match winner, over/under goals, both teams to score, shots on target) against past matches
-- Shows only the top 5 picks that achieved **60%+ accuracy** in backtesting
-- Displays the real tested accuracy and sample size next to every pick
-- Never claims guarantees — only shows what actually worked historically
+- Collects past match data for football leagues (shots on target, goals, corners, cards, form, and bookmaker odds from CSVs)
+- Fetches upcoming matches and bookmaker odds from API-Football using as few requests as possible (strictly capped at 90 requests/day)
+- Computes team statistics from historical matches (using only earlier matches — no future data)
+- Removes the bookmaker's profit margin from odds so probabilities sum to 100%, and marks **Value Picks** only when our model's calibrated chance is at least 5 percentage points higher than the bookmaker's
+- Backtests both accuracy and profit/loss against bookmaker odds honestly (comparing qualified value picks vs betting on everything)
+- Shows the Top 5 qualified picks ranked by value, with odds, model chance, bookmaker chance, tested accuracy, sample size, and plain-English reasons
+- Logs upcoming predictions before kickoff and lets you check them against real results afterwards
+- Never claims guarantees — always shows honest results, even when negative
 
 ## Project Structure
 
@@ -117,18 +119,26 @@ python src/download_data.py
 # 2. Compute team stats
 python -m src.sports.football.stats.compute_stats --compute-all
 
-# 3. Run backtest to measure accuracy
-python src/sports/football/backtest/predict.py --test-start 2024-12-01
+# 3. Run backtest to measure accuracy and value profit/loss
+python src/sports/football/backtest/predict.py --test-start 2024-01-01 --min-matches 50
 
-# 4. View team stats
+# 4. Download upcoming fixtures and bookmaker odds (max 90 requests/day)
+python src/download_upcoming.py
+
+# 5. View Top 5 picks ranked by value (also logs predictions before kickoff)
+python src/sports/football/picks/top_picks.py
+
+# 6. Check logged predictions against real results afterwards
+python src/sports/football/backtest/predict.py --check-predictions
+python src/sports/football/backtest/predict.py --forward-summary
+
+# 7. Run the web app
+streamlit run src/streamlit_app.py
+
+# 8. View team stats & validate
 python -m src.sports.football.stats.compute_stats --team "Arsenal"
-
-# 5. Validate stats (compare with manual calculation)
 python src/sports/football/stats/validate_stats.py --team "Arsenal"
 python src/sports/football/stats/validate_stats.py --quality
-
-# 6. Check qualified bet types accuracy
-cat results/backtest_results.json
 ```
 
 ## Data Sources

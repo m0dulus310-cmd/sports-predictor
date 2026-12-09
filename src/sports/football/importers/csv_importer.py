@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirna
 from src.db.models import Match, get_session, init_db
 from src.core.leagues import LEAGUES, get_league_by_name
 from src.sports.football.importers.team_names import normalize_team_name
+from src.sports.football.value.analysis import compute_double_chance_odds
 
 logger.remove()
 logger.add(sys.stderr, level="INFO", format="<green>{time:HH:mm:ss}</green> | <level>{level: <8}</level> | {message}")
@@ -133,14 +134,17 @@ def import_csv(csv_path: str, league_name: str, db_path: str = None, dry_run: bo
             home_red = parse_int(row.get("HR"))
             away_red = parse_int(row.get("AR"))
 
-            # Odds (Bet365 or generic)
-            home_odds = parse_float(row.get("B365H") or row.get("BWH") or row.get("IWH"))
-            draw_odds = parse_float(row.get("B365D") or row.get("BWD") or row.get("IWD"))
-            away_odds = parse_float(row.get("B365A") or row.get("BWA") or row.get("IWA"))
+            # Odds (Bet365, Pinnacle, Betway, Interwetten, or market average)
+            home_odds = parse_float(row.get("B365H") or row.get("PSH") or row.get("BWH") or row.get("IWH") or row.get("AvgH"))
+            draw_odds = parse_float(row.get("B365D") or row.get("PSD") or row.get("BWD") or row.get("IWD") or row.get("AvgD"))
+            away_odds = parse_float(row.get("B365A") or row.get("PSA") or row.get("BWA") or row.get("IWA") or row.get("AvgA"))
+
+            # Double chance odds derived from 1X2 odds
+            dc_1x_odds, dc_x2_odds, dc_12_odds = compute_double_chance_odds(home_odds, draw_odds, away_odds)
 
             # Over/Under 2.5 odds
-            over_25_odds = parse_float(row.get("B365>2.5") or row.get("B365O2.5") or row.get("P>2.5"))
-            under_25_odds = parse_float(row.get("B365<2.5") or row.get("B365U2.5") or row.get("P<2.5"))
+            over_25_odds = parse_float(row.get("B365>2.5") or row.get("B365O2.5") or row.get("P>2.5") or row.get("Avg>2.5"))
+            under_25_odds = parse_float(row.get("B365<2.5") or row.get("B365U2.5") or row.get("P<2.5") or row.get("Avg<2.5"))
 
             # BTTS odds
             btts_yes_odds = parse_float(row.get("B365BTTS_Yes") or row.get("B365BTTSY") or row.get("BTTS_Yes"))
@@ -205,6 +209,9 @@ def import_csv(csv_path: str, league_name: str, db_path: str = None, dry_run: bo
                 home_odds=home_odds,
                 draw_odds=draw_odds,
                 away_odds=away_odds,
+                dc_1x_odds=dc_1x_odds,
+                dc_x2_odds=dc_x2_odds,
+                dc_12_odds=dc_12_odds,
                 over_25_odds=over_25_odds,
                 under_25_odds=under_25_odds,
                 btts_yes_odds=btts_yes_odds,
@@ -225,6 +232,29 @@ def import_csv(csv_path: str, league_name: str, db_path: str = None, dry_run: bo
 
     logger.info(f"CSV import complete: {stats['imported']} imported, {stats['skipped']} skipped, {stats['errors']} errors out of {stats['total']} rows")
     return stats
+
+
+def backfill_double_chance_odds(db_path: str = None) -> int:
+    """Populate missing double-chance odds on matches that already have 1X2 odds."""
+    session = get_session(db_path)
+    matches = session.query(Match).filter(
+        Match.home_odds.isnot(None),
+        Match.draw_odds.isnot(None),
+        Match.away_odds.isnot(None),
+        Match.dc_1x_odds.is_(None),
+    ).all()
+    updated = 0
+    for m in matches:
+        dc_1x, dc_x2, dc_12 = compute_double_chance_odds(m.home_odds, m.draw_odds, m.away_odds)
+        if dc_1x or dc_x2 or dc_12:
+            m.dc_1x_odds = dc_1x
+            m.dc_x2_odds = dc_x2
+            m.dc_12_odds = dc_12
+            updated += 1
+    session.commit()
+    session.close()
+    logger.info(f"Backfilled double-chance odds for {updated} matches")
+    return updated
 
 
 if __name__ == "__main__":

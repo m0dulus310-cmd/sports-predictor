@@ -1,7 +1,8 @@
 import os
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import List, Dict, Optional, Tuple
+from collections import defaultdict
 from sqlalchemy.orm import aliased
 from sqlalchemy import and_, or_, func
 import json
@@ -9,6 +10,34 @@ import json
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))))
 from src.core.settings import get_settings
 from src.db.models import Match, TeamMatchStats, PredictionLog, get_session, init_db
+from src.sports.football.value.analysis import (
+    VALUE_THRESHOLD,
+    get_pick_odds_and_bookmaker_prob,
+    is_value_pick,
+    value_edge,
+)
+
+SUPPORTED_VALUE_BET_TYPES = ["match_winner", "double_chance", "over_under_25", "btts"]
+
+
+def _confidence_bucket(confidence: float) -> str:
+    """Round confidence to nearest 0.05 bucket key for calibration."""
+    return f"{round(confidence * 20) / 20:.2f}"
+
+
+def get_calibrated_prob(bet_type: str, confidence: float, calibration: Optional[Dict]) -> float:
+    """Return calibrated probability from earlier training matches, falling back to raw confidence."""
+    if not calibration or bet_type not in calibration:
+        return confidence
+    bt_cal = calibration[bet_type]
+    bucket = _confidence_bucket(confidence)
+    buckets = bt_cal.get("buckets", {})
+    if bucket in buckets and buckets[bucket] is not None:
+        return float(buckets[bucket])
+    overall = bt_cal.get("overall")
+    if overall is not None:
+        return float(overall)
+    return confidence
 
 
 class PredictionEngine:
@@ -406,6 +435,142 @@ class BacktestEngine:
         
         return results
     
+    def calibrate_from_training(
+        self, train_matches: List[Tuple[Match, TeamMatchStats, TeamMatchStats]], min_bucket_samples: int = 20
+    ) -> Dict:
+        """Estimate honest probabilities strictly from earlier (training) matches."""
+        calibration = {}
+        for bet_type in SUPPORTED_VALUE_BET_TYPES:
+            bucket_counts = defaultdict(lambda: [0, 0])
+            total_correct = 0
+            total_count = 0
+
+            for match, home_stats, away_stats in train_matches:
+                predictions = self.predictor.make_all_predictions(home_stats, away_stats)
+                pred = next((p for p in predictions if p["type"] == bet_type), None)
+                if not pred:
+                    continue
+                won = self.predictor.evaluate_prediction(pred, match)
+                bucket = _confidence_bucket(pred["confidence"])
+                bucket_counts[bucket][1] += 1
+                total_count += 1
+                if won:
+                    bucket_counts[bucket][0] += 1
+                    total_correct += 1
+
+            buckets_out = {
+                b: (round(corr / tot, 4) if tot >= min_bucket_samples else None)
+                for b, (corr, tot) in sorted(bucket_counts.items())
+            }
+            overall = round(total_correct / total_count, 4) if total_count >= min_bucket_samples else None
+            calibration[bet_type] = {
+                "buckets": buckets_out,
+                "overall": overall,
+                "train_samples": total_count,
+            }
+        return calibration
+
+    @staticmethod
+    def _empty_pnl():
+        return {"bets": 0, "wins": 0, "win_rate": 0.0, "profit": 0.0, "roi": 0.0}
+
+    @staticmethod
+    def _record_pnl(bucket: Dict, won: bool, odds: float):
+        bucket["bets"] += 1
+        if won:
+            bucket["wins"] += 1
+            bucket["profit"] += (odds - 1.0)
+        else:
+            bucket["profit"] -= 1.0
+
+    @staticmethod
+    def _finalize_pnl(bucket: Dict) -> Dict:
+        bets = bucket["bets"]
+        return {
+            "bets": bets,
+            "wins": bucket["wins"],
+            "win_rate": round(bucket["wins"] / bets, 4) if bets > 0 else 0.0,
+            "profit": round(bucket["profit"], 2),
+            "roi": round(bucket["profit"] / bets, 4) if bets > 0 else 0.0,
+        }
+
+    def run_value_backtest(
+        self,
+        test_matches: List[Tuple[Match, TeamMatchStats, TeamMatchStats]],
+        qualified_types: set,
+        calibration: Dict,
+        threshold: float = VALUE_THRESHOLD,
+    ) -> Dict:
+        """Backtest profit/loss on test_matches using CSV bookmaker odds and earlier-only calibration.
+
+        Compares:
+        - qualified_value_picks: qualified bet type + confidence >= 0.55 + value edge >= threshold
+        - qualified_all_picks: qualified bet type + confidence >= 0.55 (regardless of odds)
+        - all_value_picks: any supported bet type with confidence >= 0.55 + value edge >= threshold
+        - betting_on_everything: every model prediction across supported bet types where odds exist
+        """
+        summary = {
+            "qualified_value_picks": self._empty_pnl(),
+            "qualified_all_picks": self._empty_pnl(),
+            "all_value_picks": self._empty_pnl(),
+            "betting_on_everything": self._empty_pnl(),
+        }
+        by_type = {
+            bt: {
+                "odds_available": 0,
+                "all_bets": self._empty_pnl(),
+                "value_bets": self._empty_pnl(),
+            }
+            for bt in SUPPORTED_VALUE_BET_TYPES
+        }
+
+        for match, home_stats, away_stats in test_matches:
+            predictions = self.predictor.make_all_predictions(home_stats, away_stats)
+            for pred in predictions:
+                bt = pred["type"]
+                if bt not in SUPPORTED_VALUE_BET_TYPES:
+                    continue
+
+                odds, bm_prob = get_pick_odds_and_bookmaker_prob(match, bt, pred["pick"])
+                if odds is None or bm_prob is None:
+                    continue
+
+                by_type[bt]["odds_available"] += 1
+                won = self.predictor.evaluate_prediction(pred, match)
+                model_prob = get_calibrated_prob(bt, pred["confidence"], calibration)
+                is_val = is_value_pick(model_prob, bm_prob, threshold)
+                is_conf = pred["confidence"] >= 0.55
+                is_qual = (bt in qualified_types) and is_conf
+
+                self._record_pnl(summary["betting_on_everything"], won, odds)
+                self._record_pnl(by_type[bt]["all_bets"], won, odds)
+
+                if is_conf and is_val:
+                    self._record_pnl(summary["all_value_picks"], won, odds)
+                    self._record_pnl(by_type[bt]["value_bets"], won, odds)
+
+                if is_qual:
+                    self._record_pnl(summary["qualified_all_picks"], won, odds)
+                    if is_val:
+                        self._record_pnl(summary["qualified_value_picks"], won, odds)
+
+        final_summary = {k: self._finalize_pnl(v) for k, v in summary.items()}
+        final_by_type = {
+            bt: {
+                "odds_available": info["odds_available"],
+                "all_bets": self._finalize_pnl(info["all_bets"]),
+                "value_bets": self._finalize_pnl(info["value_bets"]),
+            }
+            for bt, info in by_type.items()
+        }
+
+        return {
+            "value_threshold": threshold,
+            "stake_per_bet": 1.0,
+            "summary": final_summary,
+            "by_type": final_by_type,
+        }
+
     def find_qualified_picks(self, upcoming_matches: List[Match], accuracy_results: Dict) -> List[Dict]:
         """Find top 5 qualified picks for upcoming matches."""
         qualified_types = {k for k, v in accuracy_results.items() if v["qualified"]}
@@ -452,35 +617,40 @@ class BacktestEngine:
         return picks[:5]
     
     def save_predictions(self, picks: List[Dict], prediction_date: date = None) -> int:
-        """Save predictions to the log for forward testing."""
-        from src.db.models import PredictionLog
-        import json
-        
+        """Save predictions to the log for forward testing before matches are played."""
         if prediction_date is None:
             prediction_date = date.today()
-        
+
         saved = 0
         for pick in picks:
-            # Find the match
-            match = self.session.query(Match).filter(
-                Match.home_team + " vs " + Match.away_team == pick["match"],
-                Match.match_date == date.fromisoformat(pick["date"])
-            ).first()
-            
+            match = None
+            if pick.get("match_id"):
+                match = self.session.query(Match).filter(Match.id == pick["match_id"]).first()
+            if not match:
+                match = self.session.query(Match).filter(
+                    Match.home_team + " vs " + Match.away_team == pick["match"],
+                    Match.match_date == date.fromisoformat(pick["date"])
+                ).first()
+
             if not match:
                 print(f"Warning: Match not found for {pick['match']} on {pick['date']}")
                 continue
-            
-            # Check if already logged
+
+            # Only log predictions made before the match finishes/starts
+            if match.home_score is not None or match.away_score is not None:
+                continue
+            if match.match_date and prediction_date > match.match_date:
+                continue
+
             existing = self.session.query(PredictionLog).filter(
                 PredictionLog.match_id == match.id,
                 PredictionLog.bet_type == pick["type"],
                 PredictionLog.prediction_date == prediction_date
             ).first()
-            
+
             if existing:
                 continue
-            
+
             log_entry = PredictionLog(
                 match_id=match.id,
                 prediction_date=prediction_date,
@@ -489,61 +659,83 @@ class BacktestEngine:
                 confidence=pick["confidence"],
                 tested_accuracy=pick["tested_accuracy"],
                 sample_size=pick["sample_size"],
+                odds=pick.get("odds"),
+                model_prob=pick.get("model_prob"),
+                bookmaker_prob=pick.get("bookmaker_prob"),
+                value_edge=pick.get("value_edge"),
+                is_value=1 if pick.get("is_value") else 0,
                 reasons=json.dumps(pick["reasons"]),
                 status="pending"
             )
             self.session.add(log_entry)
             saved += 1
-        
+
         self.session.commit()
-        print(f"Saved {saved} predictions to log for {prediction_date}")
+        if saved:
+            print(f"Saved {saved} predictions to log for {prediction_date}")
         return saved
-    
-    def check_predictions(self, days_back: int = 7) -> Dict:
-        """Check pending predictions against actual results."""
-        from src.db.models import PredictionLog
-        import json
-        from datetime import timedelta
-        
-        cutoff = date.today() - timedelta(days=days_back)
-        
-        pending = self.session.query(PredictionLog).filter(
-            PredictionLog.status == "pending",
-            PredictionLog.prediction_date >= cutoff
-        ).all()
-        
+
+    def check_predictions(self, days_back: int = None) -> Dict:
+        """Check pending predictions against actual match results."""
+        query = self.session.query(PredictionLog).filter(
+            PredictionLog.status == "pending"
+        )
+        if days_back is not None:
+            cutoff = date.today() - timedelta(days=days_back)
+            query = query.filter(PredictionLog.prediction_date >= cutoff)
+
+        pending = query.all()
         print(f"Checking {len(pending)} pending predictions...")
-        
+
         checked = 0
         correct = 0
-        
+        profit_total = 0.0
+        with_odds = 0
+
         for pred_log in pending:
             match = self.session.query(Match).filter(Match.id == pred_log.match_id).first()
             if not match or match.home_score is None or match.away_score is None:
                 continue  # Match not finished yet
-            
-            # Evaluate
+
             pred_dict = {
                 "pick": pred_log.pick,
                 "type": pred_log.bet_type
             }
             is_correct = self.predictor.evaluate_prediction(pred_dict, match)
-            
+
             pred_log.status = "correct" if is_correct else "incorrect"
             pred_log.result = self._format_result(match, pred_log.bet_type)
             pred_log.resolved_at = datetime.utcnow()
-            
+            if pred_log.odds is not None and pred_log.odds > 1.0:
+                pnl = (pred_log.odds - 1.0) if is_correct else -1.0
+                pred_log.profit = round(pnl, 4)
+                profit_total += pnl
+                with_odds += 1
+
             checked += 1
             if is_correct:
                 correct += 1
-        
+
         self.session.commit()
-        
-        accuracy = correct / checked if checked > 0 else 0
-        print(f"Checked: {checked} | Correct: {correct} | Accuracy: {accuracy:.1%}")
-        
-        return {"checked": checked, "correct": correct, "accuracy": accuracy}
-    
+
+        accuracy = correct / checked if checked > 0 else 0.0
+        summary = self.get_forward_test_summary()
+        print(f"Newly resolved: {checked} | Correct: {correct} | Accuracy: {accuracy:.1%}")
+        if with_odds > 0:
+            print(f"Resolved P&L (this check): {profit_total:+.2f} units over {with_odds} bets")
+        print(
+            f"Running total: {summary['correct']}/{summary['total_predictions']} "
+            f"({summary['overall_accuracy']:.1%}) | Pending: {summary['pending']}"
+        )
+
+        return {
+            "checked": checked,
+            "correct": correct,
+            "accuracy": accuracy,
+            "profit": round(profit_total, 2),
+            "running_summary": summary,
+        }
+
     def _format_result(self, match: Match, bet_type: str) -> str:
         """Format actual result for logging."""
         if bet_type == "match_winner":
@@ -552,27 +744,33 @@ class BacktestEngine:
             return match.result
         elif bet_type == "over_under_25":
             total = match.home_score + match.away_score
-            return f"Over 2.5" if total > 2.5 else "Under 2.5"
+            return "Over 2.5" if total > 2.5 else "Under 2.5"
         elif bet_type == "btts":
             return "Yes" if match.home_score > 0 and match.away_score > 0 else "No"
         return "N/A"
-    
+
     def get_forward_test_summary(self) -> Dict:
         """Get summary of all forward test results."""
-        from src.db.models import PredictionLog
-        from sqlalchemy import func
-        
         total = self.session.query(PredictionLog).filter(PredictionLog.status != "pending").count()
         correct = self.session.query(PredictionLog).filter(PredictionLog.status == "correct").count()
         incorrect = self.session.query(PredictionLog).filter(PredictionLog.status == "incorrect").count()
         pending = self.session.query(PredictionLog).filter(PredictionLog.status == "pending").count()
-        
-        # Query counts by bet type
+
+        resolved_rows = self.session.query(PredictionLog).filter(PredictionLog.status != "pending").all()
+        with_odds_rows = [r for r in resolved_rows if r.profit is not None]
+        total_profit = round(sum(r.profit for r in with_odds_rows), 2)
+        roi = round(total_profit / len(with_odds_rows), 4) if with_odds_rows else 0.0
+
+        value_resolved = [r for r in resolved_rows if r.is_value == 1]
+        value_correct = sum(1 for r in value_resolved if r.status == "correct")
+        value_profit_rows = [r for r in value_resolved if r.profit is not None]
+        value_profit = round(sum(r.profit for r in value_profit_rows), 2)
+
         by_type = self.session.query(
             PredictionLog.bet_type,
             func.count(PredictionLog.id).label('total')
         ).filter(PredictionLog.status != "pending").group_by(PredictionLog.bet_type).all()
-        
+
         type_results = {}
         for bt, tot in by_type:
             corr = self.session.query(PredictionLog).filter(
@@ -580,14 +778,23 @@ class BacktestEngine:
                 PredictionLog.status == "correct"
             ).count()
             type_results[bt] = {"total": tot, "correct": corr, "accuracy": corr / tot if tot > 0 else 0}
-        
+
         return {
             "total_predictions": total,
             "correct": correct,
             "incorrect": incorrect,
             "pending": pending,
-            "overall_accuracy": correct / total if total > 0 else 0,
-            "by_type": type_results
+            "overall_accuracy": correct / total if total > 0 else 0.0,
+            "resolved_with_odds": len(with_odds_rows),
+            "total_profit": total_profit,
+            "roi": roi,
+            "value_picks": {
+                "total": len(value_resolved),
+                "correct": value_correct,
+                "accuracy": value_correct / len(value_resolved) if value_resolved else 0.0,
+                "profit": value_profit,
+            },
+            "by_type": type_results,
         }
     
     def close(self):
@@ -613,8 +820,13 @@ def run_backtest_and_save(db_path: str = None, test_split_date: str = "2024-01-0
     baselines = engine.calculate_baselines(test_matches)
     
     results = engine.run_backtest(test_start, min_test_matches, min_edge)
+    qualified_types = {k for k, v in results.items() if v.get("qualified", False)}
+    calibration = engine.calibrate_from_training(train_matches)
+    value_backtest = engine.run_value_backtest(test_matches, qualified_types, calibration)
     
     # Save results
+    project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
+    results_path = os.path.join(project_root, "results", "backtest_results.json")
     output = {
         "test_start_date": test_split_date,
         "timestamp": str(date.today()),
@@ -623,14 +835,16 @@ def run_backtest_and_save(db_path: str = None, test_split_date: str = "2024-01-0
         "baselines": {k: {kk: (float(vv) if isinstance(vv, float) else vv) for kk, vv in v.items()} 
                       for k, v in baselines.items()},
         "results": {k: {kk: (float(vv) if isinstance(vv, float) else vv) for kk, vv in v.items()} 
-                    for k, v in results.items()}
+                    for k, v in results.items()},
+        "calibration": calibration,
+        "value_backtest": value_backtest,
     }
     
-    os.makedirs("results", exist_ok=True)
-    with open("results/backtest_results.json", "w") as f:
+    os.makedirs(os.path.dirname(results_path), exist_ok=True)
+    with open(results_path, "w") as f:
         json.dump(output, f, indent=2)
     
-    print("\nResults saved to results/backtest_results.json")
+    print(f"\nResults saved to {results_path}")
     
     # Print summary
     print("\n=== BACKTEST SUMMARY ===")
@@ -639,6 +853,33 @@ def run_backtest_and_save(db_path: str = None, test_split_date: str = "2024-01-0
         baseline = baselines.get(bet_type, {}).get("accuracy", 0)
         edge = res["accuracy"] - baseline
         print(f"  {bet_type}: {res['accuracy']:.1%} ({res['correct']}/{res['total']}) | baseline: {baseline:.1%} | edge: {edge:+.1%} - {status}")
+
+    print("\n=== VALUE & PROFIT BACKTEST (1 unit flat stake, calibrated on earlier data only) ===")
+    vb_summary = value_backtest["summary"]
+    labels = [
+        ("qualified_value_picks", "Qualified Value Picks"),
+        ("qualified_all_picks", "All Qualified Picks (no odds filter)"),
+        ("all_value_picks", "All Value Picks (any bet type)"),
+        ("betting_on_everything", "Betting on Everything (all picks w/ odds)"),
+    ]
+    for key, label in labels:
+        row = vb_summary[key]
+        print(
+            f"  {label:40s}: {row['bets']:4d} bets | "
+            f"{row['wins']:4d} wins ({row['win_rate']:.1%}) | "
+            f"P&L: {row['profit']:+.2f}u | ROI: {row['roi']:+.1%}"
+        )
+    print("\nBy bet type (where CSV odds are available):")
+    for bt, info in value_backtest["by_type"].items():
+        if info["odds_available"] == 0:
+            print(f"  {bt}: No bookmaker odds in CSVs for this bet type")
+            continue
+        ab = info["all_bets"]
+        vb = info["value_bets"]
+        print(
+            f"  {bt:15s}: All {ab['bets']} bets ({ab['win_rate']:.1%}, {ab['profit']:+.2f}u, {ab['roi']:+.1%}) | "
+            f"Value {vb['bets']} bets ({vb['win_rate']:.1%}, {vb['profit']:+.2f}u, {vb['roi']:+.1%})"
+        )
     
     engine.close()
     return results
@@ -649,9 +890,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Run backtest and manage predictions log")
     parser.add_argument("--test-start", type=str, default="2024-01-01", help="Test start date (YYYY-MM-DD)")
     parser.add_argument("--min-matches", type=int, default=50, help="Minimum test matches required")
-    parser.add_argument("--min-edge", type=float, default=0.03, help="Minimum edge over baseline (e.g., 0.03 = 3%)")
+    parser.add_argument("--min-edge", type=float, default=0.03, help="Minimum edge over baseline (e.g., 0.03 = 3%%)")
     parser.add_argument("--check-predictions", action="store_true", help="Check pending predictions against results")
-    parser.add_argument("--days-back", type=int, default=7, help="Days back to check predictions")
+    parser.add_argument("--days-back", type=int, default=None, help="Days back to check predictions (default: all pending)")
     parser.add_argument("--forward-summary", action="store_true", help="Show forward test summary")
     args = parser.parse_args()
     
@@ -668,6 +909,8 @@ if __name__ == "__main__":
         print(f"Total resolved: {summary['total_predictions']}")
         print(f"Correct: {summary['correct']} | Incorrect: {summary['incorrect']} | Pending: {summary['pending']}")
         print(f"Overall accuracy: {summary['overall_accuracy']:.1%}")
+        if summary["resolved_with_odds"] > 0:
+            print(f"Profit/Loss ({summary['resolved_with_odds']} bets with odds): {summary['total_profit']:+.2f}u (ROI: {summary['roi']:+.1%})")
         print("\nBy bet type:")
         for bt, res in summary["by_type"].items():
             print(f"  {bt}: {res['correct']}/{res['total']} = {res['accuracy']:.1%}")

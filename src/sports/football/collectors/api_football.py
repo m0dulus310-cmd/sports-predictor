@@ -6,6 +6,7 @@ from typing import Optional, List, Dict, Any
 from loguru import logger
 
 from core.settings import get_settings
+from src.sports.football.value.analysis import compute_double_chance_odds
 
 
 class ApiFootballCollector:
@@ -92,12 +93,147 @@ class ApiFootballCollector:
                 return league_wrapper
         return None
     
-    def get_fixture_odds(self, fixture_id: int) -> Optional[Dict]:
-        """Get bookmaker odds for a fixture."""
+    def get_fixture_odds(self, fixture_id: int) -> Optional[List[Dict]]:
+        """Get bookmaker odds for a single fixture."""
         data = self._get("/odds", params={"fixture": fixture_id})
         if not data or not data.get("response"):
             return None
         return data["response"]
+
+    def get_odds_by_date(self, date_str: str, page: int = 1) -> Optional[Dict]:
+        """Get bookmaker odds for all fixtures on a date (YYYY-MM-DD)."""
+        return self._get("/odds", params={"date": date_str, "page": page})
+
+    def get_odds_by_league(self, league_id: int, season: int, page: int = 1) -> Optional[Dict]:
+        """Get bookmaker odds for a league and season."""
+        return self._get("/odds", params={"league": league_id, "season": season, "page": page})
+
+
+def _pick_preferred_bookmaker_bet(bookmakers: List[Dict], bet_ids: tuple, bet_names: tuple) -> Optional[Dict]:
+    """Find the bet entry from preferred bookmakers (Bet365 > Pinnacle > first match)."""
+    preferred_order = ("bet365", "pinnacle")
+    matches = []
+    for bm in bookmakers or []:
+        bm_name = (bm.get("name") or "").lower()
+        for bet in bm.get("bets", []):
+            b_id = bet.get("id")
+            b_name = (bet.get("name") or "").lower()
+            if b_id in bet_ids or b_name in bet_names:
+                rank = 2
+                for idx, pref in enumerate(preferred_order):
+                    if pref in bm_name:
+                        rank = idx
+                        break
+                matches.append((rank, bet))
+    if not matches:
+        return None
+    matches.sort(key=lambda x: x[0])
+    return matches[0][1]
+
+
+def _safe_odd(val) -> Optional[float]:
+    try:
+        num = float(val)
+        return num if num > 1.0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_odds_response(odds_items: List[Dict]) -> Dict[str, Dict]:
+    """Parse API-Football /odds response items into {fixture_id: odds_dict}.
+
+    Supports all 4 bet types:
+    - Match Winner (1X2)
+    - Double Chance (1X, X2, 12)
+    - Goals Over/Under 2.5
+    - Both Teams Score (Yes/No)
+    """
+    parsed_by_fixture: Dict[str, Dict] = {}
+
+    for item in odds_items or []:
+        fixture_id = item.get("fixture", {}).get("id")
+        if not fixture_id:
+            continue
+
+        bookmakers = item.get("bookmakers", [])
+        odds_dict = {
+            "home_odds": None,
+            "draw_odds": None,
+            "away_odds": None,
+            "dc_1x_odds": None,
+            "dc_x2_odds": None,
+            "dc_12_odds": None,
+            "over_25_odds": None,
+            "under_25_odds": None,
+            "btts_yes_odds": None,
+            "btts_no_odds": None,
+        }
+
+        # 1. Match Winner (bet id 1)
+        mw_bet = _pick_preferred_bookmaker_bet(bookmakers, (1,), ("match winner",))
+        if mw_bet:
+            for v in mw_bet.get("values", []):
+                label = str(v.get("value", "")).strip().lower()
+                odd = _safe_odd(v.get("odd"))
+                if label == "home":
+                    odds_dict["home_odds"] = odd
+                elif label == "draw":
+                    odds_dict["draw_odds"] = odd
+                elif label == "away":
+                    odds_dict["away_odds"] = odd
+
+        # 2. Double Chance (bet id 12)
+        dc_bet = _pick_preferred_bookmaker_bet(bookmakers, (12,), ("double chance",))
+        if dc_bet:
+            for v in dc_bet.get("values", []):
+                label = str(v.get("value", "")).strip().lower()
+                odd = _safe_odd(v.get("odd"))
+                if label in ("home/draw", "1x"):
+                    odds_dict["dc_1x_odds"] = odd
+                elif label in ("draw/away", "x2"):
+                    odds_dict["dc_x2_odds"] = odd
+                elif label in ("home/away", "12"):
+                    odds_dict["dc_12_odds"] = odd
+
+        # Derive Double Chance from 1X2 if bookmaker didn't include DC directly
+        if (
+            odds_dict["dc_1x_odds"] is None
+            and odds_dict["home_odds"]
+            and odds_dict["draw_odds"]
+            and odds_dict["away_odds"]
+        ):
+            dc_1x, dc_x2, dc_12 = compute_double_chance_odds(
+                odds_dict["home_odds"], odds_dict["draw_odds"], odds_dict["away_odds"]
+            )
+            odds_dict["dc_1x_odds"] = dc_1x
+            odds_dict["dc_x2_odds"] = dc_x2
+            odds_dict["dc_12_odds"] = dc_12
+
+        # 3. Over/Under 2.5 Goals (bet id 5)
+        ou_bet = _pick_preferred_bookmaker_bet(bookmakers, (5,), ("goals over/under",))
+        if ou_bet:
+            for v in ou_bet.get("values", []):
+                label = str(v.get("value", "")).strip().lower()
+                odd = _safe_odd(v.get("odd"))
+                if label == "over 2.5":
+                    odds_dict["over_25_odds"] = odd
+                elif label == "under 2.5":
+                    odds_dict["under_25_odds"] = odd
+
+        # 4. Both Teams Score (bet id 8)
+        btts_bet = _pick_preferred_bookmaker_bet(bookmakers, (8,), ("both teams score",))
+        if btts_bet:
+            for v in btts_bet.get("values", []):
+                label = str(v.get("value", "")).strip().lower()
+                odd = _safe_odd(v.get("odd"))
+                if label == "yes":
+                    odds_dict["btts_yes_odds"] = odd
+                elif label == "no":
+                    odds_dict["btts_no_odds"] = odd
+
+        parsed_by_fixture[str(fixture_id)] = odds_dict
+
+    return parsed_by_fixture
 
 
 def parse_fixture_data(fixture: Dict, stats: Dict = None) -> Dict:
