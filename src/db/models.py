@@ -347,6 +347,67 @@ class BasketballPredictionLog(Base):
         return f"<BasketballPredictionLog {self.bet_type}: {self.pick} ({self.status})>"
 
 
+class AmericanFootballMatch(Base):
+    __tablename__ = 'american_football_matches'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    external_id = Column(String(100), unique=True, nullable=False, index=True)
+    league = Column(String(50), nullable=False, index=True)
+    season = Column(String(20), nullable=False, index=True)
+    season_type = Column(String(20))  # REG, WC, DIV, CON, SB
+    week = Column(Integer, index=True)
+    match_date = Column(Date, nullable=False, index=True)
+    match_time = Column(String(10))
+    home_team = Column(String(100), nullable=False)
+    away_team = Column(String(100), nullable=False)
+
+    home_score = Column(Integer)
+    away_score = Column(Integer)
+    result = Column(String(1))  # H, A, or T (tie)
+
+    home_rest_days = Column(Integer)
+    away_rest_days = Column(Integer)
+
+    # Team box score stats - Home
+    home_total_yards = Column(Integer)
+    home_passing_yards = Column(Integer)
+    home_rushing_yards = Column(Integer)
+    home_turnovers = Column(Integer)
+    home_sacks = Column(Integer)           # defensive sacks made
+    home_sacks_allowed = Column(Integer)   # offensive sacks suffered
+    home_penalties = Column(Integer)
+    home_penalty_yards = Column(Integer)
+    home_first_downs = Column(Integer)
+
+    # Team box score stats - Away
+    away_total_yards = Column(Integer)
+    away_passing_yards = Column(Integer)
+    away_rushing_yards = Column(Integer)
+    away_turnovers = Column(Integer)
+    away_sacks = Column(Integer)
+    away_sacks_allowed = Column(Integer)
+    away_penalties = Column(Integer)
+    away_penalty_yards = Column(Integer)
+    away_first_downs = Column(Integer)
+
+    # Lines / odds for later stages
+    home_odds = Column(Float)
+    away_odds = Column(Float)
+    spread_line = Column(Float)
+    total_line = Column(Float)
+
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    __table_args__ = (
+        UniqueConstraint('external_id', name='uq_nfl_match_external_id'),
+        Index('ix_nfl_match_date_teams', 'match_date', 'home_team', 'away_team'),
+    )
+
+    def __repr__(self):
+        return f"<AmericanFootballMatch {self.home_team} vs {self.away_team} ({self.season} W{self.week})>"
+
+
 def ensure_schema(engine):
     """Add any new columns to existing SQLite tables without losing data."""
     expected_columns = {

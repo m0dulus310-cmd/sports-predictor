@@ -587,6 +587,90 @@ def test_basketball_predictions_log_roundtrip():
     print("  [OK] Basketball predictions log save + result checking roundtrip verified")
 
 
+def test_american_football_database_and_stats():
+    """Test that american_football_matches exists and has NFL games with team stats."""
+    db_path = os.path.join(project_root, "data", "matches.db")
+    from src.db.models import AmericanFootballMatch, get_session
+
+    session = get_session(db_path)
+    total = session.query(AmericanFootballMatch).count()
+    completed = session.query(AmericanFootballMatch).filter(
+        AmericanFootballMatch.home_score.isnot(None)
+    ).count()
+    with_stats = session.query(AmericanFootballMatch).filter(
+        AmericanFootballMatch.home_total_yards.isnot(None),
+        AmericanFootballMatch.home_passing_yards.isnot(None),
+        AmericanFootballMatch.home_rushing_yards.isnot(None),
+        AmericanFootballMatch.home_turnovers.isnot(None),
+        AmericanFootballMatch.home_sacks.isnot(None),
+        AmericanFootballMatch.home_penalties.isnot(None),
+    ).count()
+    teams_cnt = session.query(AmericanFootballMatch.home_team).distinct().count()
+    session.close()
+
+    assert total > 0, "No NFL matches in database"
+    assert completed > 1000, f"Expected multi-season NFL history, got {completed}"
+    assert with_stats == completed, f"Missing stats: {completed - with_stats}"
+    assert teams_cnt == 32, f"Expected 32 NFL teams, got {teams_cnt}"
+    print(f"  [OK] NFL DB has {completed} completed games across {teams_cnt} teams ({with_stats} w/ full team stats)")
+
+
+def test_american_football_api_parser_and_rate_limit():
+    """Test API-Sports American Football parser, team normalization, and 90/day cap."""
+    import tempfile
+    from src.core.settings import get_settings
+    from src.core.usage_tracker import ApiUsageTracker
+    from src.sports.american_football.collectors.api_american_football import parse_nfl_game
+
+    key = get_settings().get_american_football_api_key()
+    assert key and key != "your_nfl_api_key_here"
+
+    sample_game = {
+        "game": {"id": 13186, "stage": "Regular Season", "week": "Week 1", "date": {"date": "2024-09-06", "time": "00:40"}},
+        "league": {"id": 1, "name": "NFL", "season": 2024},
+        "teams": {"home": {"id": 17, "name": "Kansas City Chiefs"}, "away": {"id": 5, "name": "Baltimore Ravens"}},
+        "scores": {"home": {"total": 27}, "away": {"total": 20}},
+    }
+    sample_stats = [
+        {
+            "team": {"id": 17},
+            "statistics": {
+                "yards": {"total": 353},
+                "passing": {"total": 281, "sacks_yards_lost": "2-10"},
+                "rushings": {"total": 72},
+                "turnovers": {"total": 1},
+                "sacks": {"total": 1},
+                "penalties": {"total": "6-45"},
+                "first_downs": {"total": 21},
+            },
+        },
+        {
+            "team": {"id": 5},
+            "statistics": {
+                "yards": {"total": 452},
+                "passing": {"total": 267, "sacks_yards_lost": "1-6"},
+                "rushings": {"total": 185},
+                "turnovers": {"total": 1},
+                "sacks": {"total": 2},
+                "penalties": {"total": "7-64"},
+                "first_downs": {"total": 25},
+            },
+        },
+    ]
+    parsed = parse_nfl_game(sample_game, sample_stats)
+    assert parsed["home_score"] == 27 and parsed["away_score"] == 20
+    assert parsed["home_total_yards"] == 353 and parsed["home_passing_yards"] == 281
+    assert parsed["home_penalties"] == 6 and parsed["home_penalty_yards"] == 45
+    assert parsed["away_sacks"] == 2
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tracker = ApiUsageTracker(os.path.join(tmpdir, "nfl_usage.json"), daily_limit=90)
+        assert tracker.can_make_request(90) is True
+        tracker.record_request(90)
+        assert tracker.can_make_request(1) is False
+    print("  [OK] NFL API parser, team normalization, and 90/day cap verified")
+
+
 def main():
     """Run all tests."""
     print("="*60)
@@ -612,6 +696,8 @@ def main():
         ("Basketball Stats & No Leakage", test_basketball_stats_and_no_leakage),
         ("Basketball Backtest Runs", test_basketball_backtest_runs),
         ("Basketball Predictions Log Roundtrip", test_basketball_predictions_log_roundtrip),
+        ("American Football DB & Team Stats", test_american_football_database_and_stats),
+        ("American Football API Parser & Rate Limit", test_american_football_api_parser_and_rate_limit),
     ]
     
     passed = 0

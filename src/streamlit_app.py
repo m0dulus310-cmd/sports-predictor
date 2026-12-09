@@ -14,6 +14,7 @@ sys.path.insert(0, project_root)
 from src.db.models import (
     Match,
     BasketballMatch,
+    AmericanFootballMatch,
     TeamMatchStats,
     BasketballTeamGameStats,
     PredictionLog,
@@ -859,9 +860,87 @@ def render_match_predictor_page():
     elif sport == "Basketball":
         render_basketball_match_predictor()
     elif sport == "American Football":
-        st.info("🏈 **American Football - Not set up yet.** Data download, stats, and accuracy tests are coming.")
+        render_american_football_match_predictor()
     
     render_disclaimer()
+
+
+def render_american_football_match_predictor():
+    db_path = get_db_path()
+    session = get_session(db_path)
+
+    leagues = session.query(AmericanFootballMatch.league).distinct().all()
+    league_names = sorted([l[0] for l in leagues if l[0]])
+
+    if not league_names:
+        st.warning("No American football data downloaded yet. Run `python src/download_american_football.py --import-csv`.")
+        session.close()
+        return
+
+    selected_league = st.selectbox("🏆 League", league_names, key="nfl_league")
+
+    home_q = session.query(AmericanFootballMatch.home_team).filter(AmericanFootballMatch.league == selected_league).distinct().all()
+    away_q = session.query(AmericanFootballMatch.away_team).filter(AmericanFootballMatch.league == selected_league).distinct().all()
+    team_names = sorted({t[0] for t in home_q} | {t[0] for t in away_q})
+
+    if not team_names:
+        st.warning(f"No teams found for {selected_league}")
+        session.close()
+        return
+
+    col1, col2 = st.columns(2)
+    with col1:
+        home_team = st.selectbox("🏠 Home Team", team_names, key="nfl_home")
+    with col2:
+        available_away = [t for t in team_names if t != home_team]
+        away_team = st.selectbox("✈️ Away Team", available_away, key="nfl_away")
+
+    st.info(
+        "🏈 **American Football Stage 1 (Setup & Data Only):** League, teams, scores, and per-game team stats are loaded. "
+        "Rolling stats and predictions will be added in Stage 2."
+    )
+
+    def _render_nfl_last5(team_name: str):
+        games = (
+            session.query(AmericanFootballMatch)
+            .filter(
+                AmericanFootballMatch.league == selected_league,
+                (AmericanFootballMatch.home_team == team_name) | (AmericanFootballMatch.away_team == team_name),
+                AmericanFootballMatch.home_score.isnot(None),
+            )
+            .order_by(AmericanFootballMatch.match_date.desc(), AmericanFootballMatch.id.desc())
+            .limit(5)
+            .all()
+        )
+        st.markdown(f"#### {team_name} — Last 5 Completed Games")
+        if not games:
+            st.write("No completed games found.")
+            return
+        rows = []
+        for g in games:
+            is_h = g.home_team == team_name
+            opp = g.away_team if is_h else g.home_team
+            pf = g.home_score if is_h else g.away_score
+            pa = g.away_score if is_h else g.home_score
+            wl = "W" if pf > pa else ("L" if pf < pa else "T")
+            rows.append({
+                "Date": str(g.match_date),
+                "Season/Wk": f"{g.season} W{g.week}",
+                "Venue": "Home" if is_h else "Away",
+                "Opponent": opp,
+                "Score": f"{pf}-{pa} ({wl})",
+                "Tot Yds": g.home_total_yards if is_h else g.away_total_yards,
+                "Pass Yds": g.home_passing_yards if is_h else g.away_passing_yards,
+                "Rush Yds": g.home_rushing_yards if is_h else g.away_rushing_yards,
+                "TO": g.home_turnovers if is_h else g.away_turnovers,
+                "Sacks": g.home_sacks if is_h else g.away_sacks,
+                "Pen": g.home_penalties if is_h else g.away_penalties,
+            })
+        st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+
+    _render_nfl_last5(home_team)
+    _render_nfl_last5(away_team)
+    session.close()
 
 
 def render_basketball_match_predictor():

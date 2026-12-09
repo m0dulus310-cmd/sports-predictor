@@ -28,10 +28,12 @@ sportizzy/
 │   │   │   ├── stats/      # Team statistics computation
 │   │   │   ├── backtest/   # Historical accuracy testing
 │   │   │   └── picks/      # Top pick selection
-│   │   ├── basketball/     # Basketball (NBA) - Stage 1: setup & data
+│   │   ├── basketball/     # Basketball (NBA) - Stage 1 & Stage 2
 │   │   │   ├── collectors/ # API-Sports Basketball v1 client
 │   │   │   └── importers/  # Open NBA CSV importer + team name normalization
-│   │   └── american_football/  # Future: NFL module
+│   │   └── american_football/  # American Football (NFL) - Stage 1: setup & data
+│   │       ├── collectors/ # API-Sports American Football v1 client
+│   │       └── importers/  # nflverse open dataset importer + team normalization
 │   ├── db/                 # Database models (shared)
 │   └── download_data.py    # Entry point for data collection
 ├── tests/                  # Unit tests
@@ -148,6 +150,10 @@ python -m src.sports.basketball.stats.compute_stats --compute-all
 python src/sports/basketball/stats/validate_stats.py --quality
 python src/sports/basketball/backtest/predict.py --test-start 2023-10-24 --min-matches 50
 python src/sports/basketball/backtest/predict.py --check-predictions
+
+# American Football / NFL (Stage 1: Setup & Data)
+python src/download_american_football.py --import-csv
+python src/download_american_football.py --summary
 ```
 
 ## Data Sources
