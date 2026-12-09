@@ -158,7 +158,7 @@ python src/sports/american_football/stats/validate_stats.py --quality
 python src/sports/american_football/backtest/predict.py --test-start 2024-08-01 --min-matches 50
 python src/sports/american_football/backtest/predict.py --check-predictions
 
-# Daily laptop refresh (updates data, checks predictions, builds data/snapshot.db, pushes to GitHub)
+# Daily laptop refresh (downloads new data <=90 req/day, checks finished matches, prints weekly report, logs picks, updates snapshot.db, pushes to GitHub)
 python src/daily_refresh.py
 ```
 

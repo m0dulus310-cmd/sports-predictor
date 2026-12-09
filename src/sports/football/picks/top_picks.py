@@ -6,6 +6,7 @@ import json
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))))
 from src.core.settings import get_settings
+from src.core.weekly_report import DEFAULT_OVERRIDES_PATH, build_weekly_report
 from src.db.models import Match, TeamMatchStats, get_session, init_db
 from src.sports.football.backtest.predict import BacktestEngine, get_calibrated_prob
 from src.sports.football.stats.compute_stats import TeamStatsCalculator
@@ -50,6 +51,7 @@ def find_top_picks(
     days_ahead: int = 7,
     log_predictions: bool = True,
     value_only: bool = False,
+    overrides_path: str = DEFAULT_OVERRIDES_PATH,
 ) -> List[Dict]:
     """Find top 5 qualified picks for upcoming matches, ranked by value edge."""
     backtest_data = load_backtest_results()
@@ -61,8 +63,14 @@ def find_top_picks(
     calibration = backtest_data.get("calibration", {})
     qualified_types = {k for k, v in accuracy_results.items() if v.get("qualified", False)}
 
+    paused_all = build_weekly_report(db_path=db_path, overrides_path=overrides_path)["paused_bet_types"]
+    paused_fb = {bt for sp, bt in paused_all if sp == "football"}
+    if paused_fb & qualified_types:
+        print(f"Paused from Top 5 (underperforming vs backtest): {', '.join(sorted(paused_fb & qualified_types))}")
+        qualified_types -= paused_fb
+
     if not qualified_types:
-        print("No bet types qualified at 60%+ accuracy with 50+ test matches.")
+        print("No active qualified bet types available for Top 5.")
         return []
 
     print(f"Qualified bet types: {', '.join(sorted(qualified_types))}")

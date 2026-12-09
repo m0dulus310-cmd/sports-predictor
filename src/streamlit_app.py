@@ -14,6 +14,12 @@ for p in (project_root, src_dir):
     if p not in sys.path:
         sys.path.insert(0, p)
 
+from src.core.weekly_report import (
+    DRIFT_THRESHOLD,
+    MIN_FORWARD_SAMPLES_TO_FLAG,
+    build_weekly_report,
+    set_bet_type_override,
+)
 from src.db.models import (
     Match,
     BasketballMatch,
@@ -203,6 +209,7 @@ def render_sidebar():
     online_mode = is_online_readonly()
     nav_options = [
         "🏠 Home - Top Picks",
+        "📊 Results",
         "🏟️ Team Stats",
         "📈 Accuracy Report",
         "📋 Predictions Log",
@@ -230,6 +237,160 @@ def render_sidebar():
         st.caption(f"Last updated: {date.today()}")
     
     return page
+
+# ============================================================
+# PAGE: RESULTS (WEEKLY FORWARD-TEST REPORT)
+# ============================================================
+def render_results_page():
+    st.header("📊 Results — Forward-Test & Weekly Report")
+    st.markdown(
+        "This page shows **only real forward predictions** (picks saved **before** kickoff/tipoff and checked **after** the final score). "
+        "It compares your real-world accuracy against the historical backtest so you can spot quickly if something stopped working."
+    )
+
+    period = st.radio(
+        "Timeframe",
+        ["All Time", "Last 7 Days (Weekly)", "Last 30 Days"],
+        horizontal=True,
+        key="results_period",
+    )
+    days_back = 7 if "7 Days" in period else (30 if "30 Days" in period else None)
+
+    db_path = get_db_path()
+    report = build_weekly_report(db_path=db_path, days_back=days_back)
+    ov = report["overall"]
+
+    c1, c2, c3, c4 = st.columns(4)
+    with c1:
+        st.metric("Forward Picks Resolved", ov["resolved"])
+    with c2:
+        st.metric("Right Picks", ov["correct"])
+    with c3:
+        st.metric("Real Accuracy", f"{ov['accuracy']:.1%}" if ov["resolved"] else "N/A")
+    with c4:
+        st.metric("Pending Results", ov["pending"])
+
+    # Real Accuracy vs Backtest table
+    st.subheader("Real Accuracy vs. Backtest Accuracy")
+    rows = []
+    for item in report["by_sport_bet"]:
+        if item["resolved"] == 0 and item["pending"] == 0 and not item["backtest_qualified"]:
+            continue
+        real_str = f"{item['real_accuracy']:.1%}" if item["real_accuracy"] is not None else "—"
+        bt_str = f"{item['backtest_accuracy']:.1%}" if item["backtest_accuracy"] is not None else "—"
+        diff_str = f"{item['diff']:+.1%}" if item["diff"] is not None else "—"
+        rows.append({
+            "Sport": item["sport"].replace("_", " ").title(),
+            "Bet Type": item["bet_type"].replace("_", " ").title(),
+            "Picks": item["resolved"],
+            "Right": item["correct"],
+            "Real Accuracy": real_str,
+            "Backtest Accuracy": bt_str,
+            "Difference": diff_str,
+            "Top 5 Status": item["control_status"],
+        })
+
+    if rows:
+        st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+    else:
+        st.info("No forward predictions resolved yet in this timeframe.")
+
+    # Value Picks Profit/Loss & Running Line Chart
+    st.markdown("---")
+    st.subheader("💰 Value Picks Profit / Loss (1 Unit Flat Stake at Pre-Match Odds)")
+    vp = report["value_pnl"]
+    v1, v2, v3, v4 = st.columns(4)
+    with v1:
+        st.metric("Value Bets Resolved", vp["bets"])
+    with v2:
+        st.metric("Wins (Win Rate)", f"{vp['wins']} ({vp['win_rate']:.1%})" if vp["bets"] else "0")
+    with v3:
+        st.metric("Profit / Loss", f"{vp['total_profit']:+.2f} u", delta=f"{vp['roi']:+.1%} ROI" if vp["bets"] else None)
+    with v4:
+        all_p = report["all_odds_pnl"]
+        st.metric("All Picks w/ Odds P&L", f"{all_p['total_profit']:+.2f} u" if all_p["bets"] else "N/A")
+
+    if vp["curve"]:
+        curve_df = pd.DataFrame(vp["curve"])
+        fig = go.Figure()
+        fig.add_trace(
+            go.Scatter(
+                x=curve_df["bet_number"],
+                y=curve_df["cumulative_profit"],
+                mode="lines+markers",
+                name="Cumulative P&L (units)",
+                hovertext=[
+                    f"{r['date']} | {r['match']} ({r['pick']} @ {r['odds']:.2f}) -> {r['status']} ({r['profit']:+.2f}u)"
+                    for _, r in curve_df.iterrows()
+                ],
+                hoverinfo="text+y",
+            )
+        )
+        fig.add_hline(y=0, line_dash="dash", line_color="gray", annotation_text="Break-even (0u)")
+        fig.update_layout(
+            height=360,
+            xaxis_title="Resolved Value Bet #",
+            yaxis_title="Cumulative Profit / Loss (units)",
+        )
+        st.plotly_chart(fig, use_container_width=True)
+    else:
+        st.info(
+            "No resolved value picks with pre-match saved odds yet. "
+            "Once upcoming value picks are logged before kickoff and finish, the running profit/loss chart will plot here automatically."
+        )
+
+    # Flagged / Underperforming Bet Types & Manual Controls
+    st.markdown("---")
+    st.subheader("🚦 Performance Guardrails (Auto-Pause Underperforming Bet Types)")
+    st.caption(
+        f"Any bet type with at least {MIN_FORWARD_SAMPLES_TO_FLAG} resolved forward picks whose real accuracy falls "
+        f"{DRIFT_THRESHOLD:.0%} or more below its backtest accuracy is automatically flagged and excluded from Top 5 "
+        "until it recovers or you manually turn it back on."
+    )
+
+    if report["flagged"]:
+        for item in report["flagged"]:
+            label = f"{item['sport'].replace('_', ' ').title()} — {item['bet_type'].replace('_', ' ').title()}"
+            real_s = f"{item['full_real_accuracy']:.1%}" if item["full_real_accuracy"] is not None else "N/A"
+            bt_s = f"{item['backtest_accuracy']:.1%}" if item["backtest_accuracy"] is not None else "N/A"
+            st.warning(
+                f"**{label}**: Status = **{item['control_status']}** "
+                f"(Real: {real_s} over {item['full_resolved']} picks vs Backtest: {bt_s})."
+            )
+    else:
+        st.success("No bet types are currently flagged or paused for underperformance.")
+
+    if not is_online_readonly():
+        qualified_rows = [r for r in report["by_sport_bet"] if r["backtest_qualified"] or r["override"] != "auto" or r["flagged"]]
+        if qualified_rows:
+            st.markdown("**Manage Top 5 Bet Types (Local Only):**")
+            for item in qualified_rows:
+                sport_lbl = item["sport"].replace("_", " ").title()
+                bt_lbl = item["bet_type"].replace("_", " ").title()
+                c_name, c_state, c_btn1, c_btn2 = st.columns([3, 2, 1.5, 1.5])
+                with c_name:
+                    st.write(f"**{sport_lbl} — {bt_lbl}**")
+                with c_state:
+                    st.write(item["control_status"])
+                with c_btn1:
+                    if not item["allowed_in_top5"]:
+                        if st.button("Turn Back On", key=f"on_{item['sport']}_{item['bet_type']}"):
+                            set_bet_type_override(item["sport"], item["bet_type"], "force_on")
+                            st.rerun()
+                    else:
+                        if st.button("Pause", key=f"off_{item['sport']}_{item['bet_type']}"):
+                            set_bet_type_override(item["sport"], item["bet_type"], "force_off")
+                            st.rerun()
+                with c_btn2:
+                    if item["override"] != "auto":
+                        if st.button("Reset Auto", key=f"auto_{item['sport']}_{item['bet_type']}"):
+                            set_bet_type_override(item["sport"], item["bet_type"], "auto")
+                            st.rerun()
+    else:
+        st.caption("Online read-only mode: bet-type toggles can be changed locally and pushed via `python src/daily_refresh.py`.")
+
+    render_disclaimer()
+
 
 # ============================================================
 # PAGE: HOME - TOP PICKS
@@ -1765,6 +1926,8 @@ def main():
     
     if page == "🏠 Home - Top Picks":
         render_home_page()
+    elif page == "📊 Results":
+        render_results_page()
     elif page == "🏟️ Team Stats":
         render_team_page()
     elif page == "📈 Accuracy Report":

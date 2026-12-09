@@ -330,6 +330,12 @@ class BasketballPredictionLog(Base):
     confidence = Column(Float)
     tested_accuracy = Column(Float)
     sample_size = Column(Integer)
+    odds = Column(Float)
+    model_prob = Column(Float)
+    bookmaker_prob = Column(Float)
+    value_edge = Column(Float)
+    is_value = Column(Integer, default=0)
+    profit = Column(Float)
     reasons = Column(Text)  # JSON string
     status = Column(String(20), default='pending')  # pending, correct, incorrect, void
     result = Column(String(50))
@@ -509,6 +515,12 @@ class AmericanFootballPredictionLog(Base):
     confidence = Column(Float)
     tested_accuracy = Column(Float)
     sample_size = Column(Integer)
+    odds = Column(Float)
+    model_prob = Column(Float)
+    bookmaker_prob = Column(Float)
+    value_edge = Column(Float)
+    is_value = Column(Integer, default=0)
+    profit = Column(Float)
     reasons = Column(Text)  # JSON string
     status = Column(String(20), default='pending')  # pending, correct, incorrect, void
     result = Column(String(50))
@@ -550,6 +562,22 @@ def ensure_schema(engine):
             "season_type": "VARCHAR(30)",
             "home_ot": "INTEGER",
             "away_ot": "INTEGER",
+        },
+        "basketball_prediction_log": {
+            "odds": "FLOAT",
+            "model_prob": "FLOAT",
+            "bookmaker_prob": "FLOAT",
+            "value_edge": "FLOAT",
+            "is_value": "INTEGER DEFAULT 0",
+            "profit": "FLOAT",
+        },
+        "american_football_prediction_log": {
+            "odds": "FLOAT",
+            "model_prob": "FLOAT",
+            "bookmaker_prob": "FLOAT",
+            "value_edge": "FLOAT",
+            "is_value": "INTEGER DEFAULT 0",
+            "profit": "FLOAT",
         },
     }
     with engine.begin() as conn:

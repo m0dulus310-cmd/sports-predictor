@@ -426,6 +426,11 @@ class AmericanFootballBacktestEngine:
                 confidence=pick["confidence"],
                 tested_accuracy=pick.get("tested_accuracy"),
                 sample_size=pick.get("sample_size"),
+                odds=pick.get("odds"),
+                model_prob=pick.get("model_prob"),
+                bookmaker_prob=pick.get("bookmaker_prob"),
+                value_edge=pick.get("value_edge"),
+                is_value=1 if pick.get("is_value") else 0,
                 reasons=json.dumps(pick.get("reasons", [])),
                 status="pending",
             )
@@ -463,6 +468,8 @@ class AmericanFootballBacktestEngine:
                 checked += 1
                 if outcome:
                     correct += 1
+                if entry.odds is not None and entry.odds > 1.0:
+                    entry.profit = round((entry.odds - 1.0) if outcome else -1.0, 4)
             entry.result = f"{match.home_team} {match.home_score}-{match.away_score} {match.away_team}"
             entry.resolved_at = datetime.utcnow()
 

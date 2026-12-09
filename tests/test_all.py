@@ -808,6 +808,98 @@ def test_snapshot_and_online_mode():
     print(f"  [OK] Snapshot ({size_mb:.2f} MB) and Streamlit secrets fallback verified")
 
 
+def test_weekly_report_drift_and_pnl():
+    """Test Results page report: real vs backtest drift flagging, Top 5 exclusion, and value P&L curve."""
+    import tempfile
+    from datetime import timedelta
+    from src.core.weekly_report import (
+        build_weekly_report,
+        is_bet_type_allowed,
+        set_bet_type_override,
+    )
+    from src.db.models import Match, PredictionLog, init_db, get_session
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+        db_path = os.path.join(tmpdir, "weekly_test.db")
+        overrides_path = os.path.join(tmpdir, "overrides.json")
+        engine = init_db(db_path)
+        sess = get_session(db_path)
+
+        # Create 10 completed matches and 10 pre-match value predictions where only 3/10 win (30% vs 72.4% backtest)
+        base_date = date.today() - timedelta(days=12)
+        for i in range(10):
+            m_date = base_date + timedelta(days=i)
+            won = i < 3
+            m = Match(
+                external_id=f"wk_test_{i}",
+                league="Premier League",
+                season="2025",
+                match_date=m_date,
+                home_team=f"Home{i}",
+                away_team=f"Away{i}",
+                home_score=2 if won else 0,
+                away_score=1 if won else 2,
+                result="H" if won else "A",
+                home_odds=2.0,
+                draw_odds=3.5,
+                away_odds=3.5,
+                dc_1x_odds=1.80,
+            )
+            sess.add(m)
+            sess.flush()
+            sess.add(
+                PredictionLog(
+                    match_id=m.id,
+                    prediction_date=m_date - timedelta(days=1),  # saved BEFORE match
+                    bet_type="double_chance",
+                    pick="1X",
+                    confidence=0.65,
+                    tested_accuracy=0.724,
+                    sample_size=1626,
+                    odds=1.80,
+                    model_prob=0.74,
+                    bookmaker_prob=0.65,
+                    value_edge=0.09,
+                    is_value=1,
+                    profit=0.80 if won else -1.0,
+                    reasons='["Test reason"]',
+                    status="correct" if won else "incorrect",
+                    result="H" if won else "A",
+                )
+            )
+        sess.commit()
+        sess.close()
+        sess.get_bind().dispose()
+
+        rep = build_weekly_report(db_path=db_path, overrides_path=overrides_path)
+        assert rep["overall"]["resolved"] == 10
+        assert rep["overall"]["correct"] == 3
+        assert abs(rep["overall"]["accuracy"] - 0.30) < 1e-6
+
+        # 3 wins at 1.80 (+0.80 * 3 = +2.40) and 7 losses (-7.00) -> -4.60u
+        vp = rep["value_pnl"]
+        assert vp["bets"] == 10
+        assert abs(vp["total_profit"] - (-4.60)) < 1e-4
+        assert len(vp["curve"]) == 10
+        assert abs(vp["curve"][-1]["cumulative_profit"] - (-4.60)) < 1e-4
+
+        # Should be flagged and paused from Top 5
+        assert ("football", "double_chance") in rep["paused_bet_types"]
+        assert not is_bet_type_allowed("football", "double_chance", db_path=db_path, overrides_path=overrides_path)
+
+        # Manual override turns it back on
+        set_bet_type_override("football", "double_chance", "force_on", overrides_path=overrides_path)
+        assert is_bet_type_allowed("football", "double_chance", db_path=db_path, overrides_path=overrides_path)
+
+        # Reset to auto -> flagged/paused again
+        set_bet_type_override("football", "double_chance", "auto", overrides_path=overrides_path)
+        assert not is_bet_type_allowed("football", "double_chance", db_path=db_path, overrides_path=overrides_path)
+
+        engine.dispose()
+
+    print("  [OK] Weekly report drift flagging, Top 5 exclusion, and value P&L curve verified")
+
+
 def main():
     """Run all tests."""
     print("="*60)
@@ -839,6 +931,7 @@ def main():
         ("American Football Backtest Runs", test_american_football_backtest_runs),
         ("American Football Predictions Log Roundtrip", test_american_football_predictions_log_roundtrip),
         ("Snapshot & Online Mode", test_snapshot_and_online_mode),
+        ("Weekly Report Drift & Value P&L", test_weekly_report_drift_and_pnl),
     ]
     
     passed = 0

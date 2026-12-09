@@ -14,6 +14,7 @@ from datetime import date
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PROJECT_ROOT)
 
+from src.core.weekly_report import print_weekly_report
 from src.create_snapshot import DEFAULT_FULL_DB, DEFAULT_SNAPSHOT_DB, create_snapshot
 from src.db.models import init_db
 from src.download_upcoming import download_upcoming_fixtures
@@ -44,15 +45,8 @@ def run_daily_refresh(
     except Exception as exc:
         print(f"Warning: Upcoming fixtures download skipped/failed: {exc}")
 
-    # 2. Generate & log picks before kickoff across all 3 sports
-    print("\n[2/5] Logging qualified upcoming picks...")
-    fb_picks = find_top_picks(db_path=db_path, days_ahead=days_ahead, log_predictions=True)
-    bb_picks = find_top_basketball_picks(db_path=db_path, days_ahead=days_ahead, log_predictions=True)
-    nf_picks = find_top_nfl_picks(db_path=db_path, days_ahead=days_ahead, log_predictions=True)
-    print(f"Upcoming picks generated — Football: {len(fb_picks)}, Basketball: {len(bb_picks)}, NFL: {len(nf_picks)}")
-
-    # 3. Check pending predictions against completed results
-    print("\n[3/5] Checking pending predictions against results...")
+    # 2. Check pending predictions against completed results first
+    print("\n[2/5] Checking finished matches against logged predictions...")
     fb_eng = BacktestEngine(db_path)
     fb_check = fb_eng.check_predictions()
     fb_eng.close()
@@ -69,6 +63,14 @@ def run_daily_refresh(
         f"Newly resolved — Football: {fb_check['checked']}, "
         f"Basketball: {bb_check['checked']}, NFL: {nf_check['checked']}"
     )
+    print_weekly_report(db_path=db_path)
+
+    # 3. Generate & log picks before kickoff (paused bet types automatically excluded)
+    print("\n[3/5] Logging qualified upcoming picks...")
+    fb_picks = find_top_picks(db_path=db_path, days_ahead=days_ahead, log_predictions=True)
+    bb_picks = find_top_basketball_picks(db_path=db_path, days_ahead=days_ahead, log_predictions=True)
+    nf_picks = find_top_nfl_picks(db_path=db_path, days_ahead=days_ahead, log_predictions=True)
+    print(f"Upcoming picks generated — Football: {len(fb_picks)}, Basketball: {len(bb_picks)}, NFL: {len(nf_picks)}")
 
     # 4. Create compact read-only snapshot for Streamlit Cloud
     print("\n[4/5] Building read-only snapshot (data/snapshot.db)...")

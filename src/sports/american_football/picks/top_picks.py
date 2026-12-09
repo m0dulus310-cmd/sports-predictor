@@ -7,6 +7,7 @@ from datetime import date, timedelta
 from typing import Dict, List
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))))
+from src.core.weekly_report import DEFAULT_OVERRIDES_PATH, build_weekly_report
 from src.db.models import (
     AmericanFootballMatch,
     AmericanFootballTeamGameStats,
@@ -32,7 +33,10 @@ def load_nfl_backtest_results() -> Dict:
 
 
 def find_top_nfl_picks(
-    db_path: str = None, days_ahead: int = 7, log_predictions: bool = True
+    db_path: str = None,
+    days_ahead: int = 7,
+    log_predictions: bool = True,
+    overrides_path: str = DEFAULT_OVERRIDES_PATH,
 ) -> List[Dict]:
     backtest_data = load_nfl_backtest_results()
     if not backtest_data:
@@ -40,6 +44,8 @@ def find_top_nfl_picks(
 
     results = backtest_data.get("results", {})
     qualified_types = {k for k, v in results.items() if v.get("qualified", False)}
+    paused_all = build_weekly_report(db_path=db_path, overrides_path=overrides_path)["paused_bet_types"]
+    qualified_types -= {bt for sp, bt in paused_all if sp == "american_football"}
     if not qualified_types:
         return []
 
