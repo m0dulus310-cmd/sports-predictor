@@ -7,9 +7,12 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 
-# Add project root to path
-project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, project_root)
+# Add project root and src directory to path
+src_dir = os.path.dirname(os.path.abspath(__file__))
+project_root = os.path.dirname(src_dir)
+for p in (project_root, src_dir):
+    if p not in sys.path:
+        sys.path.insert(0, p)
 
 from src.db.models import (
     Match,
@@ -151,8 +154,22 @@ Past performance does not predict future results. Only bet what you can afford t
 This is a research tool, not financial advice.
 """
 
+def is_online_readonly() -> bool:
+    """Detect whether the app is running online (Streamlit Cloud / snapshot-only mode)."""
+    if os.getenv("STREAMLIT_CLOUD") == "1" or os.getenv("STREAMLIT_SHARING_MODE") or os.path.exists("/mount/src"):
+        return True
+    full_db = os.path.join(project_root, 'data', 'matches.db')
+    return not os.path.exists(full_db)
+
+
 def get_db_path():
-    return os.path.join(project_root, 'data', 'matches.db')
+    full_db = os.path.join(project_root, 'data', 'matches.db')
+    snapshot_db = os.path.join(project_root, 'data', 'snapshot.db')
+    if is_online_readonly() and os.path.exists(snapshot_db):
+        return snapshot_db
+    if os.path.exists(full_db):
+        return full_db
+    return snapshot_db if os.path.exists(snapshot_db) else full_db
 
 def load_data():
     """Load matches and stats from database."""
@@ -183,19 +200,20 @@ def render_header():
     st.markdown('<div class="main-header"><h1>⚽ Sports Predictor</h1><p>Data-driven football predictions with verified accuracy</p></div>', unsafe_allow_html=True)
 
 def render_sidebar():
+    online_mode = is_online_readonly()
+    nav_options = [
+        "🏠 Home - Top Picks",
+        "🏟️ Team Stats",
+        "📈 Accuracy Report",
+        "📋 Predictions Log",
+        "🎯 Match Predictor",
+    ]
+    if not online_mode:
+        nav_options.append("🔄 Refresh Data")
+
     with st.sidebar:
         st.header("📊 Navigation")
-        page = st.radio(
-            "Go to",
-            [
-                "🏠 Home - Top Picks",
-                "🏟️ Team Stats",
-                "📈 Accuracy Report",
-                "📋 Predictions Log",
-                "🎯 Match Predictor",
-                "🔄 Refresh Data",
-            ],
-        )
+        page = st.radio("Go to", nav_options)
         
         st.markdown("---")
         st.subheader("ℹ️ About")
@@ -208,7 +226,7 @@ def render_sidebar():
         """)
         
         st.markdown("---")
-        st.caption("Data source: API-Football")
+        st.caption("Mode: 🌐 Online (read-only snapshot)" if online_mode else "Mode: 💻 Local (full database)")
         st.caption(f"Last updated: {date.today()}")
     
     return page
@@ -244,7 +262,12 @@ def render_home_page():
     value_only = st.checkbox("Show only Value Picks (model chance 5%+ higher than bookmaker)", value=False)
 
     db_path = get_db_path()
-    picks = find_top_picks(db_path, days_ahead=7, log_predictions=True, value_only=value_only)
+    picks = find_top_picks(
+        db_path,
+        days_ahead=7,
+        log_predictions=not is_online_readonly(),
+        value_only=value_only,
+    )
 
     if not picks:
         if value_only:
@@ -724,7 +747,9 @@ def render_predictions_log_page():
 
     if sport == "American Football":
         nfl_engine = AmericanFootballBacktestEngine(db_path)
-        if st.button("🔍 Check Pending NFL Predictions Against Results", type="primary"):
+        if is_online_readonly():
+            st.caption("Read-only online snapshot. Run `python src/daily_refresh.py` on your laptop to check results and refresh.")
+        elif st.button("🔍 Check Pending NFL Predictions Against Results", type="primary"):
             check_res = nfl_engine.check_predictions()
             st.success(
                 f"Checked pending NFL predictions: **{check_res['checked']}** newly resolved "
@@ -790,7 +815,9 @@ def render_predictions_log_page():
 
     if sport == "Basketball":
         b_engine = BasketballBacktestEngine(db_path)
-        if st.button("🔍 Check Pending Basketball Predictions Against Results", type="primary"):
+        if is_online_readonly():
+            st.caption("Read-only online snapshot. Run `python src/daily_refresh.py` on your laptop to check results and refresh.")
+        elif st.button("🔍 Check Pending Basketball Predictions Against Results", type="primary"):
             check_res = b_engine.check_predictions()
             st.success(
                 f"Checked pending basketball predictions: **{check_res['checked']}** newly resolved "
@@ -856,7 +883,9 @@ def render_predictions_log_page():
 
     engine = BacktestEngine(db_path)
 
-    if st.button("🔍 Check Pending Predictions Against Results", type="primary"):
+    if is_online_readonly():
+        st.caption("Read-only online snapshot. Run `python src/daily_refresh.py` on your laptop to check results and refresh.")
+    elif st.button("🔍 Check Pending Predictions Against Results", type="primary"):
         check_res = engine.check_predictions()
         st.success(
             f"Checked pending predictions: **{check_res['checked']}** newly resolved "
@@ -1637,11 +1666,16 @@ def render_match_prediction(home_team, away_team, league):
 # ============================================================
 def render_refresh_page():
     st.header("🔄 Refresh Data")
+    if is_online_readonly():
+        st.info("Data updates are disabled in online mode. Run `python src/daily_refresh.py` on your laptop to update data and push a fresh snapshot.")
+        render_disclaimer()
+        return
     
     st.markdown("""
-    Download new matches from API-Football. The app respects the daily API limit (90 requests/day, 
-    keeping 10 spare) and will resume automatically from where it stopped.
+    Update data from your laptop (respecting the 90 requests/day API limit), build a fresh snapshot,
+    and push to GitHub so the online app updates automatically.
     """)
+    st.code("python src/daily_refresh.py")
     
     # Show current usage
     usage_file = os.path.join(project_root, 'data', 'api_usage.json')

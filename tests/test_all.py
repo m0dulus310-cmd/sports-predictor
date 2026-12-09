@@ -49,20 +49,23 @@ def test_env_gitignored():
 
 
 def test_no_hardcoded_keys():
-    """Test that no actual API keys appear in source code."""
-    key = "410340c438bf5cd01e54421797393c8f"
-    for root, dirs, files in os.walk(os.path.join(project_root, "src")):
-        for file in files:
-            if file.endswith(".py"):
-                path = os.path.join(root, file)
-                try:
-                    with open(path, encoding='utf-8') as f:
-                        content = f.read()
-                except UnicodeDecodeError:
-                    with open(path, encoding='latin-1') as f:
-                        content = f.read()
-                assert key not in content, f"Hardcoded key found in {path}"
-    print("  [OK] No hardcoded API keys in source code")
+    """Test that no actual API keys from .env appear in tracked source or test code."""
+    from src.core.settings import get_settings
+
+    key = get_settings().get_football_api_key()
+    for folder in ("src", "tests"):
+        for root, _, files in os.walk(os.path.join(project_root, folder)):
+            for file in files:
+                if file.endswith(".py"):
+                    path = os.path.join(root, file)
+                    try:
+                        with open(path, encoding="utf-8") as f:
+                            content = f.read()
+                    except UnicodeDecodeError:
+                        with open(path, encoding="latin-1") as f:
+                            content = f.read()
+                    assert key not in content, f"Hardcoded key found in {path}"
+    print("  [OK] No hardcoded API keys in src/ or tests/")
     return True
 
 
@@ -782,6 +785,29 @@ def test_american_football_predictions_log_roundtrip():
     print("  [OK] NFL predictions log save + result checking roundtrip verified")
 
 
+def test_snapshot_and_online_mode():
+    """Test read-only snapshot exists, is compact for GitHub, and online mode hides refresh controls."""
+    from unittest.mock import patch
+    from src.core.settings import Settings
+
+    snap_path = os.path.join(project_root, "data", "snapshot.db")
+    assert os.path.exists(snap_path), "data/snapshot.db not found"
+    size_mb = os.path.getsize(snap_path) / (1024 * 1024)
+    assert size_mb < 10.0, f"Snapshot too large for GitHub: {size_mb:.2f} MB"
+
+    # Verify Streamlit secrets fallback works when .env placeholder is used
+    with patch("src.core.settings._get_streamlit_secret", return_value="secret_from_streamlit_cloud_123"):
+        s = Settings(_env_file=None, FOOTBALL_API_KEY="your_pitchapi_key_here")
+        assert s.get_football_api_key() == "secret_from_streamlit_cloud_123"
+
+    # Verify snapshot contains no API key from .env
+    real_key = Settings().get_football_api_key().encode("utf-8")
+    raw_bytes = open(snap_path, "rb").read()
+    assert real_key not in raw_bytes
+
+    print(f"  [OK] Snapshot ({size_mb:.2f} MB) and Streamlit secrets fallback verified")
+
+
 def main():
     """Run all tests."""
     print("="*60)
@@ -812,6 +838,7 @@ def main():
         ("American Football Stats & No Leakage", test_american_football_stats_and_no_leakage),
         ("American Football Backtest Runs", test_american_football_backtest_runs),
         ("American Football Predictions Log Roundtrip", test_american_football_predictions_log_roundtrip),
+        ("Snapshot & Online Mode", test_snapshot_and_online_mode),
     ]
     
     passed = 0

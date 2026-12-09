@@ -157,7 +157,16 @@ python -m src.sports.american_football.stats.compute_stats --compute-all
 python src/sports/american_football/stats/validate_stats.py --quality
 python src/sports/american_football/backtest/predict.py --test-start 2024-08-01 --min-matches 50
 python src/sports/american_football/backtest/predict.py --check-predictions
+
+# Daily laptop refresh (updates data, checks predictions, builds data/snapshot.db, pushes to GitHub)
+python src/daily_refresh.py
 ```
+
+## Deploying Online (Streamlit Community Cloud)
+
+- **Main file path:** `src/streamlit_app.py`
+- **Database snapshot:** `data/snapshot.db` (read-only slim snapshot; `data/matches.db` stays local & gitignored)
+- **Secrets:** Add `FOOTBALL_API_KEY` in Streamlit Community Cloud **App settings → Secrets** (never commit `.env` or `.streamlit/secrets.toml`)
 
 ## Data Sources
 

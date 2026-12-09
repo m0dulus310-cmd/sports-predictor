@@ -7,6 +7,18 @@ from pathlib import Path
 ENV_PATH = Path(__file__).parent.parent.parent / ".env"
 
 
+def _get_streamlit_secret(key: str) -> Optional[str]:
+    """Safely read a secret from Streamlit st.secrets when running on Streamlit Cloud."""
+    try:
+        import streamlit as st
+        if hasattr(st, "secrets") and key in st.secrets:
+            val = st.secrets[key]
+            return str(val).strip() if val else None
+    except Exception:
+        pass
+    return None
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=ENV_PATH,
@@ -50,48 +62,54 @@ class Settings(BaseSettings):
         description="Logging level (DEBUG, INFO, WARNING, ERROR)"
     )
     
+    def _resolve_key(self, attr_name: str, placeholder: str) -> Optional[str]:
+        val = getattr(self, attr_name, None)
+        if val and val != placeholder:
+            return val
+        secret = _get_streamlit_secret(attr_name)
+        if secret and secret != placeholder:
+            return secret
+        return None
+
     def get_football_api_key(self) -> str:
-        key = self.FOOTBALL_API_KEY
-        if not key or key == "your_pitchapi_key_here":
+        key = self._resolve_key("FOOTBALL_API_KEY", "your_pitchapi_key_here")
+        if not key:
             raise ValueError(
                 f"FOOTBALL_API_KEY is not set or still has placeholder value. "
-                f"Expected .env at: {ENV_PATH.resolve()}. "
-                f"Get a free key at https://api-football.com and add it to your .env file."
+                f"Add it to .env locally ({ENV_PATH.resolve()}) or Streamlit Secrets when hosted online."
             )
         return key
-    
+
     def get_basketball_api_key(self) -> str:
-        key = self.BASKETBALL_API_KEY
-        if not key or key == "your_basketball_api_key_here":
-            # API-Sports shares the same API key across sports if BASKETBALL_API_KEY isn't set separately
-            try:
-                return self.get_football_api_key()
-            except ValueError:
-                raise ValueError(
-                    "BASKETBALL_API_KEY is not set. "
-                    "Add BASKETBALL_API_KEY (or your API-Sports FOOTBALL_API_KEY) to your .env file."
-                )
-        return key
-    
+        key = self._resolve_key("BASKETBALL_API_KEY", "your_basketball_api_key_here")
+        if key:
+            return key
+        try:
+            return self.get_football_api_key()
+        except ValueError:
+            raise ValueError(
+                "BASKETBALL_API_KEY is not set. "
+                "Add BASKETBALL_API_KEY (or your API-Sports FOOTBALL_API_KEY) to .env or Streamlit Secrets."
+            )
+
     def get_american_football_api_key(self) -> str:
-        key = self.AMERICAN_FOOTBALL_API_KEY
-        if not key or key == "your_nfl_api_key_here":
-            # API-Sports shares the same API key across sports if AMERICAN_FOOTBALL_API_KEY isn't set separately
-            try:
-                return self.get_football_api_key()
-            except ValueError:
-                raise ValueError(
-                    "AMERICAN_FOOTBALL_API_KEY is not set. "
-                    "Add AMERICAN_FOOTBALL_API_KEY (or your API-Sports FOOTBALL_API_KEY) to your .env file."
-                )
-        return key
-    
+        key = self._resolve_key("AMERICAN_FOOTBALL_API_KEY", "your_nfl_api_key_here")
+        if key:
+            return key
+        try:
+            return self.get_football_api_key()
+        except ValueError:
+            raise ValueError(
+                "AMERICAN_FOOTBALL_API_KEY is not set. "
+                "Add AMERICAN_FOOTBALL_API_KEY (or your API-Sports FOOTBALL_API_KEY) to .env or Streamlit Secrets."
+            )
+
     def get_odds_api_key(self) -> str:
-        key = self.ODDS_API_KEY
-        if not key or key == "your_odds_api_key_here":
+        key = self._resolve_key("ODDS_API_KEY", "your_odds_api_key_here")
+        if not key:
             raise ValueError(
                 "ODDS_API_KEY is not set. "
-                "Get a key from your odds provider and add it to your .env file."
+                "Add ODDS_API_KEY to .env or Streamlit Secrets."
             )
         return key
 

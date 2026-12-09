@@ -2,6 +2,7 @@
 .env
 .env.local
 .env.*.local
+.streamlit/secrets.toml
 
 # Python
 __pycache__/
@@ -29,6 +30,7 @@ data/basketball/
 data/american_football/
 data/*api_usage.json
 data/*.db
+!data/snapshot.db
 data/*.sqlite
 data/*.parquet
 
