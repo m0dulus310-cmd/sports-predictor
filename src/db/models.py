@@ -259,6 +259,94 @@ class BasketballMatch(Base):
         return f"<BasketballMatch {self.home_team} vs {self.away_team} on {self.match_date}>"
 
 
+class BasketballTeamGameStats(Base):
+    __tablename__ = 'basketball_team_game_stats'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    match_id = Column(Integer, ForeignKey('basketball_matches.id'), nullable=False, index=True)
+    team_name = Column(String(100), nullable=False, index=True)
+    is_home = Column(Integer, nullable=False)  # 1 for home, 0 for away
+
+    # Last 5 games (only earlier games)
+    l5_pts_for = Column(Float)
+    l5_pts_against = Column(Float)
+    l5_rebounds = Column(Float)
+    l5_assists = Column(Float)
+    l5_turnovers = Column(Float)
+    l5_fg_pct = Column(Float)
+    l5_3p_pct = Column(Float)
+    l5_wins = Column(Integer)
+    l5_losses = Column(Integer)
+
+    # Last 10 games (only earlier games)
+    l10_pts_for = Column(Float)
+    l10_pts_against = Column(Float)
+    l10_rebounds = Column(Float)
+    l10_assists = Column(Float)
+    l10_turnovers = Column(Float)
+    l10_fg_pct = Column(Float)
+    l10_3p_pct = Column(Float)
+    l10_wins = Column(Integer)
+    l10_losses = Column(Integer)
+
+    # Home/Away split (last 10 home or last 10 away games)
+    home_l10_pts_for = Column(Float)
+    home_l10_pts_against = Column(Float)
+    home_l10_wins = Column(Integer)
+    home_l10_losses = Column(Integer)
+
+    away_l10_pts_for = Column(Float)
+    away_l10_pts_against = Column(Float)
+    away_l10_wins = Column(Integer)
+    away_l10_losses = Column(Integer)
+
+    # Rest & data sufficiency
+    rest_days = Column(Integer)  # Days since team's previous completed game
+    has_enough_data_l5 = Column(Integer, default=0)   # 1 if >=5 prior games
+    has_enough_data_l10 = Column(Integer, default=0)  # 1 if >=10 prior games
+    prior_matches_count = Column(Integer, default=0)
+
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    __table_args__ = (
+        UniqueConstraint('match_id', 'team_name', name='uq_bball_team_game_stats'),
+        Index('ix_bball_team_stats_team_match', 'team_name', 'match_id'),
+    )
+
+    match = relationship("BasketballMatch", backref="team_stats")
+
+    def __repr__(self):
+        return f"<BasketballTeamGameStats {self.team_name} match_id={self.match_id} l5={self.l5_wins}W-{self.l5_losses}L>"
+
+
+class BasketballPredictionLog(Base):
+    __tablename__ = 'basketball_prediction_log'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    match_id = Column(Integer, ForeignKey('basketball_matches.id'), nullable=False, index=True)
+    prediction_date = Column(Date, nullable=False, index=True)
+    bet_type = Column(String(50), nullable=False)
+    pick = Column(String(50), nullable=False)
+    confidence = Column(Float)
+    tested_accuracy = Column(Float)
+    sample_size = Column(Integer)
+    reasons = Column(Text)  # JSON string
+    status = Column(String(20), default='pending')  # pending, correct, incorrect, void
+    result = Column(String(50))
+    created_at = Column(DateTime, default=datetime.utcnow)
+    resolved_at = Column(DateTime)
+
+    __table_args__ = (
+        UniqueConstraint('match_id', 'bet_type', 'prediction_date', name='uq_bball_prediction_log'),
+        Index('ix_bball_pred_log_status_date', 'status', 'prediction_date'),
+    )
+
+    match = relationship("BasketballMatch", backref="predictions")
+
+    def __repr__(self):
+        return f"<BasketballPredictionLog {self.bet_type}: {self.pick} ({self.status})>"
+
+
 def ensure_schema(engine):
     """Add any new columns to existing SQLite tables without losing data."""
     expected_columns = {

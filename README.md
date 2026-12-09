@@ -142,9 +142,12 @@ python -m src.sports.football.stats.compute_stats --team "Arsenal"
 python src/sports/football/stats/validate_stats.py --team "Arsenal"
 python src/sports/football/stats/validate_stats.py --quality
 
-# Basketball (Stage 1: Setup & Data)
+# Basketball (Stage 1 & Stage 2: Data, Stats, Predictions, Backtest)
 python src/download_basketball.py --import-csv --enrich-quarters --import-api-2024
-python src/download_basketball.py --summary
+python -m src.sports.basketball.stats.compute_stats --compute-all
+python src/sports/basketball/stats/validate_stats.py --quality
+python src/sports/basketball/backtest/predict.py --test-start 2023-10-24 --min-matches 50
+python src/sports/basketball/backtest/predict.py --check-predictions
 ```
 
 ## Data Sources

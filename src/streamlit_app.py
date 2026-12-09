@@ -11,9 +11,27 @@ import plotly.graph_objects as go
 project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, project_root)
 
-from src.db.models import Match, BasketballMatch, TeamMatchStats, PredictionLog, get_session, init_db
+from src.db.models import (
+    Match,
+    BasketballMatch,
+    TeamMatchStats,
+    BasketballTeamGameStats,
+    PredictionLog,
+    BasketballPredictionLog,
+    get_session,
+    init_db,
+)
 from sports.football.backtest.predict import BacktestEngine, get_calibrated_prob
 from sports.football.picks.top_picks import find_top_picks, load_backtest_results
+from sports.basketball.backtest.predict import (
+    BasketballBacktestEngine,
+    DEFAULT_SPREAD_LINE,
+    DEFAULT_TOTAL_LINE,
+)
+from sports.basketball.picks.top_picks import (
+    find_top_basketball_picks,
+    load_basketball_backtest_results,
+)
 from sports.football.value.analysis import (
     VALUE_THRESHOLD,
     get_pick_odds_and_bookmaker_prob,
@@ -512,13 +530,22 @@ def render_team_page():
 # ============================================================
 def render_accuracy_page():
     st.header("📈 Accuracy Report")
-    
-    backtest_data = load_backtest_results()
-    if not backtest_data:
-        st.warning("No backtest results found. Run the backtest first:")
-        st.code("python src/sports/football/backtest/predict.py --test-start 2024-12-01")
-        render_disclaimer()
-        return
+
+    sport = st.selectbox("🏅 Sport", ["Football", "Basketball"], key="acc_sport")
+    if sport == "Basketball":
+        backtest_data = load_basketball_backtest_results()
+        if not backtest_data:
+            st.warning("No basketball backtest results found. Run:")
+            st.code("python src/sports/basketball/backtest/predict.py --test-start 2023-10-24")
+            render_disclaimer()
+            return
+    else:
+        backtest_data = load_backtest_results()
+        if not backtest_data:
+            st.warning("No backtest results found. Run the backtest first:")
+            st.code("python src/sports/football/backtest/predict.py --test-start 2024-01-01")
+            render_disclaimer()
+            return
     
     results = backtest_data.get("results", {})
     baselines = backtest_data.get("baselines", {})
@@ -574,6 +601,13 @@ def render_accuracy_page():
         st.success(f"✅ **Qualified bet types:** {', '.join(q.replace('_', ' ').title() for q in qualified)}")
     else:
         st.error("❌ No bet types currently qualify")
+
+    if sport == "Basketball":
+        st.info(
+            "Note: In Stage 2 (before bookmaker odds), **Point Spread** (`Home -3.5`) and **Total Points** "
+            f"(`{backtest_data.get('total_line', 225.5)}`) were tested against a single fixed line for every game. "
+            "Real bookmakers adjust lines per matchup, so wait for Stage 3 (real odds) before treating spread/total accuracy as profit proof."
+        )
 
     # Value & Profit Backtest Section
     value_bt = backtest_data.get("value_backtest")
@@ -661,7 +695,75 @@ def render_predictions_log_page():
         "Checking them against real final scores afterwards gives honest proof of real-world accuracy."
     )
 
+    sport = st.selectbox("🏅 Sport", ["Football", "Basketball"], key="log_sport")
     db_path = get_db_path()
+
+    if sport == "Basketball":
+        b_engine = BasketballBacktestEngine(db_path)
+        if st.button("🔍 Check Pending Basketball Predictions Against Results", type="primary"):
+            check_res = b_engine.check_predictions()
+            st.success(
+                f"Checked pending basketball predictions: **{check_res['checked']}** newly resolved "
+                f"({check_res['correct']} correct, accuracy {check_res['accuracy']:.1%})."
+            )
+
+        summary = b_engine.get_forward_test_summary()
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            st.metric("Resolved Predictions", summary["total_predictions"])
+        with c2:
+            st.metric("Running Accuracy", f"{summary['overall_accuracy']:.1%}" if summary["total_predictions"] else "N/A")
+        with c3:
+            st.metric("Pending Games", summary["pending"])
+
+        if summary["by_type"]:
+            st.subheader("Accuracy by Bet Type")
+            type_rows = [
+                {
+                    "Bet Type": bt.replace("_", " ").title(),
+                    "Resolved": info["total"],
+                    "Correct": info["correct"],
+                    "Accuracy": f"{info['accuracy']:.1%}",
+                }
+                for bt, info in summary["by_type"].items()
+            ]
+            st.dataframe(pd.DataFrame(type_rows), use_container_width=True, hide_index=True)
+
+        logs = (
+            b_engine.session.query(BasketballPredictionLog)
+            .order_by(BasketballPredictionLog.prediction_date.desc(), BasketballPredictionLog.id.desc())
+            .limit(100)
+            .all()
+        )
+        if logs:
+            st.subheader("Logged Basketball Predictions")
+            rows = []
+            for entry in logs:
+                match = entry.match
+                match_label = f"{match.home_team} vs {match.away_team}" if match else f"Game #{entry.match_id}"
+                match_date_str = str(match.match_date) if match else ""
+                rows.append({
+                    "Logged": str(entry.prediction_date),
+                    "Game Date": match_date_str,
+                    "Matchup": match_label,
+                    "Bet Type": entry.bet_type.replace("_", " ").title(),
+                    "Pick": entry.pick,
+                    "Confidence": f"{entry.confidence:.0%}" if entry.confidence is not None else "N/A",
+                    "Status": entry.status.upper(),
+                    "Result": entry.result or "Pending",
+                })
+            st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+        else:
+            st.info(
+                "No basketball predictions logged yet. Once upcoming NBA games are downloaded, "
+                "picks generated before tipoff are saved here automatically."
+            )
+
+        b_engine.close()
+        st.caption("CLI command: `python src/sports/basketball/backtest/predict.py --check-predictions`")
+        render_disclaimer()
+        return
+
     engine = BacktestEngine(db_path)
 
     if st.button("🔍 Check Pending Predictions Against Results", type="primary"):
@@ -792,12 +894,52 @@ def render_basketball_match_predictor():
         available_away = [t for t in team_names if t != home_team]
         away_team = st.selectbox("✈️ Away Team", available_away, key="bball_away")
 
-    st.info(
-        "🏀 **Basketball Stage 1 (Setup & Data Only):** League, teams, scores, quarter scores, and box scores are loaded. "
-        "Rolling stats and predictions will be added in Stage 2."
+    home_latest = (
+        session.query(BasketballMatch)
+        .filter(
+            BasketballMatch.league == selected_league,
+            (BasketballMatch.home_team == home_team) | (BasketballMatch.away_team == home_team),
+            BasketballMatch.home_score.isnot(None),
+        )
+        .order_by(BasketballMatch.match_date.desc(), BasketballMatch.id.desc())
+        .first()
+    )
+    away_latest = (
+        session.query(BasketballMatch)
+        .filter(
+            BasketballMatch.league == selected_league,
+            (BasketballMatch.home_team == away_team) | (BasketballMatch.away_team == away_team),
+            BasketballMatch.home_score.isnot(None),
+        )
+        .order_by(BasketballMatch.match_date.desc(), BasketballMatch.id.desc())
+        .first()
     )
 
-    def _render_last5(team_name: str):
+    if not home_latest or not away_latest:
+        st.warning("One or both teams don't have completed games yet.")
+        session.close()
+        return
+
+    home_stats = (
+        session.query(BasketballTeamGameStats)
+        .filter(BasketballTeamGameStats.match_id == home_latest.id, BasketballTeamGameStats.team_name == home_team)
+        .first()
+    )
+    away_stats = (
+        session.query(BasketballTeamGameStats)
+        .filter(BasketballTeamGameStats.match_id == away_latest.id, BasketballTeamGameStats.team_name == away_team)
+        .first()
+    )
+
+    st.markdown("---")
+    st.subheader(f"🏀 {home_team} (Home) vs {away_team} (Away) — {selected_league}")
+
+    def _fmt(val, decimals=1, pct=False):
+        if val is None:
+            return "N/A"
+        return f"{val:.1%}" if pct else f"{val:.{decimals}f}"
+
+    def _render_last5_df(team_name: str):
         games = (
             session.query(BasketballMatch)
             .filter(
@@ -805,14 +947,10 @@ def render_basketball_match_predictor():
                 (BasketballMatch.home_team == team_name) | (BasketballMatch.away_team == team_name),
                 BasketballMatch.home_score.isnot(None),
             )
-            .order_by(BasketballMatch.match_date.desc())
+            .order_by(BasketballMatch.match_date.desc(), BasketballMatch.id.desc())
             .limit(5)
             .all()
         )
-        st.markdown(f"#### {team_name} — Last 5 Completed Games")
-        if not games:
-            st.write("No completed games found.")
-            return
         rows = []
         for g in games:
             is_h = g.home_team == team_name
@@ -843,9 +981,101 @@ def render_basketball_match_predictor():
             })
         st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
 
-    _render_last5(home_team)
-    _render_last5(away_team)
+    tab1, tab2, tab3, tab4 = st.tabs(["📊 Form & Box Scores", "🏠 Home/Away Split", "🏀 Last 5 Games", "📋 Data Quality"])
+
+    with tab1:
+        if not home_stats or not away_stats:
+            st.warning("Basketball team stats not computed yet. Run `python -m src.sports.basketball.stats.compute_stats --compute-all`.")
+        else:
+            c1, c2 = st.columns(2)
+            for col, tname, st_obj in ((c1, home_team, home_stats), (c2, away_team, away_stats)):
+                with col:
+                    st.markdown(f"#### {tname}")
+                    if st_obj.has_enough_data_l5 != 1:
+                        st.warning("Not enough data (fewer than 5 prior games).")
+                    else:
+                        st.metric("Last 5 Record", f"{st_obj.l5_wins}W-{st_obj.l5_losses}L")
+                        st.metric("L5 Avg PTS For / Against", f"{_fmt(st_obj.l5_pts_for)} / {_fmt(st_obj.l5_pts_against)}")
+                        st.metric("L10 Record", f"{st_obj.l10_wins}W-{st_obj.l10_losses}L")
+                        st.metric("L5 FG% / 3P%", f"{_fmt(st_obj.l5_fg_pct, pct=True)} / {_fmt(st_obj.l5_3p_pct, pct=True)}")
+                        st.metric("L5 REB / AST / TOV", f"{_fmt(st_obj.l5_rebounds)} / {_fmt(st_obj.l5_assists)} / {_fmt(st_obj.l5_turnovers)}")
+                        st.metric("Days of Rest (before latest game)", f"{st_obj.rest_days}d" if st_obj.rest_days is not None else "N/A")
+
+    with tab2:
+        if home_stats and away_stats:
+            c1, c2 = st.columns(2)
+            with c1:
+                st.markdown(f"#### {home_team} at Home (L10)")
+                st.metric("Home Record", f"{home_stats.home_l10_wins}W-{home_stats.home_l10_losses}L")
+                st.metric("Home PTS For / Against", f"{_fmt(home_stats.home_l10_pts_for)} / {_fmt(home_stats.home_l10_pts_against)}")
+            with c2:
+                st.markdown(f"#### {away_team} Away (L10)")
+                st.metric("Away Record", f"{away_stats.away_l10_wins}W-{away_stats.away_l10_losses}L")
+                st.metric("Away PTS For / Against", f"{_fmt(away_stats.away_l10_pts_for)} / {_fmt(away_stats.away_l10_pts_against)}")
+
+    with tab3:
+        st.markdown(f"#### {home_team} — Last 5 Completed Games")
+        _render_last5_df(home_team)
+        st.markdown(f"#### {away_team} — Last 5 Completed Games")
+        _render_last5_df(away_team)
+
+    with tab4:
+        if home_stats and away_stats:
+            c1, c2 = st.columns(2)
+            with c1:
+                st.metric(f"{home_team} Prior Games", home_stats.prior_matches_count)
+                st.metric("L5 / L10 Data", f"{'✅' if home_stats.has_enough_data_l5 else '❌'} / {'✅' if home_stats.has_enough_data_l10 else '❌'}")
+            with c2:
+                st.metric(f"{away_team} Prior Games", away_stats.prior_matches_count)
+                st.metric("L5 / L10 Data", f"{'✅' if away_stats.has_enough_data_l5 else '❌'} / {'✅' if away_stats.has_enough_data_l10 else '❌'}")
+
     session.close()
+
+    # Predictions section
+    st.markdown("---")
+    st.subheader("🔮 Basketball Predictions for This Matchup")
+    if not home_stats or not away_stats or home_stats.has_enough_data_l5 != 1 or away_stats.has_enough_data_l5 != 1:
+        st.warning("Not enough data (both teams need at least 5 prior games).")
+        return
+
+    backtest_data = load_basketball_backtest_results()
+    results = backtest_data.get("results", {}) if backtest_data else {}
+    baselines = backtest_data.get("baselines", {}) if backtest_data else {}
+    spread_line = backtest_data.get("spread_line", DEFAULT_SPREAD_LINE) if backtest_data else DEFAULT_SPREAD_LINE
+    total_line = backtest_data.get("total_line", DEFAULT_TOTAL_LINE) if backtest_data else DEFAULT_TOTAL_LINE
+
+    b_engine = BasketballBacktestEngine(db_path)
+    preds = b_engine.predictor.make_all_predictions(
+        home_stats, away_stats, spread_line=spread_line, total_line=total_line
+    )
+    b_engine.close()
+
+    for pred in preds:
+        bt = pred["type"]
+        res = results.get(bt, {})
+        baseline = baselines.get(bt, {}).get("accuracy", 0)
+        edge = res.get("edge_over_baseline", 0)
+        qualified = res.get("qualified", False)
+
+        col1, col2, col3 = st.columns([3, 1, 1])
+        with col1:
+            st.markdown(f"**{bt.replace('_', ' ').title()}**: {pred['pick']}")
+        with col2:
+            st.metric("Confidence", f"{pred['confidence']:.0%}")
+        with col3:
+            if qualified:
+                st.markdown('<span class="qualified-badge">QUALIFIED ✅</span>', unsafe_allow_html=True)
+            else:
+                st.markdown('<span class="not-qualified-badge">NOT RELIABLE YET ⚠️</span>', unsafe_allow_html=True)
+
+        st.markdown(
+            f"Tested accuracy: {res.get('accuracy', 0):.1%} ({res.get('total', 0)} games) | "
+            f"Baseline: {baseline:.1%} | Edge: {edge:+.1%}"
+        )
+        st.markdown("**Reasons:**")
+        for r in pred["reasons"]:
+            st.markdown(f"• {r}")
+        st.markdown("")
 
 def render_football_match_predictor():
     db_path = get_db_path()

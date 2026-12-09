@@ -1,0 +1,61 @@
+{
+  "sport": "basketball",
+  "league": "NBA",
+  "test_start_date": "2023-10-24",
+  "timestamp": "2026-12-09",
+  "min_test_matches": 50,
+  "min_edge": 0.03,
+  "spread_line": 3.5,
+  "total_line": 225.5,
+  "train_games": 2553,
+  "test_games": 2695,
+  "baselines": {
+    "game_winner": {
+      "accuracy": 0.5465677179962894,
+      "pick": "H",
+      "total": 2695
+    },
+    "point_spread": {
+      "accuracy": 0.5272727272727272,
+      "pick": "Away +3.5",
+      "total": 2695
+    },
+    "total_points": {
+      "accuracy": 0.525417439703154,
+      "pick": "Over 225.5",
+      "total": 2695
+    }
+  },
+  "results": {
+    "game_winner": {
+      "correct": 1447,
+      "total": 2168,
+      "accuracy": 0.6674354243542435,
+      "baseline_accuracy": 0.5465677179962894,
+      "edge_over_baseline": 0.12086770635795407,
+      "qualified": true,
+      "min_matches_met": true,
+      "edge_met": true
+    },
+    "point_spread": {
+      "correct": 1357,
+      "total": 1997,
+      "accuracy": 0.6795192789183776,
+      "baseline_accuracy": 0.5272727272727272,
+      "edge_over_baseline": 0.15224655164565037,
+      "qualified": true,
+      "min_matches_met": true,
+      "edge_met": true
+    },
+    "total_points": {
+      "correct": 1217,
+      "total": 1822,
+      "accuracy": 0.6679473106476399,
+      "baseline_accuracy": 0.525417439703154,
+      "edge_over_baseline": 0.14252987094448588,
+      "qualified": true,
+      "min_matches_met": true,
+      "edge_met": true
+    }
+  }
+}

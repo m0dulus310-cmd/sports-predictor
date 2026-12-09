@@ -480,6 +480,113 @@ def test_basketball_api_parser_and_rate_limit():
     print("  [OK] Basketball API parser, team normalization, and 90/day cap verified")
 
 
+def test_basketball_stats_and_no_leakage():
+    """Test basketball rolling stats, rest days, and strict no-future-leakage."""
+    from src.db.models import BasketballMatch, BasketballTeamGameStats, get_session
+    from src.sports.basketball.stats.validate_stats import validate_team_stats
+
+    db_path = os.path.join(project_root, "data", "matches.db")
+    session = get_session(db_path)
+    total_stats = session.query(BasketballTeamGameStats).count()
+    assert total_stats > 0, "No basketball team stats computed"
+
+    earliest = session.query(BasketballMatch).order_by(BasketballMatch.match_date.asc()).first()
+    if earliest:
+        st_row = session.query(BasketballTeamGameStats).filter(
+            BasketballTeamGameStats.match_id == earliest.id
+        ).first()
+        if st_row:
+            assert st_row.prior_matches_count == 0
+            assert st_row.has_enough_data_l5 == 0
+    session.close()
+
+    for team in ("Boston Celtics", "Denver Nuggets", "Los Angeles Lakers"):
+        assert validate_team_stats(team, db_path), f"Validation failed for {team}"
+    print(f"  [OK] Basketball stats ({total_stats} rows) and no-future-leakage verified")
+
+
+def test_basketball_backtest_runs():
+    """Test that basketball backtest runs and saves results."""
+    import json
+    results_path = os.path.join(project_root, "results", "basketball_backtest_results.json")
+    assert os.path.exists(results_path), "Basketball backtest results not found"
+    with open(results_path) as f:
+        data = json.load(f)
+    assert set(data["results"].keys()) == {"game_winner", "point_spread", "total_points"}
+    assert data["test_games"] > 50
+    qualified = [bt for bt, res in data["results"].items() if res.get("qualified")]
+    print(f"  [OK] Basketball backtest ran ({data['test_games']} test games). Qualified: {qualified}")
+
+
+def test_basketball_predictions_log_roundtrip():
+    """Test saving basketball predictions before a game and resolving them afterwards."""
+    import tempfile
+    from datetime import timedelta
+    from src.db.models import BasketballMatch, init_db, get_session
+    from src.sports.basketball.backtest.predict import BasketballBacktestEngine
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+        db_path = os.path.join(tmpdir, "bball_test.db")
+        engine = init_db(db_path)
+        sess = get_session(db_path)
+        tomorrow = date.today() + timedelta(days=1)
+        g = BasketballMatch(
+            external_id="bball_future_1",
+            league="NBA",
+            season="2026-27",
+            match_date=tomorrow,
+            home_team="Boston Celtics",
+            away_team="Miami Heat",
+        )
+        sess.add(g)
+        sess.commit()
+        gid = g.id
+        sess.close()
+        sess.get_bind().dispose()
+
+        eng = BasketballBacktestEngine(db_path)
+        saved = eng.save_predictions(
+            [
+                {
+                    "match_id": gid,
+                    "match": "Boston Celtics vs Miami Heat",
+                    "date": str(tomorrow),
+                    "type": "game_winner",
+                    "pick": "H",
+                    "confidence": 0.65,
+                    "tested_accuracy": 0.667,
+                    "sample_size": 2168,
+                    "reasons": ["Strong home record and extra rest"],
+                }
+            ],
+            prediction_date=date.today(),
+        )
+        assert saved == 1
+        before = eng.check_predictions()
+        assert before["checked"] == 0
+        assert before["running_summary"]["pending"] == 1
+
+        sess2 = get_session(db_path)
+        g_done = sess2.query(BasketballMatch).filter(BasketballMatch.id == gid).first()
+        g_done.home_score = 114
+        g_done.away_score = 102
+        g_done.result = "H"
+        sess2.commit()
+        sess2.close()
+        sess2.get_bind().dispose()
+
+        after = eng.check_predictions()
+        assert after["checked"] == 1
+        assert after["correct"] == 1
+        assert after["running_summary"]["overall_accuracy"] == 1.0
+
+        eng.session.get_bind().dispose()
+        eng.predictor.session.get_bind().dispose()
+        eng.close()
+        engine.dispose()
+    print("  [OK] Basketball predictions log save + result checking roundtrip verified")
+
+
 def main():
     """Run all tests."""
     print("="*60)
@@ -502,6 +609,9 @@ def main():
         ("Predictions Log Roundtrip", test_predictions_log_roundtrip),
         ("Basketball Database & Box Scores", test_basketball_database_and_box_scores),
         ("Basketball API Parser & Rate Limit", test_basketball_api_parser_and_rate_limit),
+        ("Basketball Stats & No Leakage", test_basketball_stats_and_no_leakage),
+        ("Basketball Backtest Runs", test_basketball_backtest_runs),
+        ("Basketball Predictions Log Roundtrip", test_basketball_predictions_log_roundtrip),
     ]
     
     passed = 0

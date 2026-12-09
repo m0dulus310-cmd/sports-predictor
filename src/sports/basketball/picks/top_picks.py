@@ -1,0 +1,118 @@
+"""Find and log Top 5 qualified basketball picks for upcoming NBA games."""
+
+import json
+import os
+import sys
+from datetime import date, timedelta
+from typing import Dict, List
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))))
+from src.db.models import BasketballMatch, BasketballTeamGameStats, get_session, init_db
+from src.sports.basketball.backtest.predict import (
+    BasketballBacktestEngine,
+    DEFAULT_SPREAD_LINE,
+    DEFAULT_TOTAL_LINE,
+)
+from src.sports.basketball.stats.compute_stats import BasketballStatsCalculator
+
+
+def load_basketball_backtest_results() -> Dict:
+    project_root = os.path.dirname(
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+    )
+    results_path = os.path.join(project_root, "results", "basketball_backtest_results.json")
+    if os.path.exists(results_path):
+        with open(results_path, "r") as f:
+            return json.load(f)
+    return None
+
+
+def find_top_basketball_picks(
+    db_path: str = None, days_ahead: int = 7, log_predictions: bool = True
+) -> List[Dict]:
+    backtest_data = load_basketball_backtest_results()
+    if not backtest_data:
+        return []
+
+    results = backtest_data.get("results", {})
+    qualified_types = {k for k, v in results.items() if v.get("qualified", False)}
+    if not qualified_types:
+        return []
+
+    spread_line = backtest_data.get("spread_line", DEFAULT_SPREAD_LINE)
+    total_line = backtest_data.get("total_line", DEFAULT_TOTAL_LINE)
+
+    session = get_session(db_path)
+    today = date.today()
+    upcoming = (
+        session.query(BasketballMatch)
+        .filter(
+            BasketballMatch.match_date >= today,
+            BasketballMatch.match_date <= today + timedelta(days=days_ahead),
+            BasketballMatch.home_score.is_(None),
+        )
+        .order_by(BasketballMatch.match_date)
+        .all()
+    )
+    session.close()
+    if not upcoming:
+        return []
+
+    engine = BasketballBacktestEngine(db_path)
+    calc = BasketballStatsCalculator(db_path)
+    picks = []
+
+    for match in upcoming:
+        hs = (
+            engine.session.query(BasketballTeamGameStats)
+            .filter(
+                BasketballTeamGameStats.match_id == match.id,
+                BasketballTeamGameStats.team_name == match.home_team,
+            )
+            .first()
+        )
+        as_ = (
+            engine.session.query(BasketballTeamGameStats)
+            .filter(
+                BasketballTeamGameStats.match_id == match.id,
+                BasketballTeamGameStats.team_name == match.away_team,
+            )
+            .first()
+        )
+        if not hs or not as_:
+            ch, ca = calc.compute_team_stats_for_match(match)
+            hs = hs or ch
+            as_ = as_ or ca
+
+        if not hs or not as_ or hs.has_enough_data_l5 != 1 or as_.has_enough_data_l5 != 1:
+            continue
+
+        preds = engine.predictor.make_all_predictions(
+            hs, as_, spread_line=spread_line, total_line=total_line
+        )
+        for p in preds:
+            if p["type"] in qualified_types and p["confidence"] >= 0.55:
+                acc = results[p["type"]]
+                picks.append({
+                    "match_id": match.id,
+                    "league": match.league,
+                    "match": f"{match.home_team} vs {match.away_team}",
+                    "date": str(match.match_date),
+                    "time": match.match_time,
+                    "pick": p["pick"],
+                    "type": p["type"],
+                    "confidence": p["confidence"],
+                    "tested_accuracy": acc["accuracy"],
+                    "sample_size": acc["total"],
+                    "reasons": p["reasons"],
+                })
+
+    calc.close()
+    picks.sort(key=lambda x: x["confidence"] * x["tested_accuracy"], reverse=True)
+    top = picks[:5]
+
+    if log_predictions and top:
+        engine.save_predictions(top, prediction_date=today)
+
+    engine.close()
+    return top
