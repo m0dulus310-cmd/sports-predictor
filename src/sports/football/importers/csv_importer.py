@@ -138,6 +138,14 @@ def import_csv(csv_path: str, league_name: str, db_path: str = None, dry_run: bo
             draw_odds = parse_float(row.get("B365D") or row.get("BWD") or row.get("IWD"))
             away_odds = parse_float(row.get("B365A") or row.get("BWA") or row.get("IWA"))
 
+            # Over/Under 2.5 odds
+            over_25_odds = parse_float(row.get("B365>2.5") or row.get("B365O2.5") or row.get("P>2.5"))
+            under_25_odds = parse_float(row.get("B365<2.5") or row.get("B365U2.5") or row.get("P<2.5"))
+
+            # BTTS odds
+            btts_yes_odds = parse_float(row.get("B365BTTS_Yes") or row.get("B365BTTSY") or row.get("BTTS_Yes"))
+            btts_no_odds = parse_float(row.get("B365BTTS_No") or row.get("B365BTTSN") or row.get("BTTS_No"))
+
             # Time
             match_time = row.get("Time", "").strip() or None
 
@@ -197,6 +205,10 @@ def import_csv(csv_path: str, league_name: str, db_path: str = None, dry_run: bo
                 home_odds=home_odds,
                 draw_odds=draw_odds,
                 away_odds=away_odds,
+                over_25_odds=over_25_odds,
+                under_25_odds=under_25_odds,
+                btts_yes_odds=btts_yes_odds,
+                btts_no_odds=btts_no_odds,
                 result=result,
             )
 

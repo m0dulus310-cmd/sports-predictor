@@ -37,6 +37,12 @@ class Match(Base):
     home_odds = Column(Float)
     draw_odds = Column(Float)
     away_odds = Column(Float)
+    # Over/Under 2.5 goals odds
+    over_25_odds = Column(Float)
+    under_25_odds = Column(Float)
+    # Both Teams to Score odds
+    btts_yes_odds = Column(Float)
+    btts_no_odds = Column(Float)
     result = Column(String(1))  # H, D, A
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

@@ -92,11 +92,12 @@ class ApiFootballCollector:
                 return league_wrapper
         return None
     
-    def get_recent_seasons(self, league_id: int, count: int = 3) -> List[Dict]:
-        """Get most recent seasons."""
-        seasons = self.get_seasons(league_id)
-        sorted_seasons = sorted(seasons, key=lambda s: s.get("year", 0), reverse=True)
-        return sorted_seasons[:count]
+    def get_fixture_odds(self, fixture_id: int) -> Optional[Dict]:
+        """Get bookmaker odds for a fixture."""
+        data = self._get("/odds", params={"fixture": fixture_id})
+        if not data or not data.get("response"):
+            return None
+        return data["response"]
 
 
 def parse_fixture_data(fixture: Dict, stats: Dict = None) -> Dict:
