@@ -15,35 +15,44 @@ class TeamStatsCalculator:
         self.session = get_session(db_path)
         self.insufficient_data_msg = "not enough data"
     
-    def get_team_prior_matches(self, team_name: str, match_date: date, limit: int = None) -> List[Match]:
+    def get_team_prior_matches(self, team_name: str, match_date: date, limit: int = None, league: str = None) -> List[Match]:
         """Get all matches for a team before a given date, ordered by date descending."""
-        query = self.session.query(Match).filter(
+        filters = [
             or_(Match.home_team == team_name, Match.away_team == team_name),
             Match.match_date < match_date,
             Match.home_score.isnot(None),
             Match.away_score.isnot(None)
-        ).order_by(Match.match_date.desc())
+        ]
+        if league:
+            filters.append(Match.league == league)
+        query = self.session.query(Match).filter(*filters).order_by(Match.match_date.desc())
         
         if limit:
             query = query.limit(limit)
         return query.all()
     
-    def get_team_prior_matches_home_away(self, team_name: str, match_date: date, is_home: bool, limit: int = None) -> List[Match]:
+    def get_team_prior_matches_home_away(self, team_name: str, match_date: date, is_home: bool, limit: int = None, league: str = None) -> List[Match]:
         """Get prior matches for a team filtered by home/away status."""
         if is_home:
-            query = self.session.query(Match).filter(
+            filters = [
                 Match.home_team == team_name,
                 Match.match_date < match_date,
                 Match.home_score.isnot(None),
                 Match.away_score.isnot(None)
-            ).order_by(Match.match_date.desc())
+            ]
+            if league:
+                filters.append(Match.league == league)
+            query = self.session.query(Match).filter(*filters).order_by(Match.match_date.desc())
         else:
-            query = self.session.query(Match).filter(
+            filters = [
                 Match.away_team == team_name,
                 Match.match_date < match_date,
                 Match.home_score.isnot(None),
                 Match.away_score.isnot(None)
-            ).order_by(Match.match_date.desc())
+            ]
+            if league:
+                filters.append(Match.league == league)
+            query = self.session.query(Match).filter(*filters).order_by(Match.match_date.desc())
         
         if limit:
             query = query.limit(limit)

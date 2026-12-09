@@ -1,0 +1,228 @@
+"""Import historical match data from football-data.co.uk CSV files.
+
+CSV format (standard football-data.co.uk columns):
+  Div, Date, Time, HomeTeam, AwayTeam, FTHG, FTAG, HTHG, HTAG,
+  HS, AS, HST, AST, HC, AC, HF, AF, HY, AY, HR, AR,
+  B365H, B365D, B365A, ...
+"""
+
+import os
+import sys
+import csv
+import json
+from datetime import datetime
+from loguru import logger
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
+
+from src.db.models import Match, get_session, init_db
+from src.core.leagues import LEAGUES, get_league_by_name
+from src.sports.football.importers.team_names import normalize_team_name
+
+logger.remove()
+logger.add(sys.stderr, level="INFO", format="<green>{time:HH:mm:ss}</green> | <level>{level: <8}</level> | {message}")
+
+
+def parse_date(date_str: str) -> str:
+    """Parse football-data.co.uk date format (DD/MM/YYYY or DD/MM/YY)."""
+    if not date_str:
+        return None
+    for fmt in ("%d/%m/%Y", "%d/%m/%y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(date_str.strip(), fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def parse_int(val) -> int:
+    """Safely parse an integer from CSV."""
+    if val is None or val == "" or val == "NA":
+        return None
+    try:
+        return int(float(val))
+    except (ValueError, TypeError):
+        return None
+
+
+def parse_float(val) -> float:
+    """Safely parse a float from CSV."""
+    if val is None or val == "" or val == "NA":
+        return None
+    try:
+        return float(val)
+    except (ValueError, TypeError):
+        return None
+
+
+def import_csv(csv_path: str, league_name: str, db_path: str = None, dry_run: bool = False) -> dict:
+    """Import a football-data.co.uk CSV file into the database.
+
+    Args:
+        csv_path: Path to the CSV file.
+        league_name: Name of the league (must match LEAGUES list).
+        db_path: Path to SQLite database.
+        dry_run: If True, don't save to DB, just report.
+
+    Returns:
+        dict with counts of imported/skipped/errors.
+    """
+    league = get_league_by_name(league_name)
+    if not league:
+        logger.error(f"Unknown league: {league_name}. Add it to src/core/leagues.py first.")
+        return {"error": "unknown_league"}
+
+    if not os.path.exists(csv_path):
+        logger.error(f"CSV file not found: {csv_path}")
+        return {"error": "file_not_found"}
+
+    session = get_session(db_path)
+    stats = {"imported": 0, "skipped": 0, "errors": 0, "total": 0}
+
+    with open(csv_path, "r", encoding="utf-8-sig") as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            stats["total"] += 1
+
+            home_team = normalize_team_name(row.get("HomeTeam", "").strip())
+            away_team = normalize_team_name(row.get("AwayTeam", "").strip())
+
+            if not home_team or not away_team:
+                stats["errors"] += 1
+                continue
+
+            match_date = parse_date(row.get("Date", ""))
+            if not match_date:
+                stats["errors"] += 1
+                continue
+
+            home_score = parse_int(row.get("FTHG"))
+            away_score = parse_int(row.get("FTAG"))
+
+            # Result
+            result = None
+            if home_score is not None and away_score is not None:
+                if home_score > away_score:
+                    result = "H"
+                elif home_score < away_score:
+                    result = "A"
+                else:
+                    result = "D"
+
+            # Half-time
+            ht_home = parse_int(row.get("HTHG"))
+            ht_away = parse_int(row.get("HTAG"))
+
+            # Shots
+            home_shots = parse_int(row.get("HS"))
+            away_shots = parse_int(row.get("AS"))
+            home_sot = parse_int(row.get("HST"))
+            away_sot = parse_int(row.get("AST"))
+
+            # Corners
+            home_corners = parse_int(row.get("HC"))
+            away_corners = parse_int(row.get("AC"))
+
+            # Fouls
+            home_fouls = parse_int(row.get("HF"))
+            away_fouls = parse_int(row.get("AF"))
+
+            # Cards
+            home_yellow = parse_int(row.get("HY"))
+            away_yellow = parse_int(row.get("AY"))
+            home_red = parse_int(row.get("HR"))
+            away_red = parse_int(row.get("AR"))
+
+            # Odds (Bet365 or generic)
+            home_odds = parse_float(row.get("B365H") or row.get("BWH") or row.get("IWH"))
+            draw_odds = parse_float(row.get("B365D") or row.get("BWD") or row.get("IWD"))
+            away_odds = parse_float(row.get("B365A") or row.get("BWA") or row.get("IWA"))
+
+            # Time
+            match_time = row.get("Time", "").strip() or None
+
+            # Season from date (Aug-Jul)
+            season_year = match_date.year
+            if match_date.month < 7:
+                season_year -= 1
+            season = f"{season_year}/{season_year + 1}"
+
+            # External ID: use CSV row composite key
+            external_id = f"csv_{league_name}_{match_date.isoformat()}_{home_team}_{away_team}"
+
+            # Check if already exists
+            existing = session.query(Match).filter(Match.external_id == external_id).first()
+            if existing:
+                stats["skipped"] += 1
+                continue
+
+            # Also check by date + teams (in case API data exists)
+            existing2 = session.query(Match).filter(
+                Match.match_date == match_date,
+                Match.home_team == home_team,
+                Match.away_team == away_team
+            ).first()
+            if existing2:
+                stats["skipped"] += 1
+                continue
+
+            if dry_run:
+                stats["imported"] += 1
+                continue
+
+            match = Match(
+                external_id=external_id,
+                league=league_name,
+                season=season,
+                match_date=match_date,
+                match_time=match_time,
+                home_team=home_team,
+                away_team=away_team,
+                home_score=home_score,
+                away_score=away_score,
+                ht_home_score=ht_home,
+                ht_away_score=ht_away,
+                home_shots=home_shots,
+                away_shots=away_shots,
+                home_shots_on_target=home_sot,
+                away_shots_on_target=away_sot,
+                home_corners=home_corners,
+                away_corners=away_corners,
+                home_fouls=home_fouls,
+                away_fouls=away_fouls,
+                home_yellow_cards=home_yellow,
+                away_yellow_cards=away_yellow,
+                home_red_cards=home_red,
+                away_red_cards=away_red,
+                home_odds=home_odds,
+                draw_odds=draw_odds,
+                away_odds=away_odds,
+                result=result,
+            )
+
+            try:
+                session.add(match)
+                session.commit()
+                stats["imported"] += 1
+            except Exception as e:
+                session.rollback()
+                logger.error(f"Failed to save {home_team} vs {away_team}: {e}")
+                stats["errors"] += 1
+
+    session.close()
+
+    logger.info(f"CSV import complete: {stats['imported']} imported, {stats['skipped']} skipped, {stats['errors']} errors out of {stats['total']} rows")
+    return stats
+
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="Import football-data.co.uk CSV into database")
+    parser.add_argument("csv_path", help="Path to CSV file")
+    parser.add_argument("--league", required=True, help="League name (e.g. 'Premier League')")
+    parser.add_argument("--db", default=None, help="Database path")
+    parser.add_argument("--dry-run", action="store_true", help="Don't save, just report")
+    args = parser.parse_args()
+
+    db_path = args.db or os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'data', 'matches.db')
+    import_csv(args.csv_path, args.league, db_path, dry_run=args.dry_run)

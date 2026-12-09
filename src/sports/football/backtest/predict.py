@@ -15,21 +15,25 @@ class PredictionEngine:
     def __init__(self, db_path: str = None):
         self.session = get_session(db_path)
     
-    def get_matches_with_stats(self, min_date: date = None, max_date: date = None) -> List[Tuple[Match, TeamMatchStats, TeamMatchStats]]:
-        """Get matches with both teams' stats, optionally filtered by date range."""
+    def get_matches_with_stats(self, min_date: date = None, max_date: date = None, league: str = None) -> List[Tuple[Match, TeamMatchStats, TeamMatchStats]]:
+        """Get matches with both teams' stats, optionally filtered by date range and league."""
         HomeStats = aliased(TeamMatchStats)
         AwayStats = aliased(TeamMatchStats)
+        
+        filters = [
+            Match.home_score.isnot(None),
+            Match.away_score.isnot(None),
+            HomeStats.has_enough_data_l5 == 1,
+            AwayStats.has_enough_data_l5 == 1
+        ]
+        if league:
+            filters.append(Match.league == league)
         
         query = self.session.query(Match, HomeStats, AwayStats).join(
             HomeStats, and_(HomeStats.match_id == Match.id, HomeStats.team_name == Match.home_team)
         ).join(
             AwayStats, and_(AwayStats.match_id == Match.id, AwayStats.team_name == Match.away_team)
-        ).filter(
-            Match.home_score.isnot(None),
-            Match.away_score.isnot(None),
-            HomeStats.has_enough_data_l5 == 1,
-            AwayStats.has_enough_data_l5 == 1
-        )
+        ).filter(*filters)
         
         if min_date:
             query = query.filter(Match.match_date >= min_date)
