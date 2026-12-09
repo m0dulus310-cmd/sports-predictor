@@ -408,6 +408,124 @@ class AmericanFootballMatch(Base):
         return f"<AmericanFootballMatch {self.home_team} vs {self.away_team} ({self.season} W{self.week})>"
 
 
+class AmericanFootballTeamGameStats(Base):
+    __tablename__ = 'american_football_team_game_stats'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    match_id = Column(Integer, ForeignKey('american_football_matches.id'), nullable=False, index=True)
+    team_name = Column(String(100), nullable=False, index=True)
+    is_home = Column(Integer, nullable=False)  # 1 for home, 0 for away
+
+    # Last 3 games (strictly same season, earlier games only)
+    l3_pts_for = Column(Float)
+    l3_pts_against = Column(Float)
+    l3_total_yards = Column(Float)
+    l3_passing_yards = Column(Float)
+    l3_rushing_yards = Column(Float)
+    l3_turnovers = Column(Float)
+    l3_sacks = Column(Float)
+    l3_penalties = Column(Float)
+    l3_wins = Column(Integer)
+    l3_losses = Column(Integer)
+    l3_ties = Column(Integer)
+
+    # Last 5 games (strictly same season, earlier games only)
+    l5_pts_for = Column(Float)
+    l5_pts_against = Column(Float)
+    l5_total_yards = Column(Float)
+    l5_passing_yards = Column(Float)
+    l5_rushing_yards = Column(Float)
+    l5_turnovers = Column(Float)
+    l5_sacks = Column(Float)
+    l5_penalties = Column(Float)
+    l5_wins = Column(Integer)
+    l5_losses = Column(Integer)
+    l5_ties = Column(Integer)
+
+    # Season so far (strictly same season, earlier games only)
+    season_pts_for = Column(Float)
+    season_pts_against = Column(Float)
+    season_total_yards = Column(Float)
+    season_passing_yards = Column(Float)
+    season_rushing_yards = Column(Float)
+    season_turnovers = Column(Float)
+    season_sacks = Column(Float)
+    season_penalties = Column(Float)
+    season_wins = Column(Integer)
+    season_losses = Column(Integer)
+    season_ties = Column(Integer)
+
+    # Home / Away records (strictly same season so far)
+    home_season_wins = Column(Integer)
+    home_season_losses = Column(Integer)
+    home_season_ties = Column(Integer)
+    home_season_pts_for = Column(Float)
+    home_season_pts_against = Column(Float)
+
+    away_season_wins = Column(Integer)
+    away_season_losses = Column(Integer)
+    away_season_ties = Column(Integer)
+    away_season_pts_for = Column(Float)
+    away_season_pts_against = Column(Float)
+
+    # Previous season summary kept separate (never mixed into current-season L3/L5/Season stats)
+    prev_season_wins = Column(Integer)
+    prev_season_losses = Column(Integer)
+    prev_season_ties = Column(Integer)
+    prev_season_pts_for = Column(Float)
+    prev_season_pts_against = Column(Float)
+    carries_prior_season = Column(Integer, default=0)  # 0 = strictly same-season stats
+
+    # Rest & data sufficiency
+    rest_days = Column(Integer)
+    prior_season_games_count = Column(Integer, default=0)
+    has_enough_data_l3 = Column(Integer, default=0)  # 1 if >= 3 same-season prior games
+    has_enough_data_l5 = Column(Integer, default=0)  # 1 if >= 5 same-season prior games
+
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    __table_args__ = (
+        UniqueConstraint('match_id', 'team_name', name='uq_nfl_team_game_stats'),
+        Index('ix_nfl_team_stats_team_match', 'team_name', 'match_id'),
+    )
+
+    match = relationship("AmericanFootballMatch", backref="team_stats")
+
+    def __repr__(self):
+        return (
+            f"<AmericanFootballTeamGameStats {self.team_name} match_id={self.match_id} "
+            f"season={self.season_wins}W-{self.season_losses}L>"
+        )
+
+
+class AmericanFootballPredictionLog(Base):
+    __tablename__ = 'american_football_prediction_log'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    match_id = Column(Integer, ForeignKey('american_football_matches.id'), nullable=False, index=True)
+    prediction_date = Column(Date, nullable=False, index=True)
+    bet_type = Column(String(50), nullable=False)
+    pick = Column(String(50), nullable=False)
+    confidence = Column(Float)
+    tested_accuracy = Column(Float)
+    sample_size = Column(Integer)
+    reasons = Column(Text)  # JSON string
+    status = Column(String(20), default='pending')  # pending, correct, incorrect, void
+    result = Column(String(50))
+    created_at = Column(DateTime, default=datetime.utcnow)
+    resolved_at = Column(DateTime)
+
+    __table_args__ = (
+        UniqueConstraint('match_id', 'bet_type', 'prediction_date', name='uq_nfl_prediction_log'),
+        Index('ix_nfl_pred_log_status_date', 'status', 'prediction_date'),
+    )
+
+    match = relationship("AmericanFootballMatch", backref="predictions")
+
+    def __repr__(self):
+        return f"<AmericanFootballPredictionLog {self.bet_type}: {self.pick} ({self.status})>"
+
+
 def ensure_schema(engine):
     """Add any new columns to existing SQLite tables without losing data."""
     expected_columns = {

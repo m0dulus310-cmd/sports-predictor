@@ -671,6 +671,117 @@ def test_american_football_api_parser_and_rate_limit():
     print("  [OK] NFL API parser, team normalization, and 90/day cap verified")
 
 
+def test_american_football_stats_and_no_leakage():
+    """Test NFL same-season rolling stats, rest days, and strict no-future-leakage."""
+    from src.db.models import AmericanFootballMatch, AmericanFootballTeamGameStats, get_session
+    from src.sports.american_football.stats.validate_stats import validate_team_stats
+
+    db_path = os.path.join(project_root, "data", "matches.db")
+    session = get_session(db_path)
+    total_stats = session.query(AmericanFootballTeamGameStats).count()
+    assert total_stats > 0, "No NFL team stats computed"
+
+    week1 = session.query(AmericanFootballMatch).filter(AmericanFootballMatch.week == 1).first()
+    if week1:
+        st_row = session.query(AmericanFootballTeamGameStats).filter(
+            AmericanFootballTeamGameStats.match_id == week1.id
+        ).first()
+        if st_row:
+            assert st_row.prior_season_games_count == 0
+            assert st_row.carries_prior_season == 0
+            assert st_row.has_enough_data_l3 == 0
+    session.close()
+
+    for team in ("Kansas City Chiefs", "Buffalo Bills", "Philadelphia Eagles"):
+        assert validate_team_stats(team, db_path), f"Validation failed for {team}"
+    print(f"  [OK] NFL stats ({total_stats} rows) and same-season no-leakage verified")
+
+
+def test_american_football_backtest_runs():
+    """Test that NFL backtest runs and saves results."""
+    import json
+    results_path = os.path.join(project_root, "results", "american_football_backtest_results.json")
+    assert os.path.exists(results_path), "NFL backtest results not found"
+    with open(results_path) as f:
+        data = json.load(f)
+    assert set(data["results"].keys()) == {"game_winner", "point_spread", "total_points"}
+    assert data["test_games"] > 50
+    qualified = [bt for bt, res in data["results"].items() if res.get("qualified")]
+    print(f"  [OK] NFL backtest ran ({data['test_games']} test games). Qualified: {qualified}")
+
+
+def test_american_football_predictions_log_roundtrip():
+    """Test saving NFL predictions before a game and resolving them afterwards."""
+    import tempfile
+    from datetime import timedelta
+    from src.db.models import AmericanFootballMatch, init_db, get_session
+    from src.sports.american_football.backtest.predict import AmericanFootballBacktestEngine
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+        db_path = os.path.join(tmpdir, "nfl_test.db")
+        engine = init_db(db_path)
+        sess = get_session(db_path)
+        tomorrow = date.today() + timedelta(days=1)
+        g = AmericanFootballMatch(
+            external_id="nfl_future_1",
+            league="NFL",
+            season="2026",
+            week=15,
+            match_date=tomorrow,
+            home_team="Kansas City Chiefs",
+            away_team="Buffalo Bills",
+            spread_line=2.5,
+            total_line=48.5,
+        )
+        sess.add(g)
+        sess.commit()
+        gid = g.id
+        sess.close()
+        sess.get_bind().dispose()
+
+        eng = AmericanFootballBacktestEngine(db_path)
+        saved = eng.save_predictions(
+            [
+                {
+                    "match_id": gid,
+                    "match": "Kansas City Chiefs vs Buffalo Bills",
+                    "date": str(tomorrow),
+                    "type": "game_winner",
+                    "pick": "H",
+                    "confidence": 0.63,
+                    "tested_accuracy": 0.676,
+                    "sample_size": 374,
+                    "reasons": ["Better net scoring and extra rest"],
+                }
+            ],
+            prediction_date=date.today(),
+        )
+        assert saved == 1
+        before = eng.check_predictions()
+        assert before["checked"] == 0
+        assert before["running_summary"]["pending"] == 1
+
+        sess2 = get_session(db_path)
+        g_done = sess2.query(AmericanFootballMatch).filter(AmericanFootballMatch.id == gid).first()
+        g_done.home_score = 27
+        g_done.away_score = 24
+        g_done.result = "H"
+        sess2.commit()
+        sess2.close()
+        sess2.get_bind().dispose()
+
+        after = eng.check_predictions()
+        assert after["checked"] == 1
+        assert after["correct"] == 1
+        assert after["running_summary"]["overall_accuracy"] == 1.0
+
+        eng.session.get_bind().dispose()
+        eng.predictor.session.get_bind().dispose()
+        eng.close()
+        engine.dispose()
+    print("  [OK] NFL predictions log save + result checking roundtrip verified")
+
+
 def main():
     """Run all tests."""
     print("="*60)
@@ -698,6 +809,9 @@ def main():
         ("Basketball Predictions Log Roundtrip", test_basketball_predictions_log_roundtrip),
         ("American Football DB & Team Stats", test_american_football_database_and_stats),
         ("American Football API Parser & Rate Limit", test_american_football_api_parser_and_rate_limit),
+        ("American Football Stats & No Leakage", test_american_football_stats_and_no_leakage),
+        ("American Football Backtest Runs", test_american_football_backtest_runs),
+        ("American Football Predictions Log Roundtrip", test_american_football_predictions_log_roundtrip),
     ]
     
     passed = 0

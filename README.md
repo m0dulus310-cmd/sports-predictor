@@ -151,9 +151,12 @@ python src/sports/basketball/stats/validate_stats.py --quality
 python src/sports/basketball/backtest/predict.py --test-start 2023-10-24 --min-matches 50
 python src/sports/basketball/backtest/predict.py --check-predictions
 
-# American Football / NFL (Stage 1: Setup & Data)
+# American Football / NFL (Stage 1 & Stage 2: Data, Stats, Predictions, Backtest)
 python src/download_american_football.py --import-csv
-python src/download_american_football.py --summary
+python -m src.sports.american_football.stats.compute_stats --compute-all
+python src/sports/american_football/stats/validate_stats.py --quality
+python src/sports/american_football/backtest/predict.py --test-start 2024-08-01 --min-matches 50
+python src/sports/american_football/backtest/predict.py --check-predictions
 ```
 
 ## Data Sources

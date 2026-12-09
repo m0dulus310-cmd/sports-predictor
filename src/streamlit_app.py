@@ -17,8 +17,10 @@ from src.db.models import (
     AmericanFootballMatch,
     TeamMatchStats,
     BasketballTeamGameStats,
+    AmericanFootballTeamGameStats,
     PredictionLog,
     BasketballPredictionLog,
+    AmericanFootballPredictionLog,
     get_session,
     init_db,
 )
@@ -32,6 +34,15 @@ from sports.basketball.backtest.predict import (
 from sports.basketball.picks.top_picks import (
     find_top_basketball_picks,
     load_basketball_backtest_results,
+)
+from sports.american_football.backtest.predict import (
+    AmericanFootballBacktestEngine,
+    DEFAULT_NFL_SPREAD_LINE,
+    DEFAULT_NFL_TOTAL_LINE,
+)
+from sports.american_football.picks.top_picks import (
+    find_top_nfl_picks,
+    load_nfl_backtest_results,
 )
 from sports.football.value.analysis import (
     VALUE_THRESHOLD,
@@ -532,12 +543,19 @@ def render_team_page():
 def render_accuracy_page():
     st.header("📈 Accuracy Report")
 
-    sport = st.selectbox("🏅 Sport", ["Football", "Basketball"], key="acc_sport")
+    sport = st.selectbox("🏅 Sport", ["Football", "Basketball", "American Football"], key="acc_sport")
     if sport == "Basketball":
         backtest_data = load_basketball_backtest_results()
         if not backtest_data:
             st.warning("No basketball backtest results found. Run:")
             st.code("python src/sports/basketball/backtest/predict.py --test-start 2023-10-24")
+            render_disclaimer()
+            return
+    elif sport == "American Football":
+        backtest_data = load_nfl_backtest_results()
+        if not backtest_data:
+            st.warning("No American football backtest results found. Run:")
+            st.code("python src/sports/american_football/backtest/predict.py --test-start 2024-08-01")
             render_disclaimer()
             return
     else:
@@ -608,6 +626,11 @@ def render_accuracy_page():
             "Note: In Stage 2 (before bookmaker odds), **Point Spread** (`Home -3.5`) and **Total Points** "
             f"(`{backtest_data.get('total_line', 225.5)}`) were tested against a single fixed line for every game. "
             "Real bookmakers adjust lines per matchup, so wait for Stage 3 (real odds) before treating spread/total accuracy as profit proof."
+        )
+    elif sport == "American Football":
+        st.info(
+            "Note: NFL **Point Spread** and **Total Points** were tested against real closing lines from `nflverse` "
+            "(Weeks 4+ only, same-season stats). As expected, simple box-score averages do not beat the market spread or total."
         )
 
     # Value & Profit Backtest Section
@@ -696,8 +719,74 @@ def render_predictions_log_page():
         "Checking them against real final scores afterwards gives honest proof of real-world accuracy."
     )
 
-    sport = st.selectbox("🏅 Sport", ["Football", "Basketball"], key="log_sport")
+    sport = st.selectbox("🏅 Sport", ["Football", "Basketball", "American Football"], key="log_sport")
     db_path = get_db_path()
+
+    if sport == "American Football":
+        nfl_engine = AmericanFootballBacktestEngine(db_path)
+        if st.button("🔍 Check Pending NFL Predictions Against Results", type="primary"):
+            check_res = nfl_engine.check_predictions()
+            st.success(
+                f"Checked pending NFL predictions: **{check_res['checked']}** newly resolved "
+                f"({check_res['correct']} correct, accuracy {check_res['accuracy']:.1%})."
+            )
+
+        summary = nfl_engine.get_forward_test_summary()
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            st.metric("Resolved Predictions", summary["total_predictions"])
+        with c2:
+            st.metric("Running Accuracy", f"{summary['overall_accuracy']:.1%}" if summary["total_predictions"] else "N/A")
+        with c3:
+            st.metric("Pending Games", summary["pending"])
+
+        if summary["by_type"]:
+            st.subheader("Accuracy by Bet Type")
+            type_rows = [
+                {
+                    "Bet Type": bt.replace("_", " ").title(),
+                    "Resolved": info["total"],
+                    "Correct": info["correct"],
+                    "Accuracy": f"{info['accuracy']:.1%}",
+                }
+                for bt, info in summary["by_type"].items()
+            ]
+            st.dataframe(pd.DataFrame(type_rows), use_container_width=True, hide_index=True)
+
+        logs = (
+            nfl_engine.session.query(AmericanFootballPredictionLog)
+            .order_by(AmericanFootballPredictionLog.prediction_date.desc(), AmericanFootballPredictionLog.id.desc())
+            .limit(100)
+            .all()
+        )
+        if logs:
+            st.subheader("Logged NFL Predictions")
+            rows = []
+            for entry in logs:
+                match = entry.match
+                match_label = f"{match.home_team} vs {match.away_team}" if match else f"Game #{entry.match_id}"
+                match_date_str = str(match.match_date) if match else ""
+                rows.append({
+                    "Logged": str(entry.prediction_date),
+                    "Game Date": match_date_str,
+                    "Matchup": match_label,
+                    "Bet Type": entry.bet_type.replace("_", " ").title(),
+                    "Pick": entry.pick,
+                    "Confidence": f"{entry.confidence:.0%}" if entry.confidence is not None else "N/A",
+                    "Status": entry.status.upper(),
+                    "Result": entry.result or "Pending",
+                })
+            st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+        else:
+            st.info(
+                "No NFL predictions logged yet. Once upcoming NFL games are scheduled, "
+                "picks generated before kickoff are saved here automatically."
+            )
+
+        nfl_engine.close()
+        st.caption("CLI command: `python src/sports/american_football/backtest/predict.py --check-predictions`")
+        render_disclaimer()
+        return
 
     if sport == "Basketball":
         b_engine = BasketballBacktestEngine(db_path)
@@ -895,10 +984,54 @@ def render_american_football_match_predictor():
         available_away = [t for t in team_names if t != home_team]
         away_team = st.selectbox("✈️ Away Team", available_away, key="nfl_away")
 
-    st.info(
-        "🏈 **American Football Stage 1 (Setup & Data Only):** League, teams, scores, and per-game team stats are loaded. "
-        "Rolling stats and predictions will be added in Stage 2."
+    home_latest = (
+        session.query(AmericanFootballMatch)
+        .filter(
+            AmericanFootballMatch.league == selected_league,
+            (AmericanFootballMatch.home_team == home_team) | (AmericanFootballMatch.away_team == home_team),
+            AmericanFootballMatch.home_score.isnot(None),
+        )
+        .order_by(AmericanFootballMatch.match_date.desc(), AmericanFootballMatch.id.desc())
+        .first()
     )
+    away_latest = (
+        session.query(AmericanFootballMatch)
+        .filter(
+            AmericanFootballMatch.league == selected_league,
+            (AmericanFootballMatch.home_team == away_team) | (AmericanFootballMatch.away_team == away_team),
+            AmericanFootballMatch.home_score.isnot(None),
+        )
+        .order_by(AmericanFootballMatch.match_date.desc(), AmericanFootballMatch.id.desc())
+        .first()
+    )
+
+    if not home_latest or not away_latest:
+        st.warning("One or both teams don't have completed games yet.")
+        session.close()
+        return
+
+    home_stats = (
+        session.query(AmericanFootballTeamGameStats)
+        .filter(
+            AmericanFootballTeamGameStats.match_id == home_latest.id,
+            AmericanFootballTeamGameStats.team_name == home_team,
+        )
+        .first()
+    )
+    away_stats = (
+        session.query(AmericanFootballTeamGameStats)
+        .filter(
+            AmericanFootballTeamGameStats.match_id == away_latest.id,
+            AmericanFootballTeamGameStats.team_name == away_team,
+        )
+        .first()
+    )
+
+    st.markdown("---")
+    st.subheader(f"🏈 {home_team} (Home) vs {away_team} (Away) — {selected_league}")
+
+    def _fmt(val, decimals=1):
+        return "N/A" if val is None else f"{val:.{decimals}f}"
 
     def _render_nfl_last5(team_name: str):
         games = (
@@ -912,10 +1045,6 @@ def render_american_football_match_predictor():
             .limit(5)
             .all()
         )
-        st.markdown(f"#### {team_name} — Last 5 Completed Games")
-        if not games:
-            st.write("No completed games found.")
-            return
         rows = []
         for g in games:
             is_h = g.home_team == team_name
@@ -938,9 +1067,107 @@ def render_american_football_match_predictor():
             })
         st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
 
-    _render_nfl_last5(home_team)
-    _render_nfl_last5(away_team)
+    tab1, tab2, tab3, tab4 = st.tabs(["📊 L3 / L5 / Season", "🏠 Home/Away Split", "🏈 Last 5 Games", "📋 Data Quality"])
+
+    with tab1:
+        if not home_stats or not away_stats:
+            st.warning("NFL team stats not computed yet. Run `python -m src.sports.american_football.stats.compute_stats --compute-all`.")
+        else:
+            c1, c2 = st.columns(2)
+            for col, tname, st_obj in ((c1, home_team, home_stats), (c2, away_team, away_stats)):
+                with col:
+                    st.markdown(f"#### {tname}")
+                    if st_obj.has_enough_data_l3 != 1:
+                        st.warning("Not enough data (fewer than 3 same-season prior games).")
+                    else:
+                        st.metric("Season So Far", f"{st_obj.season_wins}W-{st_obj.season_losses}L-{st_obj.season_ties}T")
+                        st.metric("L3 PTS For / Against", f"{_fmt(st_obj.l3_pts_for)} / {_fmt(st_obj.l3_pts_against)}")
+                        st.metric("L5 PTS For / Against", f"{_fmt(st_obj.l5_pts_for)} / {_fmt(st_obj.l5_pts_against)}")
+                        st.metric("L5 Yards (Tot / Pass / Rush)", f"{_fmt(st_obj.l5_total_yards, 0)} / {_fmt(st_obj.l5_passing_yards, 0)} / {_fmt(st_obj.l5_rushing_yards, 0)}")
+                        st.metric("L5 TO / Sacks / Pen", f"{_fmt(st_obj.l5_turnovers)} / {_fmt(st_obj.l5_sacks)} / {_fmt(st_obj.l5_penalties)}")
+                        st.metric("Days of Rest", f"{st_obj.rest_days}d" if st_obj.rest_days is not None else "N/A")
+
+    with tab2:
+        if home_stats and away_stats:
+            c1, c2 = st.columns(2)
+            with c1:
+                st.markdown(f"#### {home_team} at Home (Same Season)")
+                st.metric("Home Record", f"{home_stats.home_season_wins}W-{home_stats.home_season_losses}L")
+                st.metric("Home PTS For / Against", f"{_fmt(home_stats.home_season_pts_for)} / {_fmt(home_stats.home_season_pts_against)}")
+                if home_stats.prev_season_wins is not None:
+                    st.caption(f"Previous season (separate): {home_stats.prev_season_wins}W-{home_stats.prev_season_losses}L")
+            with c2:
+                st.markdown(f"#### {away_team} Away (Same Season)")
+                st.metric("Away Record", f"{away_stats.away_season_wins}W-{away_stats.away_season_losses}L")
+                st.metric("Away PTS For / Against", f"{_fmt(away_stats.away_season_pts_for)} / {_fmt(away_stats.away_season_pts_against)}")
+                if away_stats.prev_season_wins is not None:
+                    st.caption(f"Previous season (separate): {away_stats.prev_season_wins}W-{away_stats.prev_season_losses}L")
+
+    with tab3:
+        st.markdown(f"#### {home_team} — Last 5 Completed Games")
+        _render_nfl_last5(home_team)
+        st.markdown(f"#### {away_team} — Last 5 Completed Games")
+        _render_nfl_last5(away_team)
+
+    with tab4:
+        if home_stats and away_stats:
+            c1, c2 = st.columns(2)
+            with c1:
+                st.metric(f"{home_team} Same-Season Games", home_stats.prior_season_games_count)
+                st.metric("L3 / L5 Data", f"{'✅' if home_stats.has_enough_data_l3 else '❌'} / {'✅' if home_stats.has_enough_data_l5 else '❌'}")
+            with c2:
+                st.metric(f"{away_team} Same-Season Games", away_stats.prior_season_games_count)
+                st.metric("L3 / L5 Data", f"{'✅' if away_stats.has_enough_data_l3 else '❌'} / {'✅' if away_stats.has_enough_data_l5 else '❌'}")
+            st.info("Stats use only earlier games in the same season (never carried across seasons silently).")
+
     session.close()
+
+    # Predictions section
+    st.markdown("---")
+    st.subheader("🔮 NFL Predictions for This Matchup")
+    if not home_stats or not away_stats or home_stats.has_enough_data_l3 != 1 or away_stats.has_enough_data_l3 != 1:
+        st.warning("Not enough data (both teams need at least 3 earlier games in the same season).")
+        return
+
+    backtest_data = load_nfl_backtest_results()
+    results = backtest_data.get("results", {}) if backtest_data else {}
+    baselines = backtest_data.get("baselines", {}) if backtest_data else {}
+
+    nfl_engine = AmericanFootballBacktestEngine(db_path)
+    preds = nfl_engine.predictor.make_all_predictions(
+        home_stats,
+        away_stats,
+        spread_line=DEFAULT_NFL_SPREAD_LINE,
+        total_line=DEFAULT_NFL_TOTAL_LINE,
+    )
+    nfl_engine.close()
+
+    for pred in preds:
+        bt = pred["type"]
+        res = results.get(bt, {})
+        baseline = baselines.get(bt, {}).get("accuracy", 0)
+        edge = res.get("edge_over_baseline", 0)
+        qualified = res.get("qualified", False)
+
+        col1, col2, col3 = st.columns([3, 1, 1])
+        with col1:
+            st.markdown(f"**{bt.replace('_', ' ').title()}**: {pred['pick']}")
+        with col2:
+            st.metric("Confidence", f"{pred['confidence']:.0%}")
+        with col3:
+            if qualified:
+                st.markdown('<span class="qualified-badge">QUALIFIED ✅</span>', unsafe_allow_html=True)
+            else:
+                st.markdown('<span class="not-qualified-badge">NOT RELIABLE YET ⚠️</span>', unsafe_allow_html=True)
+
+        st.markdown(
+            f"Tested accuracy: {res.get('accuracy', 0):.1%} ({res.get('total', 0)} games) | "
+            f"Baseline: {baseline:.1%} | Edge: {edge:+.1%}"
+        )
+        st.markdown("**Reasons:**")
+        for r in pred["reasons"]:
+            st.markdown(f"• {r}")
+        st.markdown("")
 
 
 def render_basketball_match_predictor():
