@@ -1,0 +1,90 @@
+{
+  "test_start_date": "2024-12-01",
+  "timestamp": "2026-12-09",
+  "min_test_matches": 20,
+  "min_edge": 0.03,
+  "baselines": {
+    "match_winner": {
+      "accuracy": 0.38461538461538464,
+      "pick": "H",
+      "total": 65
+    },
+    "double_chance": {
+      "accuracy": 0.6461538461538462,
+      "pick": "1X",
+      "total": 65
+    },
+    "over_under_25": {
+      "accuracy": 0.6153846153846154,
+      "pick": "Over 2.5",
+      "total": 65
+    },
+    "btts": {
+      "accuracy": 0.5230769230769231,
+      "pick": "Yes",
+      "total": 65
+    }
+  },
+  "results": {
+    "match_winner": {
+      "correct": 31,
+      "total": 60,
+      "accuracy": 0.5166666666666667,
+      "baseline_accuracy": 0.38461538461538464,
+      "edge_over_baseline": 0.13205128205128208,
+      "qualified": false,
+      "min_matches_met": true,
+      "edge_met": true
+    },
+    "double_chance": {
+      "correct": 46,
+      "total": 65,
+      "accuracy": 0.7076923076923077,
+      "baseline_accuracy": 0.6461538461538462,
+      "edge_over_baseline": 0.06153846153846154,
+      "qualified": true,
+      "min_matches_met": true,
+      "edge_met": true
+    },
+    "over_under_25": {
+      "correct": 0,
+      "total": 1,
+      "accuracy": 0.0,
+      "baseline_accuracy": 0.6153846153846154,
+      "edge_over_baseline": -0.6153846153846154,
+      "qualified": false,
+      "min_matches_met": false,
+      "edge_met": false
+    },
+    "btts": {
+      "correct": 23,
+      "total": 37,
+      "accuracy": 0.6216216216216216,
+      "baseline_accuracy": 0.5230769230769231,
+      "edge_over_baseline": 0.0985446985446985,
+      "qualified": true,
+      "min_matches_met": true,
+      "edge_met": true
+    },
+    "shots_on_target": {
+      "correct": 0,
+      "total": 38,
+      "accuracy": 0.0,
+      "baseline_accuracy": 0,
+      "edge_over_baseline": 0.0,
+      "qualified": false,
+      "min_matches_met": true,
+      "edge_met": false
+    },
+    "corners": {
+      "correct": 0,
+      "total": 49,
+      "accuracy": 0.0,
+      "baseline_accuracy": 0,
+      "edge_over_baseline": 0.0,
+      "qualified": false,
+      "min_matches_met": true,
+      "edge_met": false
+    }
+  }
+}

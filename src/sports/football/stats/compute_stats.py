@@ -5,7 +5,7 @@ from sqlalchemy import and_, or_, func
 import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
 from core.settings import get_settings
 from src.db.models import Match, TeamMatchStats, get_session, init_db
 
@@ -436,7 +436,8 @@ if __name__ == "__main__":
     parser.add_argument("--compute-all", action="store_true", help="Compute stats for all matches")
     args = parser.parse_args()
     
-    db_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'data', 'matches.db')
+    # Go up 5 levels: stats -> football -> sports -> src -> project_root
+    db_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))), 'data', 'matches.db')
     init_db(db_path)
     
     if args.compute_all:

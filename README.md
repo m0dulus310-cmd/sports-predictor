@@ -104,7 +104,34 @@ All API keys live in the `.env` file in the project root. **This file is never c
 - **Format code**: `black src/ tests/`
 - **Lint**: `ruff check src/ tests/`
 - **Run tests**: `pytest`
+- **Run full test suite**: `python tests/test_all.py`
 
-## License
+## Usage
 
-MIT
+After setting up your API key and downloading data:
+
+```bash
+# 1. Download match data (run once per season update)
+python src/download_data.py
+
+# 2. Compute team stats
+python -m src.sports.football.stats.compute_stats --compute-all
+
+# 3. Run backtest to measure accuracy
+python src/sports/football/backtest/predict.py --test-start 2024-12-01
+
+# 4. View team stats
+python -m src.sports.football.stats.compute_stats --team "Arsenal"
+
+# 5. Validate stats (compare with manual calculation)
+python src/sports/football/stats/validate_stats.py --team "Arsenal"
+python src/sports/football/stats/validate_stats.py --quality
+
+# 6. Check qualified bet types accuracy
+cat results/backtest_results.json
+```
+
+## Data Sources
+
+- **Football (current)**: [API-Football](https://api-football.com) — free tier: 10 req/min, 100 req/day, 1000+ leagues
+- **Future**: Add basketball/NFL by creating modules under `src/sports/` following the football pattern

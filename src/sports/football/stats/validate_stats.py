@@ -2,8 +2,12 @@ import os
 import sys
 from datetime import date
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from core.settings import get_settings
+# Go up 5 levels to reach project root
+project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
+sys.path.insert(0, project_root)
+print(f"DEBUG: Added to sys.path: {project_root}")
+
+from src.core.settings import get_settings
 from src.db.models import Match, TeamMatchStats, get_session, init_db
 
 
@@ -59,8 +63,10 @@ def validate_team_stats(team_name: str, db_path: str = None):
         elif result == "D": draws += 1
         else: losses += 1
         
-        shots_for.append(sot_f)
-        shots_against.append(sot_a)
+        if sot_f is not None:
+            shots_for.append(sot_f)
+        if sot_a is not None:
+            shots_against.append(sot_a)
         goals_for.append(gf)
         goals_against.append(ga)
         
@@ -74,10 +80,10 @@ def validate_team_stats(team_name: str, db_path: str = None):
     
     print(f"\nManual Calculation (Last 5):")
     print(f"  Record: {wins}W-{draws}D-{losses}L")
-    print(f"  Avg SOT For: {avg(shots_for):.2f}" if avg(shots_for) else "  Avg SOT For: N/A")
-    print(f"  Avg SOT Against: {avg(shots_against):.2f}" if avg(shots_against) else "  Avg SOT Against: N/A")
-    print(f"  Avg Goals For: {avg(goals_for):.2f}" if avg(goals_for) else "  Avg Goals For: N/A")
-    print(f"  Avg Goals Against: {avg(goals_against):.2f}" if avg(goals_against) else "  Avg Goals Against: N/A")
+    print(f"  Avg SOT For: {avg(shots_for):.2f}" if avg(shots_for) is not None else "  Avg SOT For: N/A")
+    print(f"  Avg SOT Against: {avg(shots_against):.2f}" if avg(shots_against) is not None else "  Avg SOT Against: N/A")
+    print(f"  Avg Goals For: {avg(goals_for):.2f}" if avg(goals_for) is not None else "  Avg Goals For: N/A")
+    print(f"  Avg Goals Against: {avg(goals_against):.2f}" if avg(goals_against) is not None else "  Avg Goals Against: N/A")
     
     # Compare with stored stats
     stored = session.query(TeamMatchStats).filter(
@@ -103,9 +109,9 @@ def validate_team_stats(team_name: str, db_path: str = None):
         )
         
         if matches:
-            print("\n✓ VALIDATION PASSED: Manual calculation matches stored stats!")
+            print("\n[OK] VALIDATION PASSED: Manual calculation matches stored stats!")
         else:
-            print("\n✗ VALIDATION FAILED: Mismatch between manual and stored!")
+            print("\n[FAIL] VALIDATION FAILED: Mismatch between manual and stored!")
     else:
         print("\nNo stored stats found for this match")
     
@@ -135,10 +141,10 @@ def check_data_quality(db_path: str = None):
     print(f"\n=== Sample Teams (Latest Stats) ===")
     latest_stats = session.query(TeamMatchStats).order_by(TeamMatchStats.id.desc()).limit(10).all()
     for s in latest_stats:
-        has_l5 = "✓" if s.has_enough_data_l5 else "✗"
-        has_l10 = "✓" if s.has_enough_data_l10 else "✗"
-        print(f"  {s.team_name}: L5 SOT={s.l5_shots_on_target_for:.1f}" if s.l5_shots_on_target_for else f"  {s.team_name}: L5 SOT=N/A", 
-              f"| L5 WDL={s.l5_wins}-{s.l5_draws}-{s.l5_losses} | L5={has_l5} L10={has_l10}")
+        has_l5 = "[OK]" if s.has_enough_data_l5 else "[NO]"
+        has_l10 = "[OK]" if s.has_enough_data_l10 else "[NO]"
+        sot_str = f"{s.l5_shots_on_target_for:.1f}" if s.l5_shots_on_target_for else "N/A"
+        print(f"  {s.team_name}: L5 SOT={sot_str} | L5 WDL={s.l5_wins}-{s.l5_draws}-{s.l5_losses} | L5={has_l5} L10={has_l10}")
     
     session.close()
 
@@ -150,7 +156,7 @@ if __name__ == "__main__":
     parser.add_argument("--quality", action="store_true", help="Run data quality check")
     args = parser.parse_args()
     
-    db_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'data', 'matches.db')
+    db_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))), 'data', 'matches.db')
     init_db(db_path)
     
     if args.team:

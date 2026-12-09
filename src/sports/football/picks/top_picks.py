@@ -4,15 +4,17 @@ from datetime import date, timedelta
 from typing import List, Dict
 import json
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from core.settings import get_settings
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))))
+from src.core.settings import get_settings
 from src.db.models import Match, TeamMatchStats, get_session, init_db
-from sports.football.backtest.predict import PredictionEngine, BacktestEngine
+from src.sports.football.backtest.predict import PredictionEngine, BacktestEngine
 
 
 def load_backtest_results() -> Dict:
     """Load backtest results from file."""
-    results_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'results', 'backtest_results.json')
+    # Go up 5 levels to project root
+    project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
+    results_path = os.path.join(project_root, 'results', 'backtest_results.json')
     if os.path.exists(results_path):
         with open(results_path, 'r') as f:
             return json.load(f)
@@ -137,14 +139,15 @@ def print_top_picks(db_path: str = None, days_ahead: int = 7):
 
 def save_picks_to_file(picks: List[Dict], db_path: str = None):
     """Save picks to JSON file for web app."""
+    project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
     output = {
         "generated": str(date.today()),
         "picks": picks,
         "disclaimer": "Picks are based on historical backtesting. Not financial advice. Only bet what you can afford to lose."
     }
     
-    os.makedirs("results", exist_ok=True)
-    with open("results/top_picks.json", "w") as f:
+    os.makedirs(os.path.join(project_root, "results"), exist_ok=True)
+    with open(os.path.join(project_root, "results", "top_picks.json"), "w") as f:
         json.dump(output, f, indent=2)
     
     print(f"Saved {len(picks)} picks to results/top_picks.json")
@@ -157,7 +160,7 @@ if __name__ == "__main__":
     parser.add_argument("--save", action="store_true", help="Save picks to JSON file")
     args = parser.parse_args()
     
-    db_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'data', 'matches.db')
+    db_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))), 'data', 'matches.db')
     init_db(db_path)
     
     picks = find_top_picks(db_path, args.days)

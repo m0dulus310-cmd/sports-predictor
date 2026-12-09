@@ -2,13 +2,13 @@ import os
 import sys
 from datetime import date, timedelta
 from typing import List, Dict, Optional, Tuple
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import aliased
 from sqlalchemy import and_, or_, func
 import json
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from core.settings import get_settings
-from src.db.models import Match, TeamMatchStats, get_session, init_db
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))))
+from src.core.settings import get_settings
+from src.db.models import Match, TeamMatchStats, PredictionLog, get_session, init_db
 
 
 class PredictionEngine:
@@ -17,18 +17,18 @@ class PredictionEngine:
     
     def get_matches_with_stats(self, min_date: date = None, max_date: date = None) -> List[Tuple[Match, TeamMatchStats, TeamMatchStats]]:
         """Get matches with both teams' stats, optionally filtered by date range."""
-        query = self.session.query(Match, TeamMatchStats, TeamMatchStats).join(
-            TeamMatchStats, TeamMatchStats.match_id == Match.id
+        HomeStats = aliased(TeamMatchStats)
+        AwayStats = aliased(TeamMatchStats)
+        
+        query = self.session.query(Match, HomeStats, AwayStats).join(
+            HomeStats, and_(HomeStats.match_id == Match.id, HomeStats.team_name == Match.home_team)
         ).join(
-            TeamMatchStats, 
-            and_(
-                TeamMatchStats.match_id == Match.id,
-                TeamMatchStats.team_name != TeamMatchStats.team_name
-            )
+            AwayStats, and_(AwayStats.match_id == Match.id, AwayStats.team_name == Match.away_team)
         ).filter(
             Match.home_score.isnot(None),
             Match.away_score.isnot(None),
-            TeamMatchStats.has_enough_data_l5 == 1
+            HomeStats.has_enough_data_l5 == 1,
+            AwayStats.has_enough_data_l5 == 1
         )
         
         if min_date:
@@ -385,19 +385,19 @@ class BacktestEngine:
             
             status_parts = []
             if accuracy >= 0.60:
-                status_parts.append("≥60%")
+                status_parts.append(">=60%")
             else:
                 status_parts.append("<60%")
             if total >= min_test_matches:
-                status_parts.append("≥50 matches")
+                status_parts.append(">=min matches")
             else:
-                status_parts.append("<50 matches")
+                status_parts.append("<min matches")
             if edge >= min_edge:
-                status_parts.append(f"edge≥{min_edge:.0%}")
+                status_parts.append(f"edge>={min_edge:.0%}")
             else:
                 status_parts.append(f"edge<{min_edge:.0%}")
             
-            qualified_str = "✓ QUALIFIED" if qualified else "✗ Not qualified"
+            qualified_str = "[QUALIFIED]" if qualified else "[Not qualified]"
             print(f"  {bet_type}: {correct}/{total} = {accuracy:.1%} (baseline: {baseline:.1%}, edge: {edge:+.1%}) [{', '.join(status_parts)}] {qualified_str}")
         
         return results
@@ -563,14 +563,18 @@ class BacktestEngine:
         incorrect = self.session.query(PredictionLog).filter(PredictionLog.status == "incorrect").count()
         pending = self.session.query(PredictionLog).filter(PredictionLog.status == "pending").count()
         
+        # Query counts by bet type
         by_type = self.session.query(
             PredictionLog.bet_type,
-            func.count(PredictionLog.id).label('total'),
-            func.sum(func.case((PredictionLog.status == "correct", 1), else_=0)).label('correct')
+            func.count(PredictionLog.id).label('total')
         ).filter(PredictionLog.status != "pending").group_by(PredictionLog.bet_type).all()
         
         type_results = {}
-        for bt, tot, corr in by_type:
+        for bt, tot in by_type:
+            corr = self.session.query(PredictionLog).filter(
+                PredictionLog.bet_type == bt,
+                PredictionLog.status == "correct"
+            ).count()
             type_results[bt] = {"total": tot, "correct": corr, "accuracy": corr / tot if tot > 0 else 0}
         
         return {
@@ -627,7 +631,7 @@ def run_backtest_and_save(db_path: str = None, test_split_date: str = "2024-01-0
     # Print summary
     print("\n=== BACKTEST SUMMARY ===")
     for bet_type, res in results.items():
-        status = "QUALIFIED ✓" if res["qualified"] else "Not qualified"
+        status = "[QUALIFIED]" if res["qualified"] else "[Not qualified]"
         baseline = baselines.get(bet_type, {}).get("accuracy", 0)
         edge = res["accuracy"] - baseline
         print(f"  {bet_type}: {res['accuracy']:.1%} ({res['correct']}/{res['total']}) | baseline: {baseline:.1%} | edge: {edge:+.1%} - {status}")
@@ -647,7 +651,7 @@ if __name__ == "__main__":
     parser.add_argument("--forward-summary", action="store_true", help="Show forward test summary")
     args = parser.parse_args()
     
-    db_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'data', 'matches.db')
+    db_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))), 'data', 'matches.db')
     init_db(db_path)
     
     engine = BacktestEngine(db_path)
