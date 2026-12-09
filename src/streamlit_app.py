@@ -39,6 +39,11 @@ st.markdown("""
         padding: 0.75rem;
         margin: 1rem 0;
         font-size: 0.875rem;
+        color: #856404;
+    }
+    .disclaimer strong {
+        color: #856404;
+        font-weight: 700;
     }
     .pick-card {
         background-color: #f8f9fa;
@@ -94,6 +99,13 @@ st.markdown("""
         font-size: 0.75rem;
         font-weight: 600;
     }
+    .diagnostic-box {
+        background-color: #f8f9fa;
+        border: 1px solid #dee2e6;
+        border-radius: 0.5rem;
+        padding: 1rem;
+        margin: 0.5rem 0;
+    }
 </style>
 """, unsafe_allow_html=True)
 
@@ -137,7 +149,7 @@ def render_header():
 def render_sidebar():
     with st.sidebar:
         st.header("📊 Navigation")
-        page = st.radio("Go to", ["🏠 Home - Top Picks", "🏟️ Team Stats", "📈 Accuracy Report", "🔄 Refresh Data"])
+        page = st.radio("Go to", ["🏠 Home - Top Picks", "🏟️ Team Stats", "📈 Accuracy Report", "🎯 Match Predictor", "🔄 Refresh Data"])
         
         st.markdown("---")
         st.subheader("ℹ️ About")
@@ -182,8 +194,9 @@ def render_home_page():
     picks = find_top_picks(db_path, days_ahead=7)
     
     if not picks:
+        # Show diagnostic info
         st.info("No upcoming matches with enough data for qualified bet types.")
-        st.markdown("Try again closer to match days.")
+        render_diagnostic_info(db_path, backtest_data)
         render_disclaimer()
         return
     
@@ -210,6 +223,56 @@ def render_home_page():
             st.markdown('</div>', unsafe_allow_html=True)
     
     render_disclaimer()
+
+def render_diagnostic_info(db_path, backtest_data):
+    """Show why no picks are available."""
+    session = get_session(db_path)
+    
+    total_matches = session.query(Match).count()
+    completed_matches = session.query(Match).filter(Match.home_score.isnot(None)).count()
+    upcoming_matches = session.query(Match).filter(
+        Match.match_date >= date.today(),
+        Match.home_score.is_(None)
+    ).count()
+    session.close()
+    
+    results = backtest_data.get("results", {})
+    
+    st.markdown('<div class="diagnostic-box">', unsafe_allow_html=True)
+    st.markdown("### Why no picks?")
+    
+    col1, col2, col3 = st.columns(3)
+    with col1:
+        st.metric("Total Matches Saved", total_matches)
+    with col2:
+        st.metric("Completed Matches", completed_matches)
+    with col3:
+        st.metric("Upcoming Matches (next 7 days)", upcoming_matches)
+    
+    st.markdown("**Bet Type Accuracy (from backtest):**")
+    diag_rows = []
+    for bet_type, res in results.items():
+        qualified = "✅ Qualified" if res.get("qualified") else "❌ Not qualified"
+        diag_rows.append({
+            "Bet Type": bet_type.replace("_", " ").title(),
+            "Accuracy": f"{res['accuracy']:.1%}",
+            "Sample": f"{res['correct']}/{res['total']}",
+            "Baseline": f"{backtest_data.get('baselines', {}).get(bet_type, {}).get('accuracy', 0):.1%}",
+            "Edge": f"{res.get('edge_over_baseline', 0):+.1%}",
+            "Status": qualified
+        })
+    
+    if diag_rows:
+        st.dataframe(pd.DataFrame(diag_rows), use_container_width=True, hide_index=True)
+    
+    st.markdown("""
+    **Common reasons for no picks:**
+    - No upcoming matches in the database yet (fixtures need to be downloaded)
+    - Upcoming matches don't have enough historical data for both teams
+    - No bet types qualified at 60%+ with edge over baseline
+    - Match date filtering - only shows next 7 days
+    """)
+    st.markdown('</div>', unsafe_allow_html=True)
 
 # ============================================================
 # PAGE: TEAM STATS
@@ -305,7 +368,6 @@ def render_team_page():
         
         # Chart - Last 5 matches SOT
         st.subheader("Shots on Target Trend (Last 5)")
-        # We'd need individual match data for this - showing average for now
         fig = go.Figure()
         fig.add_trace(go.Bar(x=['For', 'Against'], y=[stats.l5_shots_on_target_for or 0, stats.l5_shots_on_target_against or 0], 
                             marker_color=['#28a745', '#dc3545'], name='Last 5 Avg'))
@@ -471,6 +533,259 @@ def render_accuracy_page():
     render_disclaimer()
 
 # ============================================================
+# PAGE: MATCH PREDICTOR
+# ============================================================
+def render_match_predictor_page():
+    st.header("🎯 Match Predictor")
+    
+    st.markdown("""
+    Choose a sport, league, and two teams to see predictions for that match.
+    Only leagues with downloaded data are available.
+    """)
+    
+    # Sport dropdown
+    sport = st.selectbox("🏅 Sport", ["Football", "Basketball", "American Football"])
+    
+    if sport == "Football":
+        render_football_match_predictor()
+    elif sport == "Basketball":
+        st.info("🏀 **Basketball - Not set up yet.** Data download, stats, and accuracy tests are coming.")
+    elif sport == "American Football":
+        st.info("🏈 **American Football - Not set up yet.** Data download, stats, and accuracy tests are coming.")
+    
+    render_disclaimer()
+
+def render_football_match_predictor():
+    db_path = get_db_path()
+    session = get_session(db_path)
+    
+    # Get leagues with data
+    leagues = session.query(Match.league).distinct().all()
+    league_names = sorted([l[0] for l in leagues])
+    
+    if not league_names:
+        st.warning("No football data downloaded yet. Use the Refresh Data page to download a league.")
+        session.close()
+        return
+    
+    # League dropdown
+    selected_league = st.selectbox("🏆 League", league_names)
+    
+    # Get teams in this league
+    teams = session.query(Match.home_team).filter(Match.league == selected_league).distinct().all()
+    away_teams_query = session.query(Match.away_team).filter(Match.league == selected_league).distinct().all()
+    all_teams = set([t[0] for t in teams] + [t[0] for t in away_teams_query])
+    team_names = sorted(all_teams)
+    
+    if not team_names:
+        st.warning(f"No teams found for {selected_league}")
+        session.close()
+        return
+    
+    col1, col2 = st.columns(2)
+    with col1:
+        home_team = st.selectbox("🏠 Home Team", team_names)
+    with col2:
+        available_away = [t for t in team_names if t != home_team]
+        away_team = st.selectbox("✈️ Away Team", available_away)
+    
+    session.close()
+    
+    if home_team == away_team:
+        st.warning("Please select different teams for home and away.")
+        return
+    
+    # Get latest stats for both teams
+    render_match_prediction(home_team, away_team, selected_league)
+
+def render_match_prediction(home_team, away_team, league):
+    st.markdown("---")
+    st.subheader(f"📊 {home_team} (Home) vs {away_team} (Away) — {league}")
+    
+    db_path = get_db_path()
+    session = get_session(db_path)
+    
+    # Get latest match for each team to get their stats
+    home_match = session.query(Match).filter(
+        (Match.home_team == home_team) | (Match.away_team == home_team),
+        Match.home_score.isnot(None)
+    ).order_by(Match.match_date.desc()).first()
+    
+    away_match = session.query(Match).filter(
+        (Match.home_team == away_team) | (Match.away_team == away_team),
+        Match.home_score.isnot(None)
+    ).order_by(Match.match_date.desc()).first()
+    
+    if not home_match or not away_match:
+        st.warning("One or both teams don't have completed matches yet.")
+        session.close()
+        return
+    
+    home_is_home = home_match.home_team == home_team
+    away_is_home = away_match.home_team == away_team
+    
+    home_stats = session.query(TeamMatchStats).filter(
+        TeamMatchStats.match_id == home_match.id,
+        TeamMatchStats.team_name == home_team
+    ).first()
+    
+    away_stats = session.query(TeamMatchStats).filter(
+        TeamMatchStats.match_id == away_match.id,
+        TeamMatchStats.team_name == away_team
+    ).first()
+    
+    # Get head-to-head
+    h2h = session.query(Match).filter(
+        ((Match.home_team == home_team) & (Match.away_team == away_team)) |
+        ((Match.home_team == away_team) & (Match.away_team == home_team)),
+        Match.home_score.isnot(None)
+    ).order_by(Match.match_date.desc()).limit(5).all()
+    
+    session.close()
+    
+    if not home_stats or not away_stats:
+        st.warning("One or both teams don't have computed stats yet.")
+        return
+    
+    # Display team comparison
+    st.markdown("### Team Comparison")
+    
+    tab1, tab2, tab3, tab4 = st.tabs(["📊 Form & Stats", "🏠 Home/Away", "🤝 Head-to-Head", "📋 Data Quality"])
+    
+    def fmt(val, decimals=2):
+        if val is None:
+            return "N/A"
+        return f"{val:.{decimals}f}"
+    
+    with tab1:
+        col1, col2 = st.columns(2)
+        
+        with col1:
+            st.markdown(f"#### {home_team} (Home)")
+            st.metric("Last 5 Record", f"{home_stats.l5_wins}W-{home_stats.l5_draws}D-{home_stats.l5_losses}L")
+            st.metric("Avg SOT For", fmt(home_stats.l5_shots_on_target_for))
+            st.metric("Avg SOT Against", fmt(home_stats.l5_shots_on_target_against))
+            st.metric("Avg Goals For", fmt(home_stats.l5_goals_for))
+            st.metric("Avg Goals Against", fmt(home_stats.l5_goals_against))
+            st.metric("Over 2.5 Rate", f"{home_stats.l5_over_25}/5")
+            st.metric("BTTS Rate", f"{home_stats.l5_btts}/5")
+        
+        with col2:
+            st.markdown(f"#### {away_team} (Away)")
+            st.metric("Last 5 Record", f"{away_stats.l5_wins}W-{away_stats.l5_draws}D-{away_stats.l5_losses}L")
+            st.metric("Avg SOT For", fmt(away_stats.l5_shots_on_target_for))
+            st.metric("Avg SOT Against", fmt(away_stats.l5_shots_on_target_against))
+            st.metric("Avg Goals For", fmt(away_stats.l5_goals_for))
+            st.metric("Avg Goals Against", fmt(away_stats.l5_goals_against))
+            st.metric("Over 2.5 Rate", f"{away_stats.l5_over_25}/5")
+            st.metric("BTTS Rate", f"{away_stats.l5_btts}/5")
+        
+        # Last 10 comparison
+        st.markdown("**Last 10 Matches**")
+        col1, col2 = st.columns(2)
+        with col1:
+            st.metric(f"{home_team} Record", f"{home_stats.l10_wins}W-{home_stats.l10_draws}D-{home_stats.l10_losses}L")
+            st.metric("SOT For", fmt(home_stats.l10_shots_on_target_for))
+            st.metric("Goals For", fmt(home_stats.l10_goals_for))
+        with col2:
+            st.metric(f"{away_team} Record", f"{away_stats.l10_wins}W-{away_stats.l10_draws}D-{away_stats.l10_losses}L")
+            st.metric("SOT For", fmt(away_stats.l10_shots_on_target_for))
+            st.metric("Goals For", fmt(away_stats.l10_goals_for))
+    
+    with tab2:
+        st.markdown(f"#### {home_team} Home Form (Last 10)")
+        col1, col2 = st.columns(2)
+        with col1:
+            st.metric("Record", f"{home_stats.home_l10_wins}W-{home_stats.home_l10_draws}D-{home_stats.home_l10_losses}L")
+            st.metric("Avg SOT For", fmt(home_stats.home_l10_shots_on_target_for))
+            st.metric("Avg Goals For", fmt(home_stats.home_l10_goals_for))
+        with col2:
+            st.metric("SOT Against", fmt(home_stats.home_l10_shots_on_target_against))
+            st.metric("Goals Against", fmt(home_stats.home_l10_goals_against))
+        
+        st.markdown(f"#### {away_team} Away Form (Last 10)")
+        col1, col2 = st.columns(2)
+        with col1:
+            st.metric("Record", f"{away_stats.away_l10_wins}W-{away_stats.away_l10_draws}D-{away_stats.away_l10_losses}L")
+            st.metric("Avg SOT For", fmt(away_stats.away_l10_shots_on_target_for))
+            st.metric("Avg Goals For", fmt(away_stats.away_l10_goals_for))
+        with col2:
+            st.metric("SOT Against", fmt(away_stats.away_l10_shots_on_target_against))
+            st.metric("Goals Against", fmt(away_stats.away_l10_goals_against))
+    
+    with tab3:
+        st.markdown("#### Last 5 Head-to-Head")
+        if h2h:
+            for match in h2h:
+                h2h_home = match.home_team
+                h2h_away = match.away_team
+                h2h_score = f"{match.home_score}-{match.away_score}"
+                winner = h2h_home if match.result == "H" else h2h_away if match.result == "A" else "Draw"
+                st.markdown(f"• {match.match_date}: {h2h_home} **{h2h_score}** {h2h_away} — Winner: {winner}")
+        else:
+            st.info("No head-to-head matches found in database.")
+    
+    with tab4:
+        st.markdown("#### Data Quality")
+        col1, col2 = st.columns(2)
+        with col1:
+            st.metric(f"{home_team} Prior Matches", home_stats.prior_matches_count)
+            home_l5 = "✅" if home_stats.has_enough_data_l5 else "❌"
+            home_l10 = "✅" if home_stats.has_enough_data_l10 else "❌"
+            st.metric("L5/L10 Data", f"{home_l5} / {home_l10}")
+        with col2:
+            st.metric(f"{away_team} Prior Matches", away_stats.prior_matches_count)
+            away_l5 = "✅" if away_stats.has_enough_data_l5 else "❌"
+            away_l10 = "✅" if away_stats.has_enough_data_l10 else "❌"
+            st.metric("L5/L10 Data", f"{away_l5} / {away_l10}")
+    
+    # Predictions
+    st.markdown("---")
+    st.subheader("🔮 Predictions for This Match")
+    
+    # Load backtest results for qualification info
+    backtest_data = load_backtest_results()
+    results = backtest_data.get("results", {}) if backtest_data else {}
+    baselines = backtest_data.get("baselines", {}) if backtest_data else {}
+    
+    # Create prediction engine
+    engine = BacktestEngine(db_path)
+    
+    predictions = engine.predictor.make_all_predictions(home_stats, away_stats)
+    
+    for pred in predictions:
+        bet_type = pred["type"]
+        res = results.get(bet_type, {})
+        baseline = baselines.get(bet_type, {}).get("accuracy", 0)
+        edge = pred["confidence"] - baseline if baseline else 0
+        qualified = res.get("qualified", False)
+        
+        with st.container():
+            col1, col2, col3 = st.columns([3, 1, 1])
+            
+            with col1:
+                st.markdown(f"**{bet_type.replace('_', ' ').title()}**: {pred['pick']}")
+            
+            with col2:
+                st.metric("Confidence", f"{pred['confidence']:.0%}")
+            
+            with col3:
+                if qualified:
+                    st.markdown('<span class="qualified-badge">QUALIFIED ✅</span>', unsafe_allow_html=True)
+                else:
+                    st.markdown('<span class="not-qualified-badge">NOT RELIABLE YET ⚠️</span>', unsafe_allow_html=True)
+            
+            # Details
+            st.markdown(f"Tested accuracy: {res.get('accuracy', 0):.1%} ({res.get('total', 0)} matches) | Baseline: {baseline:.1%} | Edge: {edge:+.1%}")
+            st.markdown("**Reasons:**")
+            for reason in pred["reasons"]:
+                st.markdown(f"• {reason}")
+            
+            st.markdown("")
+    
+    engine.close()
+
+# ============================================================
 # PAGE: REFRESH DATA
 # ============================================================
 def render_refresh_page():
@@ -533,6 +848,16 @@ def render_refresh_page():
     
     st.markdown("---")
     
+    st.markdown("### Add New League")
+    st.markdown("""
+    To add a new league, you need to:
+    1. Find the league ID in API-Football
+    2. Run a custom download script (coming soon)
+    3. Each league costs ~380 requests for a full season
+    """)
+    
+    st.markdown("---")
+    
     st.markdown("### What Happens")
     st.markdown("""
     1. **Download** fetches finished matches (1 API call per match for stats)
@@ -563,6 +888,8 @@ def main():
         render_team_page()
     elif page == "📈 Accuracy Report":
         render_accuracy_page()
+    elif page == "🎯 Match Predictor":
+        render_match_predictor_page()
     elif page == "🔄 Refresh Data":
         render_refresh_page()
 
