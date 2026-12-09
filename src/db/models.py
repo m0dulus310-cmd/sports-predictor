@@ -1,5 +1,5 @@
-from sqlalchemy import create_engine, Column, Integer, String, DateTime, Float, Date, Text, UniqueConstraint
-from sqlalchemy.orm import declarative_base, sessionmaker
+from sqlalchemy import create_engine, Column, Integer, String, DateTime, Float, Date, Text, UniqueConstraint, ForeignKey, Index
+from sqlalchemy.orm import declarative_base, sessionmaker, relationship
 from sqlalchemy.exc import IntegrityError
 from datetime import datetime
 import os
@@ -43,10 +43,89 @@ class Match(Base):
     
     __table_args__ = (
         UniqueConstraint('external_id', name='uq_match_external_id'),
+        Index('ix_match_date_teams', 'match_date', 'home_team', 'away_team'),
     )
     
     def __repr__(self):
         return f"<Match {self.home_team} vs {self.away_team} on {self.match_date}>"
+
+
+class TeamMatchStats(Base):
+    __tablename__ = 'team_match_stats'
+    
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    match_id = Column(Integer, ForeignKey('matches.id'), nullable=False, index=True)
+    team_name = Column(String(100), nullable=False, index=True)
+    is_home = Column(Integer, nullable=False)  # 1 for home, 0 for away
+    
+    # Last 5 matches
+    l5_shots_on_target_for = Column(Float)
+    l5_shots_on_target_against = Column(Float)
+    l5_goals_for = Column(Float)
+    l5_goals_against = Column(Float)
+    l5_corners_for = Column(Float)
+    l5_corners_against = Column(Float)
+    l5_yellow_cards = Column(Float)
+    l5_red_cards = Column(Float)
+    l5_fouls_for = Column(Float)
+    l5_fouls_against = Column(Float)
+    l5_wins = Column(Integer)
+    l5_draws = Column(Integer)
+    l5_losses = Column(Integer)
+    l5_over_25 = Column(Integer)  # count of matches with over 2.5 goals
+    l5_btts = Column(Integer)     # count of matches where both teams scored
+    
+    # Last 10 matches
+    l10_shots_on_target_for = Column(Float)
+    l10_shots_on_target_against = Column(Float)
+    l10_goals_for = Column(Float)
+    l10_goals_against = Column(Float)
+    l10_corners_for = Column(Float)
+    l10_corners_against = Column(Float)
+    l10_yellow_cards = Column(Float)
+    l10_red_cards = Column(Float)
+    l10_fouls_for = Column(Float)
+    l10_fouls_against = Column(Float)
+    l10_wins = Column(Integer)
+    l10_draws = Column(Integer)
+    l10_losses = Column(Integer)
+    l10_over_25 = Column(Integer)
+    l10_btts = Column(Integer)
+    
+    # Home/Away specific (last 10 home/away matches)
+    home_l10_shots_on_target_for = Column(Float)
+    home_l10_shots_on_target_against = Column(Float)
+    home_l10_goals_for = Column(Float)
+    home_l10_goals_against = Column(Float)
+    home_l10_wins = Column(Integer)
+    home_l10_draws = Column(Integer)
+    home_l10_losses = Column(Integer)
+    
+    away_l10_shots_on_target_for = Column(Float)
+    away_l10_shots_on_target_against = Column(Float)
+    away_l10_goals_for = Column(Float)
+    away_l10_goals_against = Column(Float)
+    away_l10_wins = Column(Integer)
+    away_l10_draws = Column(Integer)
+    away_l10_losses = Column(Integer)
+    
+    # Data sufficiency
+    has_enough_data_l5 = Column(Integer, default=0)  # 1 if >=5 prior matches
+    has_enough_data_l10 = Column(Integer, default=0)  # 1 if >=10 prior matches
+    prior_matches_count = Column(Integer, default=0)
+    
+    created_at = Column(DateTime, default=datetime.utcnow)
+    
+    __table_args__ = (
+        UniqueConstraint('match_id', 'team_name', name='uq_team_match_stats'),
+        Index('ix_team_match_stats_team_date', 'team_name', 'match_id'),
+    )
+    
+    match = relationship("Match", backref="team_stats")
+    
+    def __repr__(self):
+        return f"<TeamMatchStats {self.team_name} match_id={self.match_id} l5={self.l5_wins}W-{self.l5_draws}D-{self.l5_losses}L>"
+
 
 def get_engine(db_path: str = None):
     if db_path is None:
