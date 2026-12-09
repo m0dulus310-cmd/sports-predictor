@@ -1,12 +1,10 @@
 import os
 import sys
-import json
-from datetime import datetime, date
 from loguru import logger
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from core.settings import get_settings
+from src.core.usage_tracker import ApiUsageTracker
 from src.db.models import Match, get_session, init_db
 from sports.football.collectors.api_football import ApiFootballCollector, parse_fixture_data
 
@@ -17,69 +15,11 @@ USAGE_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file
 DAILY_LIMIT = 90  # Leave 10 spare out of 100
 
 
-class ApiUsageTracker:
-    """Track daily API usage with persistence."""
-    
-    def __init__(self, usage_file: str = USAGE_FILE, daily_limit: int = DAILY_LIMIT):
-        self.usage_file = usage_file
-        self.daily_limit = daily_limit
-        self.data = self._load()
-    
-    def _load(self) -> dict:
-        if os.path.exists(self.usage_file):
-            try:
-                with open(self.usage_file, 'r') as f:
-                    return json.load(f)
-            except:
-                pass
-        return {"daily_usage": {}, "last_run": None}
-    
-    def _save(self):
-        os.makedirs(os.path.dirname(self.usage_file), exist_ok=True)
-        with open(self.usage_file, 'w') as f:
-            json.dump(self.data, f, indent=2)
-    
-    def get_today_usage(self) -> int:
-        today = date.today().isoformat()
-        return self.data.get("daily_usage", {}).get(today, 0)
-    
-    def get_remaining(self) -> int:
-        return max(0, self.daily_limit - self.get_today_usage())
-    
-    def can_make_request(self, count: int = 1) -> bool:
-        return self.get_today_usage() + count <= self.daily_limit
-    
-    def record_request(self, count: int = 1):
-        today = date.today().isoformat()
-        if "daily_usage" not in self.data:
-            self.data["daily_usage"] = {}
-        self.data["daily_usage"][today] = self.data["daily_usage"].get(today, 0) + count
-        self.data["last_run"] = datetime.now().isoformat()
-        self._save()
-    
-    def print_status(self):
-        used = self.get_today_usage()
-        remaining = self.get_remaining()
-        print(f"\n{'='*50}")
-        print(f"API USAGE TODAY")
-        print(f"{'='*50}")
-        print(f"Used:      {used}/{self.daily_limit} requests")
-        print(f"Remaining: {remaining} requests")
-        print(f"{'='*50}")
-        
-        if used >= self.daily_limit:
-            print("[STOP] Daily limit reached. Run again tomorrow.")
-        elif remaining < 10:
-            print(f"[WARN] Only {remaining} requests left today.")
-        else:
-            print(f"[OK] {remaining} requests available for this run.")
-
-
 def download_premier_league_data(db_path: str = None, seasons_count: int = 3, max_requests: int = None):
     """Download Premier League matches respecting daily API limit."""
     
     # Initialize usage tracker
-    tracker = ApiUsageTracker()
+    tracker = ApiUsageTracker(USAGE_FILE, DAILY_LIMIT)
     tracker.print_status()
     
     if not tracker.can_make_request(1):

@@ -21,3 +21,6 @@ loguru>=0.7.0
 # Web UI
 streamlit>=1.28.0
 plotly>=5.17.0
+
+# Testing
+pytest>=8.0.0

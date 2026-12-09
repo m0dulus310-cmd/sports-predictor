@@ -257,14 +257,56 @@ def backfill_double_chance_odds(db_path: str = None) -> int:
     return updated
 
 
+def import_all_csvs(csv_dir: str = None, db_path: str = None, dry_run: bool = False) -> dict:
+    """Import all bundled football-data.co.uk CSV files from data/csv/."""
+    project_root = os.path.dirname(
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+    )
+    csv_dir = csv_dir or os.path.join(project_root, "data", "csv")
+    init_db(db_path)
+
+    code_to_league = {l["csv_code"]: l["name"] for l in LEAGUES if l.get("csv_code")}
+    totals = {"files": 0, "imported": 0, "skipped": 0, "errors": 0}
+
+    for fname in sorted(os.listdir(csv_dir)):
+        if not fname.endswith(".csv"):
+            continue
+        csv_code = fname.split("_", 1)[0]
+        league_name = code_to_league.get(csv_code)
+        if not league_name:
+            continue
+        res = import_csv(os.path.join(csv_dir, fname), league_name, db_path=db_path, dry_run=dry_run)
+        totals["files"] += 1
+        totals["imported"] += res.get("imported", 0)
+        totals["skipped"] += res.get("skipped", 0)
+        totals["errors"] += res.get("errors", 0)
+
+    logger.info(
+        f"Imported {totals['files']} CSV files: "
+        f"{totals['imported']} matches added, {totals['skipped']} skipped, {totals['errors']} errors"
+    )
+    return totals
+
+
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description="Import football-data.co.uk CSV into database")
-    parser.add_argument("csv_path", help="Path to CSV file")
-    parser.add_argument("--league", required=True, help="League name (e.g. 'Premier League')")
+    parser.add_argument("csv_path", nargs="?", default=None, help="Path to single CSV file")
+    parser.add_argument("--league", default=None, help="League name (e.g. 'Premier League')")
+    parser.add_argument("--import-all", action="store_true", help="Import all bundled CSVs in data/csv/")
     parser.add_argument("--db", default=None, help="Database path")
     parser.add_argument("--dry-run", action="store_true", help="Don't save, just report")
     args = parser.parse_args()
 
-    db_path = args.db or os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'data', 'matches.db')
-    import_csv(args.csv_path, args.league, db_path, dry_run=args.dry_run)
+    project_root = os.path.dirname(
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+    )
+    db_path = args.db or os.path.join(project_root, "data", "matches.db")
+
+    if args.import_all:
+        import_all_csvs(db_path=db_path, dry_run=args.dry_run)
+    else:
+        if not args.csv_path or not args.league:
+            parser.error("Provide csv_path and --league, or pass --import-all")
+        init_db(db_path)
+        import_csv(args.csv_path, args.league, db_path, dry_run=args.dry_run)

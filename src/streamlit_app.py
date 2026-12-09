@@ -204,7 +204,7 @@ def render_disclaimer():
     st.markdown(f'<div class="disclaimer">{DISCLAIMER}</div>', unsafe_allow_html=True)
 
 def render_header():
-    st.markdown('<div class="main-header"><h1>⚽ Sports Predictor</h1><p>Data-driven football predictions with verified accuracy</p></div>', unsafe_allow_html=True)
+    st.markdown('<div class="main-header"><h1>🏆 Sports Predictor</h1><p>Data-driven predictions across Football, Basketball & NFL with verified accuracy</p></div>', unsafe_allow_html=True)
 
 def render_sidebar():
     online_mode = is_online_readonly()
@@ -219,9 +219,27 @@ def render_sidebar():
     if not online_mode:
         nav_options.append("🔄 Refresh Data")
 
+    page_aliases = {
+        "top5": "🏠 Home - Top Picks",
+        "home": "🏠 Home - Top Picks",
+        "results": "📊 Results",
+        "stats": "🏟️ Team Stats",
+        "team_stats": "🏟️ Team Stats",
+        "accuracy": "📈 Accuracy Report",
+        "log": "📋 Predictions Log",
+        "predictor": "🎯 Match Predictor",
+    }
+    qp = st.query_params.get("page", "")
+    default_index = 0
+    if isinstance(qp, list):
+        qp = qp[0] if qp else ""
+    target_label = page_aliases.get(str(qp).strip().lower())
+    if target_label in nav_options:
+        default_index = nav_options.index(target_label)
+
     with st.sidebar:
         st.header("📊 Navigation")
-        page = st.radio("Go to", nav_options)
+        page = st.radio("Go to", nav_options, index=default_index)
         
         st.markdown("---")
         st.subheader("ℹ️ About")

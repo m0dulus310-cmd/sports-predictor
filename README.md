@@ -1,181 +1,209 @@
-# Sports Predictor
+# 🏆 Sports Predictor
 
-A beginner-friendly sports prediction app for football (soccer) that collects match data, calculates team statistics, tests prediction accuracy against historical data, and shows only picks that meet a minimum accuracy threshold.
+A multi-sport research and prediction app built with **Python** and **Streamlit** covering **Football (Soccer)**, **Basketball (NBA)**, and **American Football (NFL)**.
 
-## What It Does
+Instead of hiding behind cherry-picked picks, it enforces strict **no-future-leakage** rules, tests every prediction type out-of-sample against a naive baseline, compares its probabilities against **bookmaker odds**, and logs upcoming picks **before kickoff/tipoff** to measure real-world forward accuracy over time.
 
-- Collects past match data for football leagues (shots on target, goals, corners, cards, form, and bookmaker odds from CSVs)
-- Fetches upcoming matches and bookmaker odds from API-Football using as few requests as possible (strictly capped at 90 requests/day)
-- Computes team statistics from historical matches (using only earlier matches — no future data)
-- Removes the bookmaker's profit margin from odds so probabilities sum to 100%, and marks **Value Picks** only when our model's calibrated chance is at least 5 percentage points higher than the bookmaker's
-- Backtests both accuracy and profit/loss against bookmaker odds honestly (comparing qualified value picks vs betting on everything)
-- Shows the Top 5 qualified picks ranked by value, with odds, model chance, bookmaker chance, tested accuracy, sample size, and plain-English reasons
-- Logs upcoming predictions before kickoff and lets you check them against real results afterwards
-- Never claims guarantees — always shows honest results, even when negative
+---
 
-## Project Structure
+## What It Does (In One Minute)
 
-```
-sportizzy/
-├── data/                    # Raw and processed data (gitignored)
-├── src/
-│   ├── core/               # Shared code (settings, database, utilities)
-│   │   ├── settings.py     # Single place for all API keys
-│   │   └── ...
-│   ├── sports/
-│   │   ├── football/       # Football (soccer) - complete module
-│   │   │   ├── collectors/ # Data collection from APIs
-│   │   │   ├── stats/      # Team statistics computation
-│   │   │   ├── backtest/   # Historical accuracy testing
-│   │   │   └── picks/      # Top pick selection
-│   │   ├── basketball/     # Basketball (NBA) - Stage 1 & Stage 2
-│   │   │   ├── collectors/ # API-Sports Basketball v1 client
-│   │   │   └── importers/  # Open NBA CSV importer + team name normalization
-│   │   └── american_football/  # American Football (NFL) - Stage 1: setup & data
-│   │       ├── collectors/ # API-Sports American Football v1 client
-│   │       └── importers/  # nflverse open dataset importer + team normalization
-│   ├── db/                 # Database models (shared)
-│   └── download_data.py    # Entry point for data collection
-├── tests/                  # Unit tests
-├── requirements.txt
-├── .env.example            # Template for environment variables
-├── .gitignore
-└── README.md
+- **Three sports in one app:**
+  - **Football (Soccer):** 10 European leagues (`Premier League`, `Championship`, `Bundesliga`, `La Liga`, `Serie A`, `Ligue 1`, `Eredivisie`, `Primeira Liga`, `Champions League`, `Europa League`) — Match Winner (`1X2`), Double Chance (`1X`/`X2`/`12`), Over/Under 2.5 Goals, Both Teams to Score (`BTTS`).
+  - **Basketball (NBA):** Game Winner, Point Spread, and Total Points Over/Under using box scores (shooting %, rebounds, assists, turnovers, rest days).
+  - **American Football (NFL):** Game Winner, Point Spread, and Total Points Over/Under using same-season stats (points, total/passing/rushing yards, turnovers, sacks, penalties, rest days).
+- **Why the testing is honest:**
+  1. **Stats only use earlier matches:** For any game on date *D*, rolling stats (last 3, last 5, last 10, home/away splits) are computed **strictly from games played before date *D***. Zero future data leaks into past predictions.
+  2. **Naive baseline comparison:** Every bet type is compared against a simple rule like *"always pick Home"* or *"always pick Over"*.
+  3. **60% Qualification Gate:** A bet type only qualifies for **Top 5 Picks** if its out-of-sample test achieves **>= 60.0% accuracy**, across **>= 50 test games**, AND beats the naive baseline by **>= 3.0 percentage points**.
+  4. **Bookmaker margin removal & value check:** Odds are converted to fair implied probabilities (removing the bookmaker's overround). Picks are only flagged as **Value Picks** if the model's calibrated probability exceeds the bookmaker's fair chance by **>= 5 percentage points**.
+  5. **Forward predictions log + auto-pause:** Top picks are saved *before* games start, checked against final scores afterwards, and automatically paused from Top 5 if live forward accuracy drops **10+ percentage points** below backtest accuracy (over >= 10 resolved picks).
+
+### Tech Stack
+- **Language:** Python 3.12+ (tested on Python 3.15)
+- **Web App & Charts:** Streamlit, Plotly
+- **Data & Storage:** SQLAlchemy, SQLite (`data/matches.db` locally, slim read-only `data/snapshot.db` for cloud hosting), Pandas, NumPy
+- **Configuration & Logging:** Pydantic Settings (`.env` locally, `st.secrets` online), Loguru, sanitized daily run logs
+- **Testing & Automation:** Pytest + Streamlit `AppTest` (26 automated checks), Windows Task Scheduler (`2:00 AM WAT` daily refresh)
+
+---
+
+## How Data Flows
+
+```mermaid
+flowchart LR
+    A["Open CSV Datasets + Free APIs (<=90 req/day)"] --> B["SQLite Database (matches.db)"]
+    B --> C["Chronological Rolling Stats (Prior Games Only)"]
+    C --> D["Out-of-Sample Backtest vs Baseline (>=60%, >=50 games, +3pp)"]
+    D --> E["Bookmaker Odds Margin Removal & Value Check (+5pp edge)"]
+    E --> F["Pre-Match Top 5 + Forward Predictions Log"]
+    F --> G["Resolve Final Scores + Drift Guardrail (-10pp auto-pause)"]
+    G --> H["Slim Snapshot (snapshot.db) -> Streamlit Web App"]
 ```
 
-## Setup
+---
 
-1. **Clone the repository**
-   ```bash
-   git clone <your-repo-url>
-   cd sportizzy
-   ```
+## Results (Real Forward Accuracy vs. Historical Backtests)
 
-2. **Create a virtual environment**
-   ```bash
-   python -m venv venv
-   # Windows
-   venv\Scripts\activate
-   # macOS/Linux
-   source venv/bin/activate
-   ```
+> **Important:** Backtests prove how a model behaved on past data, **not** future profits. Always judge performance by the **Forward Predictions Log** below.
 
-3. **Install dependencies**
-   ```bash
-   pip install -r requirements.txt
-   ```
+### 1. Real Forward Predictions (Pre-Match Logged Picks Checked After Final Score)
 
-4. **Configure environment variables**
-   ```bash
-   cp .env.example .env
-   # Edit .env and add your API keys
-   ```
+| Sport | Bet Type | Forward Picks Resolved | Right Picks | Real Forward Accuracy | Status |
+|---|---|---:|---:|---:|---|
+| **Football** | Double Chance (`1X` / `X2` / `12`) | **0** | 0 | **Pending live picks** | Active (automated daily log running) |
+| **Basketball (NBA)** | Game Winner / Spread / Total | **0** | 0 | **Pending live picks** | Active (automated daily log running) |
+| **American Football (NFL)** | Game Winner | **0** | 0 | **Pending live picks** | Active (automated daily log running) |
 
-5. **Run the app** (once implemented)
-   ```bash
-   python -m src.main
-   ```
+*Forward testing just started after automating the daily predictions log (`02:00 AM WAT` daily). Once matches finish over the next few weeks, real accuracy and 1-unit P&L will populate here and on the `📊 Results` page.*
 
-## Setting Up Your API Keys
+### 2. Historical Out-of-Sample Backtest Summary (For Reference Only)
 
-All API keys live in the `.env` file in the project root. **This file is never committed to Git.**
+Split strictly by date (train on older seasons, test only on newer matches):
 
-1. Copy the template:
-   ```bash
-   cp .env.example .env
-   ```
+| Sport | Test Window | Bet Type | Tested Accuracy | Sample Size | Baseline | Edge | Qualified? |
+|---|---|---|---:|---:|---:|---:|:---:|
+| **Football** | `2024-01-01` onward | **Double Chance** | **72.4%** | 1,626 | 67.7% | +4.7 pp | ✅ Yes |
+| **Football** | `2024-01-01` onward | Match Winner | 49.9% | 1,492 | 41.5% | +8.4 pp | ❌ Below 60% |
+| **Football** | `2024-01-01` onward | BTTS | 54.2% | 808 | 55.5% | -1.3 pp | ❌ No |
+| **Football** | `2024-01-01` onward | Over/Under 2.5 | 51.1% | 221 | 55.7% | -4.5 pp | ❌ No |
+| **Basketball (NBA)** | `2023-10-24` onward | **Game Winner** | **66.7%** | 2,168 | 54.7% | +12.1 pp | ✅ Yes |
+| **Basketball (NBA)** | `2023-10-24` onward | **Point Spread** | **68.0%** | 1,997 | 52.7% | +15.2 pp | ✅ Yes |
+| **Basketball (NBA)** | `2023-10-24` onward | **Total Points** | **66.8%** | 1,822 | 52.5% | +14.3 pp | ✅ Yes |
+| **American Football (NFL)** | `2024-08-01` onward | **Game Winner** | **67.6%** | 374 | 54.0% | +13.6 pp | ✅ Yes |
+| **American Football (NFL)** | `2024-08-01` onward | Point Spread | 50.8% | 254 | 52.3% | -1.6 pp | ❌ No |
+| **American Football (NFL)** | `2024-08-01` onward | Total Points | 49.1% | 234 | 54.8% | -5.6 pp | ❌ No |
 
-2. Edit `.env` and fill in your keys:
+**Honest Value Backtest (Football historical odds, 1-unit flat stakes):**
+- **Qualified Value Picks (`Double Chance` with +5pp edge):** 456 bets, 55.7% win rate, **-8.05 units** (-1.8% ROI)
+- **Qualified All Picks:** 1,461 bets, 72.6% win rate, **-41.22 units** (-2.8% ROI)
+- **Betting on Everything:** 4,431 bets, 58.4% win rate, **-207.32 units** (-4.7% ROI)
 
-   | Key | Where to Get It | Free Tier |
-   |-----|-----------------|-----------|
-   | `FOOTBALL_API_KEY` | [PitchAPI](https://pitchapi.dev) — click "Get your API key" | 15,000 req/day, no card |
-   | `BASKETBALL_API_KEY` | SportRadar, BallDontLie, etc. | Varies by provider |
-   | `AMERICAN_FOOTBALL_API_KEY` | SportRadar, MySportsFeeds, etc. | Varies by provider |
-   | `ODDS_API_KEY` | [The Odds API](https://the-odds-api.com), Pinnacle, etc. | Varies by provider |
+*Takeaway:* Even a model with 72.4% accuracy on Double Chance loses money overall against sharp bookmaker odds (`-8.05u` vs `-207.32u`). Filtering by value dramatically reduces losses, which is why forward testing and honest tracking come before any real-world use.
 
-3. **Important:** Never hardcode keys in your code. The `src/core/settings.py` module is the **only** place that reads `.env`. Every other part of the project gets keys from there.
+---
 
-4. If a key is missing, the app stops with a clear message telling you which key is missing and where to get it. Keys are never printed in logs or error messages.
+## Screenshots
 
-5. **Backup your keys:** `.env` is not uploaded to GitHub. If your laptop dies, the keys are gone. Keep a copy in a password manager. You can always regenerate them from the provider's dashboard.
+| Top 5 Picks (Value-Ranked) | Results & Forward-Test Guardrails |
+|---|---|
+| ![Top 5 Picks](docs/screenshots/01_top5.png) | ![Results Page](docs/screenshots/05_results.png) |
 
-## Data Sources
+| Match Predictor (Multi-Sport) | Team Statistics | Accuracy Report |
+|---|---|---|
+| ![Match Predictor](docs/screenshots/02_predictor.png) | ![Team Stats](docs/screenshots/03_team_stats.png) | ![Accuracy Report](docs/screenshots/04_accuracy.png) |
 
-- **Football (current)**: PitchAPI — free, 15k req/day, 77 leagues, shot-level data
-- **Future**: Add basketball/NFL by creating modules under `src/sports/` following the football pattern
+---
 
-## Development
+## How to Run It
 
-- **Format code**: `black src/ tests/`
-- **Lint**: `ruff check src/ tests/`
-- **Run tests**: `pytest`
-- **Run full test suite**: `python tests/test_all.py`
+### Quick Start (View the App Immediately with Bundled Snapshot)
 
-## Usage
-
-After setting up your API key and downloading data:
+The repo includes a small read-only `data/snapshot.db` (~2 MB), so you can launch the web app right away without downloading anything else:
 
 ```bash
-# 1. Download match data (run once per season update)
-python src/download_data.py
+git clone https://github.com/m0dulus310-cmd/sports-predictor.git
+cd sports-predictor
+python -m venv .venv
 
-# 2. Compute team stats
-python -m src.sports.football.stats.compute_stats --compute-all
+# Windows (PowerShell):
+.\.venv\Scripts\Activate.ps1
+# macOS / Linux:
+# source .venv/bin/activate
 
-# 3. Run backtest to measure accuracy and value profit/loss
-python src/sports/football/backtest/predict.py --test-start 2024-01-01 --min-matches 50
-
-# 4. Download upcoming fixtures and bookmaker odds (max 90 requests/day)
-python src/download_upcoming.py
-
-# 5. View Top 5 picks ranked by value (also logs predictions before kickoff)
-python src/sports/football/picks/top_picks.py
-
-# 6. Check logged predictions against real results afterwards
-python src/sports/football/backtest/predict.py --check-predictions
-python src/sports/football/backtest/predict.py --forward-summary
-
-# 7. Run the web app
+pip install -r requirements.txt
 streamlit run src/streamlit_app.py
+```
 
-# 8. View team stats & validate
-python -m src.sports.football.stats.compute_stats --team "Arsenal"
-python src/sports/football/stats/validate_stats.py --team "Arsenal"
-python src/sports/football/stats/validate_stats.py --quality
+### Full Local Setup (Import Data, Compute Stats, Run Tests)
 
-# Basketball (Stage 1 & Stage 2: Data, Stats, Predictions, Backtest)
-python src/download_basketball.py --import-csv --enrich-quarters --import-api-2024
-python -m src.sports.basketball.stats.compute_stats --compute-all
-python src/sports/basketball/stats/validate_stats.py --quality
-python src/sports/basketball/backtest/predict.py --test-start 2023-10-24 --min-matches 50
-python src/sports/basketball/backtest/predict.py --check-predictions
+To build your full local `data/matches.db` from open CSV datasets (no API key required for historical data and tests):
 
-# American Football / NFL (Stage 1 & Stage 2: Data, Stats, Predictions, Backtest)
+```bash
+# 1. Create your .env file from the template
+# Windows: copy .env.example .env
+# macOS / Linux: cp .env.example .env
+# (Optional: add your free API-Sports key inside .env to download live upcoming fixtures)
+
+# 2. Import historical datasets for all 3 sports (0 API requests)
+python -m src.sports.football.importers.csv_importer --import-all
+python src/download_basketball.py --import-csv
 python src/download_american_football.py --import-csv
-python -m src.sports.american_football.stats.compute_stats --compute-all
-python src/sports/american_football/stats/validate_stats.py --quality
-python src/sports/american_football/backtest/predict.py --test-start 2024-08-01 --min-matches 50
-python src/sports/american_football/backtest/predict.py --check-predictions
 
-# Daily laptop refresh (safe to run multiple times/day or after missed days; <=90 req/day, checks finished matches, logs picks, updates snapshot.db, writes logs/daily_refresh.log, pushes to GitHub)
+# 3. Compute rolling team stats using prior matches only
+python -m src.sports.football.stats.compute_stats --compute-all
+python -m src.sports.basketball.stats.compute_stats --compute-all
+python -m src.sports.american_football.stats.compute_stats --compute-all
+
+# 4. Run the full automated test suite (26 checks)
+python tests/test_all.py
+# Or with pytest:
+pytest -v
+
+# 5. Launch the web app
+streamlit run src/streamlit_app.py
+```
+
+### Optional: Daily Updates & Automated Schedule
+
+If you have an API-Sports key in `.env`:
+
+```bash
+# Single safe daily command (<=90 API req/day, checks & logs picks, rebuilds snapshot, pushes to GitHub)
 python src/daily_refresh.py
 
-# Register/update automatic daily 2:00 AM Nigeria time (WAT, UTC+01:00) Windows Task Scheduler job
+# Register Windows Task Scheduler to run daily at 2:00 AM WAT (+ catch-up after missed runs)
 powershell -ExecutionPolicy Bypass -File scripts/setup_daily_task.ps1
 
-# Check whether the scheduled task ran and inspect the sanitized daily log
+# Check scheduled task status & sanitized run logs
 Get-ScheduledTask -TaskName SportizzyDailyRefresh | Get-ScheduledTaskInfo
 Get-Content logs/daily_refresh.log -Tail 25
 ```
 
-## Deploying Online (Streamlit Community Cloud)
+---
 
-- **Main file path:** `src/streamlit_app.py`
-- **Database snapshot:** `data/snapshot.db` (read-only slim snapshot; `data/matches.db` stays local & gitignored)
-- **Secrets:** Add `FOOTBALL_API_KEY` in Streamlit Community Cloud **App settings → Secrets** (never commit `.env` or `.streamlit/secrets.toml`)
+## Limitations
 
-## Data Sources
+- **No guarantees:** Sports outcomes have high variance. Past accuracy or backtested patterns never guarantee future results. This is a data engineering and modeling project, not betting advice.
+- **Bookmaker odds are hard to beat:** Even a `72.4%` Double Chance model returned `-8.05 units` on historical value backtests because bookmaker prices reflect market information efficiently.
+- **Missing context (injuries, lineups, trades):** Team rolling averages do not yet account for starting quarterback/star injuries, squad rotation, coaching changes, or weather.
+- **Free API limits:** API-Sports free plans allow 100 requests/day (strictly capped at **90/day** in this app) and restrict free Basketball/NFL historical API access to older seasons (`2022–2024`).
 
-- **Football (current)**: [API-Football](https://api-football.com) — free tier: 10 req/min, 100 req/day, 1000+ leagues
-- **Future**: Add basketball/NFL by creating modules under `src/sports/` following the football pattern
+---
+
+## Roadmap
+
+- [ ] **Player & lineup context:** Factor in key injuries (especially NFL QBs and NBA starters) and rest advantages.
+- [ ] **Live NBA & NFL odds + current-season feeds:** Integrate upcoming fixtures and pre-game odds across Basketball and NFL just like Football.
+- [ ] **Better probability calibration:** Compare logistic regression / gradient-boosted calibration against rolling heuristics using Brier score.
+- [ ] **Daily Top 5 alerts:** Optional Telegram/email digest whenever qualified high-value picks appear.
+
+---
+
+## Project Structure
+
+```text
+sports-predictor/
+├── .env.example                 # Environment template (copy to .env locally)
+├── requirements.txt             # Python dependencies
+├── data/
+│   ├── csv/                     # Bundled historical European football CSVs (2021–2024)
+│   └── snapshot.db              # Slim read-only SQLite snapshot for web hosting
+├── docs/screenshots/            # UI screenshots for documentation
+├── results/                     # Saved backtest summaries & latest daily run status
+├── scripts/
+│   └── setup_daily_task.ps1     # Windows Task Scheduler installer (02:00 AM WAT)
+├── src/
+│   ├── core/                    # Settings, leagues, quota tracker, weekly report, redacted logging
+│   ├── db/                      # SQLAlchemy models & SQLite schema migrations
+│   ├── sports/
+│   │   ├── football/            # Collectors, CSV importers, stats, backtest, value, Top 5 picks
+│   │   ├── basketball/          # NBA collectors, CSV importers, stats, backtest, Top 5 picks
+│   │   └── american_football/   # NFL collectors, nflverse importers, stats, backtest, Top 5 picks
+│   ├── create_snapshot.py       # Builds data/snapshot.db from data/matches.db
+│   ├── daily_refresh.py         # Single idempotent daily update + log + snapshot + push
+│   ├── download_upcoming.py     # Upcoming fixtures & odds downloader (<=90 req/day)
+│   └── streamlit_app.py         # Multi-page Streamlit web dashboard
+└── tests/
+    └── test_all.py              # 26 end-to-end & leakage/limit/logging tests
+```
