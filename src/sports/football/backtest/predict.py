@@ -1,0 +1,669 @@
+import os
+import sys
+from datetime import date, timedelta
+from typing import List, Dict, Optional, Tuple
+from sqlalchemy.orm import Session
+from sqlalchemy import and_, or_, func
+import json
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from core.settings import get_settings
+from src.db.models import Match, TeamMatchStats, get_session, init_db
+
+
+class PredictionEngine:
+    def __init__(self, db_path: str = None):
+        self.session = get_session(db_path)
+    
+    def get_matches_with_stats(self, min_date: date = None, max_date: date = None) -> List[Tuple[Match, TeamMatchStats, TeamMatchStats]]:
+        """Get matches with both teams' stats, optionally filtered by date range."""
+        query = self.session.query(Match, TeamMatchStats, TeamMatchStats).join(
+            TeamMatchStats, TeamMatchStats.match_id == Match.id
+        ).join(
+            TeamMatchStats, 
+            and_(
+                TeamMatchStats.match_id == Match.id,
+                TeamMatchStats.team_name != TeamMatchStats.team_name
+            )
+        ).filter(
+            Match.home_score.isnot(None),
+            Match.away_score.isnot(None),
+            TeamMatchStats.has_enough_data_l5 == 1
+        )
+        
+        if min_date:
+            query = query.filter(Match.match_date >= min_date)
+        if max_date:
+            query = query.filter(Match.match_date <= max_date)
+        
+        query = query.order_by(Match.match_date)
+        return query.all()
+    
+    def predict_match_winner(self, home_stats: TeamMatchStats, away_stats: TeamMatchStats) -> Dict:
+        """Predict match winner based on recent form and home advantage."""
+        reasons = []
+        
+        home_form = home_stats.l5_wins * 3 + home_stats.l5_draws
+        away_form = away_stats.l5_wins * 3 + away_stats.l5_draws
+        
+        home_goals = home_stats.l5_goals_for or 0
+        away_goals = away_stats.l5_goals_for or 0
+        home_goals_against = home_stats.l5_goals_against or 0
+        away_goals_against = away_stats.l5_goals_against or 0
+        
+        # Home advantage factor
+        home_advantage = (home_stats.home_l10_wins or 0) - (away_stats.away_l10_wins or 0)
+        
+        home_score = home_form + (home_goals - home_goals_against) * 2 + home_advantage * 0.5
+        away_score = away_form + (away_goals - away_goals_against) * 2 - home_advantage * 0.5
+        
+        if home_score > away_score + 1:
+            pick = "H"
+            confidence = min(0.8, 0.5 + (home_score - away_score) * 0.05)
+            reasons.append(f"Home form: {home_stats.l5_wins}W-{home_stats.l5_draws}D-{home_stats.l5_losses}L")
+            reasons.append(f"Away form: {away_stats.l5_wins}W-{away_stats.l5_draws}D-{away_stats.l5_losses}L")
+            reasons.append(f"Home goal diff (L5): {home_goals - home_goals_against:+.1f}")
+            reasons.append(f"Away goal diff (L5): {away_goals - away_goals_against:+.1f}")
+        elif away_score > home_score + 1:
+            pick = "A"
+            confidence = min(0.8, 0.5 + (away_score - home_score) * 0.05)
+            reasons.append(f"Home form: {home_stats.l5_wins}W-{home_stats.l5_draws}D-{home_stats.l5_losses}L")
+            reasons.append(f"Away form: {away_stats.l5_wins}W-{away_stats.l5_draws}D-{away_stats.l5_losses}L")
+            reasons.append(f"Home goal diff (L5): {home_goals - home_goals_against:+.1f}")
+            reasons.append(f"Away goal diff (L5): {away_goals - away_goals_against:+.1f}")
+        else:
+            pick = "D"
+            confidence = 0.45
+            reasons.append(f"Close match - Home: {home_stats.l5_wins}W-{home_stats.l5_draws}D, Away: {away_stats.l5_wins}W-{away_stats.l5_draws}D")
+        
+        return {"pick": pick, "confidence": confidence, "reasons": reasons, "type": "match_winner"}
+    
+    def predict_double_chance(self, home_stats: TeamMatchStats, away_stats: TeamMatchStats) -> Dict:
+        """Predict double chance (Home/Draw or Away/Draw)."""
+        reasons = []
+        
+        home_form_pts = home_stats.l5_wins * 3 + home_stats.l5_draws
+        away_form_pts = away_stats.l5_wins * 3 + away_stats.l5_draws
+        
+        home_strong = home_stats.home_l10_wins + home_stats.home_l10_draws
+        away_strong = away_stats.away_l10_wins + away_stats.away_l10_draws
+        
+        if home_form_pts >= away_form_pts + 3:
+            pick = "1X"
+            confidence = 0.65
+            reasons.append(f"Home strong: {home_stats.l5_wins}W-{home_stats.l5_draws}D in last 5")
+            reasons.append(f"Home home record (L10): {home_stats.home_l10_wins}W-{home_stats.home_l10_draws}D")
+        elif away_form_pts >= home_form_pts + 3:
+            pick = "X2"
+            confidence = 0.65
+            reasons.append(f"Away strong: {away_stats.l5_wins}W-{away_stats.l5_draws}D in last 5")
+            reasons.append(f"Away away record (L10): {away_stats.away_l10_wins}W-{away_stats.away_l10_draws}D")
+        else:
+            # Pick the side with better form
+            if home_form_pts > away_form_pts:
+                pick = "1X"
+            else:
+                pick = "X2"
+            confidence = 0.55
+            reasons.append(f"Close call - Home form pts: {home_form_pts}, Away form pts: {away_form_pts}")
+        
+        return {"pick": pick, "confidence": confidence, "reasons": reasons, "type": "double_chance"}
+    
+    def predict_over_under_25(self, home_stats: TeamMatchStats, away_stats: TeamMatchStats) -> Dict:
+        """Predict over/under 2.5 goals."""
+        reasons = []
+        
+        home_over_rate = home_stats.l5_over_25 / 5 if home_stats.l5_over_25 else 0
+        away_over_rate = away_stats.l5_over_25 / 5 if away_stats.l5_over_25 else 0
+        combined_over_rate = (home_over_rate + away_over_rate) / 2
+        
+        home_goals = home_stats.l5_goals_for + home_stats.l5_goals_against or 0
+        away_goals = away_stats.l5_goals_for + away_stats.l5_goals_against or 0
+        avg_total_goals = (home_goals + away_goals) / 10
+        
+        reasons.append(f"Home over 2.5 rate (L5): {home_over_rate:.0%}")
+        reasons.append(f"Away over 2.5 rate (L5): {away_over_rate:.0%}")
+        reasons.append(f"Combined avg goals (L5): {avg_total_goals:.2f}")
+        
+        if combined_over_rate > 0.6 and avg_total_goals > 2.7:
+            pick = "Over 2.5"
+            confidence = min(0.75, 0.5 + combined_over_rate * 0.3)
+        elif combined_over_rate < 0.4 and avg_total_goals < 2.3:
+            pick = "Under 2.5"
+            confidence = min(0.75, 0.5 + (1 - combined_over_rate) * 0.3)
+        else:
+            pick = "Over 2.5" if combined_over_rate > 0.5 else "Under 2.5"
+            confidence = 0.52
+        
+        return {"pick": pick, "confidence": confidence, "reasons": reasons, "type": "over_under_25"}
+    
+    def predict_btts(self, home_stats: TeamMatchStats, away_stats: TeamMatchStats) -> Dict:
+        """Predict both teams to score."""
+        reasons = []
+        
+        home_btts_rate = home_stats.l5_btts / 5 if home_stats.l5_btts else 0
+        away_btts_rate = away_stats.l5_btts / 5 if away_stats.l5_btts else 0
+        combined_btts_rate = (home_btts_rate + away_btts_rate) / 2
+        
+        home_goals_for = home_stats.l5_goals_for or 0
+        away_goals_for = away_stats.l5_goals_for or 0
+        home_goals_against = home_stats.l5_goals_against or 0
+        away_goals_against = away_stats.l5_goals_against or 0
+        
+        reasons.append(f"Home BTTS rate (L5): {home_btts_rate:.0%}")
+        reasons.append(f"Away BTTS rate (L5): {away_btts_rate:.0%}")
+        reasons.append(f"Home avg goals for: {home_goals_for:.2f}, against: {home_goals_against:.2f}")
+        reasons.append(f"Away avg goals for: {away_goals_for:.2f}, against: {away_goals_against:.2f}")
+        
+        if combined_btts_rate > 0.6 and home_goals_for > 1 and away_goals_for > 1:
+            pick = "Yes"
+            confidence = min(0.75, 0.5 + combined_btts_rate * 0.3)
+        elif combined_btts_rate < 0.4 or home_goals_for < 0.8 or away_goals_for < 0.8:
+            pick = "No"
+            confidence = min(0.75, 0.5 + (1 - combined_btts_rate) * 0.3)
+        else:
+            pick = "Yes" if combined_btts_rate > 0.5 else "No"
+            confidence = 0.52
+        
+        return {"pick": pick, "confidence": confidence, "reasons": reasons, "type": "btts"}
+    
+    def predict_shots_on_target(self, home_stats: TeamMatchStats, away_stats: TeamMatchStats) -> Dict:
+        """Predict team shots on target over/under a line."""
+        reasons = []
+        
+        home_sot = home_stats.l5_shots_on_target_for or 0
+        away_sot = away_stats.l5_shots_on_target_for or 0
+        
+        home_sot_against = home_stats.l5_shots_on_target_against or 0
+        away_sot_against = away_stats.l5_shots_on_target_against or 0
+        
+        # Use 4.5 as a typical line
+        line = 4.5
+        
+        reasons.append(f"Home avg SOT (L5): {home_sot:.1f}")
+        reasons.append(f"Away avg SOT (L5): {away_sot:.1f}")
+        reasons.append(f"Home concedes SOT (L5): {home_sot_against:.1f}")
+        reasons.append(f"Away concedes SOT (L5): {away_sot_against:.1f}")
+        
+        # Predict home team shots on target
+        if home_sot > line + 0.5:
+            pick = f"Home Over {line}"
+            confidence = 0.6
+        elif home_sot < line - 0.5:
+            pick = f"Home Under {line}"
+            confidence = 0.6
+        else:
+            pick = f"Home Over {line}" if home_sot > line else f"Home Under {line}"
+            confidence = 0.5
+        
+        return {"pick": pick, "confidence": confidence, "reasons": reasons, "type": "shots_on_target"}
+    
+    def predict_corners(self, home_stats: TeamMatchStats, away_stats: TeamMatchStats) -> Dict:
+        """Predict total corners over/under."""
+        reasons = []
+        
+        home_corners = home_stats.l5_corners_for or 0
+        away_corners = away_stats.l5_corners_for or 0
+        home_corners_against = home_stats.l5_corners_against or 0
+        away_corners_against = away_stats.l5_corners_against or 0
+        
+        total_avg = home_corners + away_corners
+        line = 9.5  # typical line
+        
+        reasons.append(f"Home avg corners (L5): {home_corners:.1f}")
+        reasons.append(f"Away avg corners (L5): {away_corners:.1f}")
+        reasons.append(f"Home concedes corners (L5): {home_corners_against:.1f}")
+        reasons.append(f"Away concedes corners (L5): {away_corners_against:.1f}")
+        reasons.append(f"Expected total: {total_avg:.1f}")
+        
+        if total_avg > line + 1:
+            pick = f"Over {line}"
+            confidence = 0.6
+        elif total_avg < line - 1:
+            pick = f"Under {line}"
+            confidence = 0.6
+        else:
+            pick = f"Over {line}" if total_avg > line else f"Under {line}"
+            confidence = 0.5
+        
+        return {"pick": pick, "confidence": confidence, "reasons": reasons, "type": "corners"}
+    
+    def make_all_predictions(self, home_stats: TeamMatchStats, away_stats: TeamMatchStats) -> List[Dict]:
+        """Generate predictions for all bet types."""
+        return [
+            self.predict_match_winner(home_stats, away_stats),
+            self.predict_double_chance(home_stats, away_stats),
+            self.predict_over_under_25(home_stats, away_stats),
+            self.predict_btts(home_stats, away_stats),
+            self.predict_shots_on_target(home_stats, away_stats),
+            self.predict_corners(home_stats, away_stats),
+        ]
+    
+    def evaluate_prediction(self, prediction: Dict, match: Match) -> bool:
+        """Check if a prediction was correct."""
+        pick = prediction["pick"]
+        ptype = prediction["type"]
+        
+        if ptype == "match_winner":
+            return pick == match.result
+        elif ptype == "double_chance":
+            if pick == "1X":
+                return match.result in ("H", "D")
+            elif pick == "X2":
+                return match.result in ("A", "D")
+            return False
+        elif ptype == "over_under_25":
+            total = match.home_score + match.away_score
+            if pick == "Over 2.5":
+                return total > 2.5
+            else:
+                return total < 2.5
+        elif ptype == "btts":
+            btts = match.home_score > 0 and match.away_score > 0
+            return (pick == "Yes") == btts
+        elif ptype == "shots_on_target":
+            # Simplified - would need actual SOT data
+            return False
+        elif ptype == "corners":
+            # Simplified - would need actual corners data
+            return False
+        return False
+    
+    def close(self):
+        self.session.close()
+
+
+class BacktestEngine:
+    def __init__(self, db_path: str = None):
+        self.session = get_session(db_path)
+        self.predictor = PredictionEngine(db_path)
+    
+    def calculate_baselines(self, test_matches: List[Tuple[Match, TeamMatchStats, TeamMatchStats]]) -> Dict:
+        """Calculate baseline accuracies (always pick most common outcome)."""
+        baselines = {}
+        
+        # Match winner baseline
+        results = [m.result for m, _, _ in test_matches if m.result]
+        if results:
+            from collections import Counter
+            most_common = Counter(results).most_common(1)[0][0]
+            correct = sum(1 for r in results if r == most_common)
+            baselines["match_winner"] = {"accuracy": correct / len(results), "pick": most_common, "total": len(results)}
+        
+        # Double chance baseline - most common of 1X vs X2
+        dc_results = []
+        for m, _, _ in test_matches:
+            if m.result in ("H", "D"):
+                dc_results.append("1X")
+            elif m.result in ("A", "D"):
+                dc_results.append("X2")
+        if dc_results:
+            from collections import Counter
+            most_common = Counter(dc_results).most_common(1)[0][0]
+            correct = sum(1 for r in dc_results if r == most_common)
+            baselines["double_chance"] = {"accuracy": correct / len(dc_results), "pick": most_common, "total": len(dc_results)}
+        
+        # Over/Under 2.5 baseline
+        ou_results = []
+        for m, _, _ in test_matches:
+            total = m.home_score + m.away_score
+            ou_results.append("Over 2.5" if total > 2.5 else "Under 2.5")
+        if ou_results:
+            from collections import Counter
+            most_common = Counter(ou_results).most_common(1)[0][0]
+            correct = sum(1 for r in ou_results if r == most_common)
+            baselines["over_under_25"] = {"accuracy": correct / len(ou_results), "pick": most_common, "total": len(ou_results)}
+        
+        # BTTS baseline
+        btts_results = []
+        for m, _, _ in test_matches:
+            btts_results.append("Yes" if m.home_score > 0 and m.away_score > 0 else "No")
+        if btts_results:
+            from collections import Counter
+            most_common = Counter(btts_results).most_common(1)[0][0]
+            correct = sum(1 for r in btts_results if r == most_common)
+            baselines["btts"] = {"accuracy": correct / len(btts_results), "pick": most_common, "total": len(btts_results)}
+        
+        return baselines
+    
+    def run_backtest(self, test_start_date: date, min_test_matches: int = 50, min_edge: float = 0.03) -> Dict:
+        """Run backtest on matches from test_start_date onwards."""
+        print(f"Running backtest from {test_start_date}...")
+        
+        # Get all matches with stats
+        all_matches = self.predictor.get_matches_with_stats()
+        print(f"Total matches with stats: {len(all_matches)}")
+        
+        # Split by date
+        train_matches = [(m, hs, as_) for m, hs, as_ in all_matches if m.match_date < test_start_date]
+        test_matches = [(m, hs, as_) for m, hs, as_ in all_matches if m.match_date >= test_start_date]
+        
+        print(f"Train matches: {len(train_matches)}")
+        print(f"Test matches: {len(test_matches)}")
+        
+        if len(test_matches) < min_test_matches:
+            print(f"Warning: Only {len(test_matches)} test matches (minimum {min_test_matches})")
+        
+        # Calculate baselines
+        baselines = self.calculate_baselines(test_matches)
+        print("\nBaseline accuracies (always pick most common):")
+        for bt, bl in baselines.items():
+            print(f"  {bt}: {bl['accuracy']:.1%} (always '{bl['pick']}')")
+        
+        # Test each bet type
+        bet_types = ["match_winner", "double_chance", "over_under_25", "btts", "shots_on_target", "corners"]
+        results = {}
+        
+        for bet_type in bet_types:
+            correct = 0
+            total = 0
+            
+            for match, home_stats, away_stats in test_matches:
+                predictions = self.predictor.make_all_predictions(home_stats, away_stats)
+                pred = next((p for p in predictions if p["type"] == bet_type), None)
+                
+                if pred and pred["confidence"] >= 0.55:  # Only count confident predictions
+                    if self.predictor.evaluate_prediction(pred, match):
+                        correct += 1
+                    total += 1
+            
+            accuracy = correct / total if total > 0 else 0
+            baseline = baselines.get(bet_type, {}).get("accuracy", 0)
+            edge = accuracy - baseline
+            qualified = accuracy >= 0.60 and total >= min_test_matches and edge >= min_edge
+            
+            results[bet_type] = {
+                "correct": correct,
+                "total": total,
+                "accuracy": accuracy,
+                "baseline_accuracy": baseline,
+                "edge_over_baseline": edge,
+                "qualified": qualified,
+                "min_matches_met": total >= min_test_matches,
+                "edge_met": edge >= min_edge
+            }
+            
+            status_parts = []
+            if accuracy >= 0.60:
+                status_parts.append("≥60%")
+            else:
+                status_parts.append("<60%")
+            if total >= min_test_matches:
+                status_parts.append("≥50 matches")
+            else:
+                status_parts.append("<50 matches")
+            if edge >= min_edge:
+                status_parts.append(f"edge≥{min_edge:.0%}")
+            else:
+                status_parts.append(f"edge<{min_edge:.0%}")
+            
+            qualified_str = "✓ QUALIFIED" if qualified else "✗ Not qualified"
+            print(f"  {bet_type}: {correct}/{total} = {accuracy:.1%} (baseline: {baseline:.1%}, edge: {edge:+.1%}) [{', '.join(status_parts)}] {qualified_str}")
+        
+        return results
+    
+    def find_qualified_picks(self, upcoming_matches: List[Match], accuracy_results: Dict) -> List[Dict]:
+        """Find top 5 qualified picks for upcoming matches."""
+        qualified_types = {k for k, v in accuracy_results.items() if v["qualified"]}
+        
+        if not qualified_types:
+            return []
+        
+        picks = []
+        
+        for match in upcoming_matches:
+            home_stats = self.session.query(TeamMatchStats).filter(
+                TeamMatchStats.match_id == match.id,
+                TeamMatchStats.team_name == match.home_team,
+                TeamMatchStats.has_enough_data_l5 == 1
+            ).first()
+            
+            away_stats = self.session.query(TeamMatchStats).filter(
+                TeamMatchStats.match_id == match.id,
+                TeamMatchStats.team_name == match.away_team,
+                TeamMatchStats.has_enough_data_l5 == 1
+            ).first()
+            
+            if not home_stats or not away_stats:
+                continue
+            
+            predictions = self.predictor.make_all_predictions(home_stats, away_stats)
+            
+            for pred in predictions:
+                if pred["type"] in qualified_types:
+                    acc = accuracy_results[pred["type"]]
+                    picks.append({
+                        "match": f"{match.home_team} vs {match.away_team}",
+                        "date": str(match.match_date),
+                        "pick": pred["pick"],
+                        "type": pred["type"],
+                        "confidence": pred["confidence"],
+                        "tested_accuracy": acc["accuracy"],
+                        "sample_size": acc["total"],
+                        "reasons": pred["reasons"]
+                    })
+        
+        # Sort by confidence * tested_accuracy
+        picks.sort(key=lambda x: x["confidence"] * x["tested_accuracy"], reverse=True)
+        return picks[:5]
+    
+    def save_predictions(self, picks: List[Dict], prediction_date: date = None) -> int:
+        """Save predictions to the log for forward testing."""
+        from src.db.models import PredictionLog
+        import json
+        
+        if prediction_date is None:
+            prediction_date = date.today()
+        
+        saved = 0
+        for pick in picks:
+            # Find the match
+            match = self.session.query(Match).filter(
+                Match.home_team + " vs " + Match.away_team == pick["match"],
+                Match.match_date == date.fromisoformat(pick["date"])
+            ).first()
+            
+            if not match:
+                print(f"Warning: Match not found for {pick['match']} on {pick['date']}")
+                continue
+            
+            # Check if already logged
+            existing = self.session.query(PredictionLog).filter(
+                PredictionLog.match_id == match.id,
+                PredictionLog.bet_type == pick["type"],
+                PredictionLog.prediction_date == prediction_date
+            ).first()
+            
+            if existing:
+                continue
+            
+            log_entry = PredictionLog(
+                match_id=match.id,
+                prediction_date=prediction_date,
+                bet_type=pick["type"],
+                pick=pick["pick"],
+                confidence=pick["confidence"],
+                tested_accuracy=pick["tested_accuracy"],
+                sample_size=pick["sample_size"],
+                reasons=json.dumps(pick["reasons"]),
+                status="pending"
+            )
+            self.session.add(log_entry)
+            saved += 1
+        
+        self.session.commit()
+        print(f"Saved {saved} predictions to log for {prediction_date}")
+        return saved
+    
+    def check_predictions(self, days_back: int = 7) -> Dict:
+        """Check pending predictions against actual results."""
+        from src.db.models import PredictionLog
+        import json
+        from datetime import timedelta
+        
+        cutoff = date.today() - timedelta(days=days_back)
+        
+        pending = self.session.query(PredictionLog).filter(
+            PredictionLog.status == "pending",
+            PredictionLog.prediction_date >= cutoff
+        ).all()
+        
+        print(f"Checking {len(pending)} pending predictions...")
+        
+        checked = 0
+        correct = 0
+        
+        for pred_log in pending:
+            match = self.session.query(Match).filter(Match.id == pred_log.match_id).first()
+            if not match or match.home_score is None or match.away_score is None:
+                continue  # Match not finished yet
+            
+            # Evaluate
+            pred_dict = {
+                "pick": pred_log.pick,
+                "type": pred_log.bet_type
+            }
+            is_correct = self.predictor.evaluate_prediction(pred_dict, match)
+            
+            pred_log.status = "correct" if is_correct else "incorrect"
+            pred_log.result = self._format_result(match, pred_log.bet_type)
+            pred_log.resolved_at = datetime.utcnow()
+            
+            checked += 1
+            if is_correct:
+                correct += 1
+        
+        self.session.commit()
+        
+        accuracy = correct / checked if checked > 0 else 0
+        print(f"Checked: {checked} | Correct: {correct} | Accuracy: {accuracy:.1%}")
+        
+        return {"checked": checked, "correct": correct, "accuracy": accuracy}
+    
+    def _format_result(self, match: Match, bet_type: str) -> str:
+        """Format actual result for logging."""
+        if bet_type == "match_winner":
+            return match.result
+        elif bet_type == "double_chance":
+            return match.result
+        elif bet_type == "over_under_25":
+            total = match.home_score + match.away_score
+            return f"Over 2.5" if total > 2.5 else "Under 2.5"
+        elif bet_type == "btts":
+            return "Yes" if match.home_score > 0 and match.away_score > 0 else "No"
+        return "N/A"
+    
+    def get_forward_test_summary(self) -> Dict:
+        """Get summary of all forward test results."""
+        from src.db.models import PredictionLog
+        from sqlalchemy import func
+        
+        total = self.session.query(PredictionLog).filter(PredictionLog.status != "pending").count()
+        correct = self.session.query(PredictionLog).filter(PredictionLog.status == "correct").count()
+        incorrect = self.session.query(PredictionLog).filter(PredictionLog.status == "incorrect").count()
+        pending = self.session.query(PredictionLog).filter(PredictionLog.status == "pending").count()
+        
+        by_type = self.session.query(
+            PredictionLog.bet_type,
+            func.count(PredictionLog.id).label('total'),
+            func.sum(func.case((PredictionLog.status == "correct", 1), else_=0)).label('correct')
+        ).filter(PredictionLog.status != "pending").group_by(PredictionLog.bet_type).all()
+        
+        type_results = {}
+        for bt, tot, corr in by_type:
+            type_results[bt] = {"total": tot, "correct": corr, "accuracy": corr / tot if tot > 0 else 0}
+        
+        return {
+            "total_predictions": total,
+            "correct": correct,
+            "incorrect": incorrect,
+            "pending": pending,
+            "overall_accuracy": correct / total if total > 0 else 0,
+            "by_type": type_results
+        }
+    
+    def close(self):
+        self.session.close()
+        self.predictor.close()
+
+
+def run_backtest_and_save(db_path: str = None, test_split_date: str = "2024-01-01", min_test_matches: int = 50, min_edge: float = 0.03):
+    """Run full backtest and save results."""
+    from datetime import date
+    
+    engine = BacktestEngine(db_path)
+    test_start = date.fromisoformat(test_split_date)
+    
+    # Get all matches with stats
+    all_matches = engine.predictor.get_matches_with_stats()
+    
+    # Split by date
+    train_matches = [(m, hs, as_) for m, hs, as_ in all_matches if m.match_date < test_start]
+    test_matches = [(m, hs, as_) for m, hs, as_ in all_matches if m.match_date >= test_start]
+    
+    # Calculate baselines
+    baselines = engine.calculate_baselines(test_matches)
+    
+    results = engine.run_backtest(test_start, min_test_matches, min_edge)
+    
+    # Save results
+    output = {
+        "test_start_date": test_split_date,
+        "timestamp": str(date.today()),
+        "min_test_matches": min_test_matches,
+        "min_edge": min_edge,
+        "baselines": {k: {kk: (float(vv) if isinstance(vv, float) else vv) for kk, vv in v.items()} 
+                      for k, v in baselines.items()},
+        "results": {k: {kk: (float(vv) if isinstance(vv, float) else vv) for kk, vv in v.items()} 
+                    for k, v in results.items()}
+    }
+    
+    os.makedirs("results", exist_ok=True)
+    with open("results/backtest_results.json", "w") as f:
+        json.dump(output, f, indent=2)
+    
+    print("\nResults saved to results/backtest_results.json")
+    
+    # Print summary
+    print("\n=== BACKTEST SUMMARY ===")
+    for bet_type, res in results.items():
+        status = "QUALIFIED ✓" if res["qualified"] else "Not qualified"
+        baseline = baselines.get(bet_type, {}).get("accuracy", 0)
+        edge = res["accuracy"] - baseline
+        print(f"  {bet_type}: {res['accuracy']:.1%} ({res['correct']}/{res['total']}) | baseline: {baseline:.1%} | edge: {edge:+.1%} - {status}")
+    
+    engine.close()
+    return results
+
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="Run backtest and manage predictions log")
+    parser.add_argument("--test-start", type=str, default="2024-01-01", help="Test start date (YYYY-MM-DD)")
+    parser.add_argument("--min-matches", type=int, default=50, help="Minimum test matches required")
+    parser.add_argument("--min-edge", type=float, default=0.03, help="Minimum edge over baseline (e.g., 0.03 = 3%)")
+    parser.add_argument("--check-predictions", action="store_true", help="Check pending predictions against results")
+    parser.add_argument("--days-back", type=int, default=7, help="Days back to check predictions")
+    parser.add_argument("--forward-summary", action="store_true", help="Show forward test summary")
+    args = parser.parse_args()
+    
+    db_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'data', 'matches.db')
+    init_db(db_path)
+    
+    engine = BacktestEngine(db_path)
+    
+    if args.check_predictions:
+        engine.check_predictions(args.days_back)
+    elif args.forward_summary:
+        summary = engine.get_forward_test_summary()
+        print("\n=== FORWARD TEST SUMMARY ===")
+        print(f"Total resolved: {summary['total_predictions']}")
+        print(f"Correct: {summary['correct']} | Incorrect: {summary['incorrect']} | Pending: {summary['pending']}")
+        print(f"Overall accuracy: {summary['overall_accuracy']:.1%}")
+        print("\nBy bet type:")
+        for bt, res in summary["by_type"].items():
+            print(f"  {bt}: {res['correct']}/{res['total']} = {res['accuracy']:.1%}")
+    else:
+        run_backtest_and_save(db_path, args.test_start, args.min_matches, args.min_edge)
+    
+    engine.close()

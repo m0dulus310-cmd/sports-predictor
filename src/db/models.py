@@ -127,6 +127,34 @@ class TeamMatchStats(Base):
         return f"<TeamMatchStats {self.team_name} match_id={self.match_id} l5={self.l5_wins}W-{self.l5_draws}D-{self.l5_losses}L>"
 
 
+class PredictionLog(Base):
+    __tablename__ = 'prediction_log'
+    
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    match_id = Column(Integer, ForeignKey('matches.id'), nullable=False, index=True)
+    prediction_date = Column(Date, nullable=False, index=True)
+    bet_type = Column(String(50), nullable=False)
+    pick = Column(String(50), nullable=False)
+    confidence = Column(Float)
+    tested_accuracy = Column(Float)
+    sample_size = Column(Integer)
+    reasons = Column(Text)  # JSON string
+    status = Column(String(20), default='pending')  # pending, correct, incorrect, void
+    result = Column(String(50))  # actual result when resolved
+    created_at = Column(DateTime, default=datetime.utcnow)
+    resolved_at = Column(DateTime)
+    
+    __table_args__ = (
+        UniqueConstraint('match_id', 'bet_type', 'prediction_date', name='uq_prediction_log'),
+        Index('ix_prediction_log_status_date', 'status', 'prediction_date'),
+    )
+    
+    match = relationship("Match", backref="predictions")
+    
+    def __repr__(self):
+        return f"<PredictionLog {self.bet_type}: {self.pick} ({self.status})>"
+
+
 def get_engine(db_path: str = None):
     if db_path is None:
         db_path = os.path.join(Path(__file__).parent.parent.parent, 'data', 'matches.db')

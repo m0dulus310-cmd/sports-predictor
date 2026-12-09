@@ -10,12 +10,13 @@ python-dotenv>=1.0.0
 
 # Data validation
 pydantic>=2.0.0
+pydantic-settings>=2.16.0
+
+# Database
+sqlalchemy>=2.1.0
 
 # Logging
 loguru>=0.7.0
-
-# Optional: for database storage later
-# sqlalchemy>=2.0.0
 
 # Development tools
 pytest>=7.4.0

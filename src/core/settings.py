@@ -4,9 +4,12 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from pathlib import Path
 
 
+ENV_PATH = Path(__file__).parent.parent.parent / ".env"
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=Path(__file__).parent.parent.parent / ".env",
+        env_file=ENV_PATH,
         env_file_encoding="utf-8",
         extra="ignore",
         case_sensitive=True,
@@ -15,7 +18,7 @@ class Settings(BaseSettings):
     # Football (Soccer) Data APIs
     FOOTBALL_API_KEY: str = Field(
         default="your_pitchapi_key_here",
-        description="API key for PitchAPI (https://pitchapi.dev) - free tier: 15,000 req/day"
+        description="API key for API-Football (https://api-football.com) - free tier: 10 req/min"
     )
     
     # Future sports API keys (placeholders)
@@ -51,8 +54,9 @@ class Settings(BaseSettings):
         key = self.FOOTBALL_API_KEY
         if not key or key == "your_pitchapi_key_here":
             raise ValueError(
-                "FOOTBALL_API_KEY is not set. "
-                "Get a free key at https://pitchapi.dev and add it to your .env file."
+                f"FOOTBALL_API_KEY is not set or still has placeholder value. "
+                f"Expected .env at: {ENV_PATH.resolve()}. "
+                f"Get a free key at https://api-football.com and add it to your .env file."
             )
         return key
     
