@@ -14,6 +14,7 @@ for p in (project_root, src_dir):
     if p not in sys.path:
         sys.path.insert(0, p)
 
+from src.core.daily_log import load_last_run_status
 from src.core.weekly_report import (
     DRIFT_THRESHOLD,
     MIN_FORWARD_SAMPLES_TO_FLAG,
@@ -247,6 +248,30 @@ def render_results_page():
         "This page shows **only real forward predictions** (picks saved **before** kickoff/tipoff and checked **after** the final score). "
         "It compares your real-world accuracy against the historical backtest so you can spot quickly if something stopped working."
     )
+
+    last_run = load_last_run_status()
+    if last_run:
+        run_status = last_run.get("status", "unknown")
+        run_ts = last_run.get("timestamp", "Unknown time")
+        summary_line = (
+            f"**Last Daily Run:** {run_ts} | "
+            f"Requests: {last_run.get('requests_used', 0)} "
+            f"({last_run.get('requests_today', 0)}/{last_run.get('daily_limit', 90)} today) | "
+            f"New matches: {last_run.get('matches_added', 0)} | "
+            f"Scores updated: {last_run.get('scores_updated', 0)} | "
+            f"New picks saved: {last_run.get('picks_saved', 0)}"
+        )
+        if run_status == "failed":
+            st.error(f"❌ Last daily run failed ({run_ts}) — {last_run.get('error') or 'Unknown error'}")
+            st.caption(summary_line)
+        elif run_status == "stopped_limit":
+            st.warning(f"⚠️ Last daily run stopped politely at the 90/day API request limit ({run_ts}).")
+            st.caption(summary_line)
+        else:
+            st.success(f"✅ Last daily run succeeded ({run_ts}).")
+            st.caption(summary_line)
+    else:
+        st.info("No automated daily run recorded yet. Run `python src/daily_refresh.py` to start tracking runs.")
 
     period = st.radio(
         "Timeframe",

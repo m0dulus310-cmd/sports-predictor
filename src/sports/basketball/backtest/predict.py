@@ -403,7 +403,6 @@ class BasketballBacktestEngine:
                 .filter(
                     BasketballPredictionLog.match_id == match.id,
                     BasketballPredictionLog.bet_type == pick["type"],
-                    BasketballPredictionLog.prediction_date == prediction_date,
                 )
                 .first()
             )

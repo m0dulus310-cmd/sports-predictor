@@ -8,14 +8,14 @@ Usage:
 
 import os
 import sys
-import json
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from loguru import logger
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from core.settings import get_settings
 from core.leagues import LEAGUES, get_league_by_name
+from src.core.daily_log import sanitize_secrets
+from src.core.usage_tracker import ApiUsageTracker
 from src.db.models import Match, get_session, init_db
 from sports.football.collectors.api_football import ApiFootballCollector, parse_odds_response
 from sports.football.importers.team_names import normalize_team_name
@@ -26,61 +26,6 @@ logger.add(sys.stderr, level="INFO", format="<green>{time:HH:mm:ss}</green> | <l
 
 USAGE_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'data', 'api_usage.json')
 DAILY_LIMIT = 90
-
-
-class ApiUsageTracker:
-    def __init__(self, usage_file=USAGE_FILE, daily_limit=DAILY_LIMIT):
-        self.usage_file = usage_file
-        self.daily_limit = daily_limit
-        self.data = self._load()
-
-    def _load(self):
-        if os.path.exists(self.usage_file):
-            try:
-                with open(self.usage_file, 'r') as f:
-                    return json.load(f)
-            except:
-                pass
-        return {"daily_usage": {}, "last_run": None}
-
-    def _save(self):
-        os.makedirs(os.path.dirname(self.usage_file), exist_ok=True)
-        with open(self.usage_file, 'w') as f:
-            json.dump(self.data, f, indent=2)
-
-    def get_today_usage(self):
-        today = date.today().isoformat()
-        return self.data.get("daily_usage", {}).get(today, 0)
-
-    def get_remaining(self):
-        return max(0, self.daily_limit - self.get_today_usage())
-
-    def can_make_request(self, count=1):
-        return self.get_today_usage() + count <= self.daily_limit
-
-    def record_request(self, count=1):
-        today = date.today().isoformat()
-        if "daily_usage" not in self.data:
-            self.data["daily_usage"] = {}
-        self.data["daily_usage"][today] = self.data["daily_usage"].get(today, 0) + count
-        self.data["last_run"] = __import__('datetime').datetime.now().isoformat()
-        self._save()
-
-    def print_status(self):
-        used = self.get_today_usage()
-        remaining = self.get_remaining()
-        print(f"\n{'='*50}")
-        print(f"API USAGE TODAY")
-        print(f"{'='*50}")
-        print(f"Used:      {used}/{self.daily_limit} requests")
-        print(f"Remaining: {remaining} requests")
-        print(f"{'='*50}")
-        if used >= self.daily_limit:
-            print("[STOP] Daily limit reached. Run again tomorrow.")
-        elif remaining < 10:
-            print(f"[WARN] Only {remaining} requests left today.")
-        else:
-            print(f"[OK] {remaining} requests available for this run.")
 
 
 def _current_season(ref_date: date = None) -> int:
@@ -201,26 +146,59 @@ def download_upcoming_fixtures(
     league_name=None,
     fetch_odds=True,
     odds_only=False,
+    lookback_days=3,
+    usage_file=USAGE_FILE,
+    daily_limit=DAILY_LIMIT,
+    collector=None,
 ):
-    tracker = ApiUsageTracker()
+    tracker = ApiUsageTracker(usage_file=usage_file, daily_limit=daily_limit)
     tracker.print_status()
 
-    if not tracker.can_make_request(1):
-        print("\nDaily API limit reached. Try again tomorrow.")
-        return None
+    requests_before = tracker.get_today_usage()
 
-    collector = ApiFootballCollector()
+    if not tracker.can_make_request(1):
+        print("\nDaily API limit reached. Stopping politely — try again tomorrow.")
+        return {
+            "new_fixtures": 0,
+            "updated_scores": 0,
+            "existing_fixtures": 0,
+            "odds_updated": 0,
+            "odds_requests": 0,
+            "requests_used": 0,
+            "used_today": requests_before,
+            "remaining_today": 0,
+            "limit_reached": True,
+            "errors": [],
+        }
+
+    collector = collector or ApiFootballCollector()
     session = get_session(db_path)
 
     leagues_to_process = [league_name] if league_name else [l["name"] for l in LEAGUES]
 
     today = date.today()
     end_date = today + timedelta(days=days_ahead)
+    start_date = today - timedelta(days=max(0, lookback_days))
+    # Auto-extend lookback (up to 14 days) if earlier unfinished fixtures exist (e.g. after missed days)
+    oldest_pending = (
+        session.query(Match.match_date)
+        .filter(
+            Match.home_score.is_(None),
+            Match.match_date < start_date,
+            Match.match_date >= today - timedelta(days=14),
+        )
+        .order_by(Match.match_date.asc())
+        .first()
+    )
+    if oldest_pending and oldest_pending[0]:
+        start_date = oldest_pending[0]
+
     season_year = _current_season(today)
 
     total_new = 0
     total_existing = 0
     total_updated = 0
+    errors = []
 
     if not odds_only:
         for name in leagues_to_process:
@@ -230,19 +208,23 @@ def download_upcoming_fixtures(
                 continue
 
             if not tracker.can_make_request(1):
-                print(f"\n[PAUSE] Daily limit reached. Stopping.")
+                print("\n[PAUSE] Daily API limit reached. Stopping politely.")
                 break
 
             league_id = league["id"]
-            print(f"\nFetching {name} fixtures from {today} to {end_date} (season {season_year})...")
+            print(f"\nFetching {name} fixtures from {start_date} to {end_date} (season {season_year})...")
 
             data = collector._get("/fixtures", params={
                 "league": league_id,
                 "season": season_year,
-                "from": today.isoformat(),
+                "from": start_date.isoformat(),
                 "to": end_date.isoformat()
             })
             tracker.record_request(1)
+
+            if data is None and getattr(collector, "last_error", None):
+                errors.append(f"{name}: {sanitize_secrets(collector.last_error)}")
+                continue
 
             if not data or not data.get("response"):
                 logger.info(f"No {name} fixtures found in date range")
@@ -281,7 +263,28 @@ def download_upcoming_fixtures(
                     else:
                         result = "D"
 
+                match_date = None
+                match_time = None
+                if fixture_data.get("date"):
+                    try:
+                        dt = datetime.fromisoformat(fixture_data["date"].replace("Z", "+00:00"))
+                        match_date = dt.date()
+                        match_time = dt.strftime("%H:%M")
+                    except Exception:
+                        pass
+
                 existing = session.query(Match).filter(Match.external_id == str(fixture_id)).first()
+                if not existing and match_date is not None:
+                    existing = (
+                        session.query(Match)
+                        .filter(
+                            Match.match_date == match_date,
+                            Match.home_team == home_name,
+                            Match.away_team == away_name,
+                        )
+                        .first()
+                    )
+
                 if existing:
                     # Update score if match finished since last fetch
                     if existing.home_score is None and home_score is not None and away_score is not None:
@@ -295,16 +298,6 @@ def download_upcoming_fixtures(
                     else:
                         total_existing += 1
                     continue
-
-                match_date = None
-                match_time = None
-                if fixture_data.get("date"):
-                    try:
-                        dt = __import__('datetime').datetime.fromisoformat(fixture_data["date"].replace("Z", "+00:00"))
-                        match_date = dt.date()
-                        match_time = dt.strftime("%H:%M")
-                    except:
-                        pass
 
                 match = Match(
                     external_id=str(fixture_id),
@@ -332,7 +325,9 @@ def download_upcoming_fixtures(
                     print(f"  [{total_new}] {name}: {match.home_team} vs {match.away_team} on {match_date} ({status_str})")
                 except Exception as e:
                     session.rollback()
-                    logger.error(f"Failed to save fixture {fixture_id}: {e}")
+                    err_msg = sanitize_secrets(f"Failed to save fixture {fixture_id}: {e}")
+                    logger.error(err_msg)
+                    errors.append(err_msg)
 
     odds_summary = {"odds_updated": 0, "odds_requests": 0}
     if fetch_odds and tracker.can_make_request(1):
@@ -347,6 +342,11 @@ def download_upcoming_fixtures(
     calc.compute_upcoming_team_stats()
     calc.close()
 
+    requests_used = tracker.get_today_usage() - requests_before
+    used_today = tracker.get_today_usage()
+    remaining = tracker.get_remaining()
+    limit_reached = not tracker.can_make_request(1)
+
     print(f"\n{'='*50}")
     print("UPCOMING FIXTURES & ODDS SUMMARY")
     print(f"{'='*50}")
@@ -354,9 +354,8 @@ def download_upcoming_fixtures(
     print(f"Finished scores updated: {total_updated}")
     print(f"Already in database:     {total_existing}")
     print(f"Fixtures odds updated:   {odds_summary['odds_updated']} (in {odds_summary['odds_requests']} odds API calls)")
+    print(f"API requests this run:   {requests_used} ({used_today}/{daily_limit} today)")
     print(f"{'='*50}")
-
-    remaining = tracker.get_remaining()
     print(f"\nRemaining API requests today: {remaining}")
 
     return {
@@ -365,6 +364,11 @@ def download_upcoming_fixtures(
         "existing_fixtures": total_existing,
         "odds_updated": odds_summary["odds_updated"],
         "odds_requests": odds_summary["odds_requests"],
+        "requests_used": requests_used,
+        "used_today": used_today,
+        "remaining_today": remaining,
+        "limit_reached": limit_reached,
+        "errors": errors,
     }
 
 

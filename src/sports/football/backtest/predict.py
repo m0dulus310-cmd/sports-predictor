@@ -645,7 +645,6 @@ class BacktestEngine:
             existing = self.session.query(PredictionLog).filter(
                 PredictionLog.match_id == match.id,
                 PredictionLog.bet_type == pick["type"],
-                PredictionLog.prediction_date == prediction_date
             ).first()
 
             if existing:

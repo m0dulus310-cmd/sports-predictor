@@ -1,0 +1,137 @@
+"""Daily refresh logging, last-run status tracking, and secret redaction."""
+
+import json
+import os
+import re
+from datetime import datetime
+from typing import Dict, Iterable, Optional
+
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+DEFAULT_LOG_FILE = os.path.join(PROJECT_ROOT, "logs", "daily_refresh.log")
+DEFAULT_STATUS_FILE = os.path.join(PROJECT_ROOT, "results", "last_daily_run.json")
+
+_PLACEHOLDER_KEYS = {
+    "your_pitchapi_key_here",
+    "your_basketball_api_key_here",
+    "your_nfl_api_key_here",
+    "your_odds_api_key_here",
+}
+_KEY_ENV_NAMES = (
+    "FOOTBALL_API_KEY",
+    "BASKETBALL_API_KEY",
+    "AMERICAN_FOOTBALL_API_KEY",
+    "ODDS_API_KEY",
+)
+
+
+def _collect_known_secrets(extra_secrets: Optional[Iterable[str]] = None) -> list:
+    secrets = set()
+    for name in _KEY_ENV_NAMES:
+        val = os.environ.get(name)
+        if val and val not in _PLACEHOLDER_KEYS and len(val.strip()) >= 6:
+            secrets.add(val.strip())
+
+    try:
+        from src.core.settings import get_settings
+
+        settings = get_settings()
+        for name in _KEY_ENV_NAMES:
+            val = getattr(settings, name, None)
+            if val and str(val).strip() not in _PLACEHOLDER_KEYS and len(str(val).strip()) >= 6:
+                secrets.add(str(val).strip())
+    except Exception:
+        pass
+
+    if extra_secrets:
+        for s in extra_secrets:
+            if s and len(str(s).strip()) >= 4:
+                secrets.add(str(s).strip())
+
+    return sorted(secrets, key=len, reverse=True)
+
+
+def sanitize_secrets(text: Optional[str], extra_secrets: Optional[Iterable[str]] = None) -> str:
+    """Replace any API keys or key-like header/query values with [REDACTED_API_KEY]."""
+    if not text:
+        return ""
+    cleaned = str(text)
+    for secret in _collect_known_secrets(extra_secrets):
+        cleaned = cleaned.replace(secret, "[REDACTED_API_KEY]")
+
+    cleaned = re.sub(
+        r"(?i)(x-apisports-key|api[_-]?key|apikey|token)\s*[:=]\s*['\"]?([A-Za-z0-9_\-]{6,})['\"]?",
+        r"\1=[REDACTED_API_KEY]",
+        cleaned,
+    )
+    return cleaned
+
+
+def append_daily_log(
+    record: Dict,
+    log_path: Optional[str] = None,
+    extra_secrets: Optional[Iterable[str]] = None,
+) -> str:
+    """Append a human-readable summary of one daily run to logs/daily_refresh.log."""
+    log_path = log_path or DEFAULT_LOG_FILE
+    os.makedirs(os.path.dirname(log_path), exist_ok=True)
+    ts = record.get("timestamp") or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    status = record.get("status", "unknown").upper()
+    err = sanitize_secrets(record.get("error") or "", extra_secrets) or "None"
+
+    lines = [
+        f"[{ts}] STATUS={status}",
+        (
+            f"  requests_used={record.get('requests_used', 0)} "
+            f"(today={record.get('requests_today', 0)}/{record.get('daily_limit', 90)}, "
+            f"limit_reached={bool(record.get('limit_reached', False))})"
+        ),
+        (
+            f"  matches_added={record.get('matches_added', 0)}, "
+            f"scores_updated={record.get('scores_updated', 0)}, "
+            f"odds_updated={record.get('odds_updated', 0)}"
+        ),
+        (
+            f"  picks_checked={record.get('picks_checked', 0)}, "
+            f"picks_saved={record.get('picks_saved', 0)}, "
+            f"snapshot_mb={record.get('snapshot_mb', 'N/A')}, "
+            f"pushed={bool(record.get('pushed', False))}"
+        ),
+        f"  error={err}",
+        "-" * 60,
+    ]
+    entry = "\n".join(lines) + "\n"
+    with open(log_path, "a", encoding="utf-8") as f:
+        f.write(entry)
+    return log_path
+
+
+def write_last_run_status(
+    record: Dict,
+    status_path: Optional[str] = None,
+    extra_secrets: Optional[Iterable[str]] = None,
+) -> str:
+    """Save the latest daily run status to results/last_daily_run.json (secrets scrubbed)."""
+    status_path = status_path or DEFAULT_STATUS_FILE
+    os.makedirs(os.path.dirname(status_path), exist_ok=True)
+    safe_record = dict(record)
+    if safe_record.get("error"):
+        safe_record["error"] = sanitize_secrets(safe_record["error"], extra_secrets)
+    if safe_record.get("message"):
+        safe_record["message"] = sanitize_secrets(safe_record["message"], extra_secrets)
+
+    with open(status_path, "w", encoding="utf-8") as f:
+        json.dump(safe_record, f, indent=2)
+    return status_path
+
+
+def load_last_run_status(status_path: Optional[str] = None) -> Optional[Dict]:
+    """Load the latest daily run status dict, or None if no run recorded yet."""
+    status_path = status_path or DEFAULT_STATUS_FILE
+    if not os.path.exists(status_path):
+        return None
+    try:
+        with open(status_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None

@@ -411,7 +411,6 @@ class AmericanFootballBacktestEngine:
                 .filter(
                     AmericanFootballPredictionLog.match_id == match.id,
                     AmericanFootballPredictionLog.bet_type == pick["type"],
-                    AmericanFootballPredictionLog.prediction_date == prediction_date,
                 )
                 .first()
             )

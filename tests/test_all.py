@@ -900,6 +900,137 @@ def test_weekly_report_drift_and_pnl():
     print("  [OK] Weekly report drift flagging, Top 5 exclusion, and value P&L curve verified")
 
 
+def test_daily_refresh_idempotency_limit_and_logging():
+    """Verify repeat-run duplicate safety, 90/day limit stop, secret redaction, and run logs."""
+    print("\nTesting daily refresh idempotency, polite limit stop, and redacted logging...")
+    import tempfile
+    from datetime import date, timedelta
+    from src.core.daily_log import load_last_run_status, sanitize_secrets
+    from src.core.usage_tracker import ApiUsageTracker
+    from src.daily_refresh import run_daily_refresh
+    from src.db.models import Match, PredictionLog, get_session, init_db
+    from src.download_upcoming import download_upcoming_fixtures
+    from src.sports.football.backtest.predict import BacktestEngine
+
+    fake_secret = "fake_test_" + "secret_xyz789"
+    scrubbed = sanitize_secrets(
+        f"Request failed x-apisports-key={fake_secret} with body {fake_secret}",
+        extra_secrets=[fake_secret],
+    )
+    assert fake_secret not in scrubbed, "Secret leaked after sanitization"
+    assert "[REDACTED_API_KEY]" in scrubbed
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+        db_path = os.path.join(tmpdir, "daily_test.db")
+        snap_path = os.path.join(tmpdir, "snapshot_test.db")
+        log_path = os.path.join(tmpdir, "daily_refresh.log")
+        status_path = os.path.join(tmpdir, "last_daily_run.json")
+        usage_path = os.path.join(tmpdir, "api_usage.json")
+
+        engine = init_db(db_path)
+
+        # Seed one upcoming match and verify save_predictions deduplicates across runs/days
+        sess = get_session(db_path)
+        d_future = date.today() + timedelta(days=3)
+        m = Match(
+            external_id="daily_dup_test_1",
+            league="Premier League",
+            season="2026",
+            match_date=d_future,
+            home_team="Arsenal",
+            away_team="Chelsea",
+        )
+        sess.add(m)
+        sess.commit()
+        mid = m.id
+        sess.close()
+        sess.get_bind().dispose()
+
+        eng = BacktestEngine(db_path)
+        sample_pick = [{
+            "match_id": mid,
+            "match": "Arsenal vs Chelsea",
+            "date": str(d_future),
+            "type": "double_chance",
+            "pick": "1X",
+            "confidence": 0.72,
+            "tested_accuracy": 0.65,
+            "sample_size": 100,
+            "odds": 1.35,
+            "model_prob": 0.72,
+            "bookmaker_prob": 0.70,
+            "value_edge": 0.02,
+            "is_value": False,
+            "reasons": ["Test pick"],
+        }]
+        saved1 = eng.save_predictions(sample_pick, prediction_date=date.today())
+        saved2 = eng.save_predictions(sample_pick, prediction_date=date.today() + timedelta(days=1))
+        eng.close()
+        assert saved1 == 1 and saved2 == 0, f"Expected (1, 0) saved picks, got ({saved1}, {saved2})"
+
+        # Verify download_upcoming_fixtures stops politely at limit without calling API
+        tracker = ApiUsageTracker(usage_file=usage_path, daily_limit=90)
+        tracker.record_request(90)
+        dl_res = download_upcoming_fixtures(
+            db_path=db_path,
+            usage_file=usage_path,
+            daily_limit=90,
+        )
+        assert dl_res["limit_reached"] is True
+        assert dl_res["requests_used"] == 0
+
+        # Full run_daily_refresh in limit-reached state (offline/no-push)
+        res_limit = run_daily_refresh(
+            db_path=db_path,
+            snapshot_path=snap_path,
+            push_to_github=False,
+            log_path=log_path,
+            status_path=status_path,
+            usage_file=usage_path,
+            daily_limit=90,
+        )
+        assert res_limit["status"] == "stopped_limit"
+        assert os.path.exists(snap_path)
+        assert os.path.exists(log_path)
+        status_data = load_last_run_status(status_path)
+        assert status_data["status"] == "stopped_limit"
+
+        # Simulated failed run with a key-like substring in error -> redacted everywhere
+        prev_env = os.environ.get("FOOTBALL_API_KEY")
+        os.environ["FOOTBALL_API_KEY"] = fake_secret
+        try:
+            def failing_downloader(**kwargs):
+                raise RuntimeError(f"Network error with x-apisports-key={fake_secret}")
+
+            res_fail = run_daily_refresh(
+                db_path=db_path,
+                snapshot_path=snap_path,
+                push_to_github=False,
+                log_path=log_path,
+                status_path=status_path,
+                usage_file=usage_path,
+                daily_limit=90,
+                download_fn=failing_downloader,
+            )
+            assert res_fail["status"] == "failed"
+            fail_status = load_last_run_status(status_path)
+            assert fail_status["status"] == "failed"
+            assert fake_secret not in (fail_status.get("error") or "")
+            with open(log_path, "r", encoding="utf-8") as lf:
+                log_text = lf.read()
+            assert fake_secret not in log_text
+            assert "STATUS=FAILED" in log_text
+        finally:
+            if prev_env is None:
+                os.environ.pop("FOOTBALL_API_KEY", None)
+            else:
+                os.environ["FOOTBALL_API_KEY"] = prev_env
+
+        engine.dispose()
+
+    print("  [OK] Daily refresh idempotency, 90/day polite limit, and redacted log verified")
+
+
 def main():
     """Run all tests."""
     print("="*60)
@@ -932,6 +1063,7 @@ def main():
         ("American Football Predictions Log Roundtrip", test_american_football_predictions_log_roundtrip),
         ("Snapshot & Online Mode", test_snapshot_and_online_mode),
         ("Weekly Report Drift & Value P&L", test_weekly_report_drift_and_pnl),
+        ("Daily Refresh & Redacted Logging", test_daily_refresh_idempotency_limit_and_logging),
     ]
     
     passed = 0

@@ -158,8 +158,15 @@ python src/sports/american_football/stats/validate_stats.py --quality
 python src/sports/american_football/backtest/predict.py --test-start 2024-08-01 --min-matches 50
 python src/sports/american_football/backtest/predict.py --check-predictions
 
-# Daily laptop refresh (downloads new data <=90 req/day, checks finished matches, prints weekly report, logs picks, updates snapshot.db, pushes to GitHub)
+# Daily laptop refresh (safe to run multiple times/day or after missed days; <=90 req/day, checks finished matches, logs picks, updates snapshot.db, writes logs/daily_refresh.log, pushes to GitHub)
 python src/daily_refresh.py
+
+# Register/update automatic daily 2:00 AM Nigeria time (WAT, UTC+01:00) Windows Task Scheduler job
+powershell -ExecutionPolicy Bypass -File scripts/setup_daily_task.ps1
+
+# Check whether the scheduled task ran and inspect the sanitized daily log
+Get-ScheduledTask -TaskName SportizzyDailyRefresh | Get-ScheduledTaskInfo
+Get-Content logs/daily_refresh.log -Tail 25
 ```
 
 ## Deploying Online (Streamlit Community Cloud)

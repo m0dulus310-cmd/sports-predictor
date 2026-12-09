@@ -6,6 +6,7 @@ from typing import Optional, List, Dict, Any
 from loguru import logger
 
 from core.settings import get_settings
+from src.core.daily_log import sanitize_secrets
 from src.sports.football.value.analysis import compute_double_chance_odds
 
 
@@ -18,10 +19,12 @@ class ApiFootballCollector:
         self.session = requests.Session()
         self.session.headers.update({"x-apisports-key": self.api_key})
         self.request_count = 0
+        self.last_error: Optional[str] = None
         self.rate_limit_wait = 6.5  # seconds between requests (free tier: 10 req/min)
         
     def _get(self, endpoint: str, params: dict = None) -> Optional[Dict]:
         url = f"{self.BASE_URL}{endpoint}"
+        self.last_error = None
         try:
             time.sleep(self.rate_limit_wait)
             response = self.session.get(url, params=params, timeout=30)
@@ -38,12 +41,16 @@ class ApiFootballCollector:
             
             # Check API-SPORTS specific error format
             if data.get("errors"):
-                logger.error(f"API errors: {data['errors']}")
+                err_msg = sanitize_secrets(f"API errors: {data['errors']}")
+                self.last_error = err_msg
+                logger.error(err_msg)
                 return None
             
             return data
         except requests.exceptions.RequestException as e:
-            logger.error(f"Request failed for {endpoint}: {e}")
+            err_msg = sanitize_secrets(f"Request failed for {endpoint}: {e}")
+            self.last_error = err_msg
+            logger.error(err_msg)
             return None
     
     def get_leagues(self) -> List[Dict]:
