@@ -17,7 +17,35 @@ for p in (project_root, src_dir):
     if p not in sys.path:
         sys.path.insert(0, p)
 
+from src.core.billing_config import (
+    BILLING_TEST_MODE,
+    FREE_DAILY_PICK_LIMIT,
+    FREE_PLAN_FEATURES,
+    GRACE_PERIOD_DAYS,
+    PREMIUM_CURRENCY,
+    PREMIUM_PLAN_FEATURES,
+    PREMIUM_PRICE_NGN,
+)
 from src.core.daily_log import load_last_run_status
+from src.core.legal_texts import (
+    LEGAL_REVIEW_BANNER,
+    PAYSTACK_TEST_MODE_GUIDE_MD,
+    PRIVACY_POLICY_MD,
+    REFUND_POLICY_MD,
+    TERMS_OF_SERVICE_MD,
+)
+from src.core.paystack_billing import (
+    accept_user_terms,
+    cancel_user_subscription,
+    create_checkout_session,
+    delete_user_account,
+    gate_picks_for_plan,
+    get_effective_plan,
+    get_or_create_user,
+    sync_user_expiry,
+)
+from src.core.security import RateLimiter, verify_admin_password
+from src.core.settings import reload_settings
 from src.core.today_matches import (
     build_today_matches_view,
     format_bet_type_label,
@@ -381,9 +409,40 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-PAGES = ["Picks", "Match", "Results", "About"]
+PAGES = ["Picks", "Match", "Results", "Account", "About"]
+EXTRA_PAGES = {"legal": "Legal", "admin": "Admin"}
 SPORTS = ["Football", "Basketball", "American Football"]
 NLRC_HELP_URL = "https://www.nlrc.gov.ng/"
+
+
+def _oidc_configured() -> bool:
+    try:
+        return bool(hasattr(st, "secrets") and "auth" in st.secrets and st.secrets["auth"].get("client_id"))
+    except Exception:
+        return False
+
+
+def get_signed_in_email() -> str:
+    """Safely read verified OIDC user email from st.user without crashing if unconfigured."""
+    try:
+        if bool(getattr(st.user, "is_logged_in", False)):
+            em = getattr(st.user, "email", "")
+            return str(em).strip().lower() if em else ""
+    except Exception:
+        pass
+    return ""
+
+
+def get_current_user_plan() -> dict:
+    """Resolve current user's effective plan ('free' or 'premium') strictly from DB state."""
+    email = get_signed_in_email()
+    if not email:
+        return {"logged_in": False, "email": "", "plan": "free", "user": None}
+    user = sync_user_expiry(email)
+    if user is None:
+        user = get_or_create_user(email, auth_provider="google", accept_terms=False)
+    eff = get_effective_plan(user)
+    return {"logged_in": True, "email": email, "plan": eff, "user": user}
 
 
 def is_online_readonly() -> bool:
@@ -426,6 +485,11 @@ def render_footer():
             Past performance never promises future results. Bet only what you can afford to lose.
             Need support or regulation info in Nigeria? Visit
             <a href="{NLRC_HELP_URL}" target="_blank" rel="noopener noreferrer">National Lottery Regulatory Commission (NLRC)</a>.
+            <div style="margin-top:0.4rem; color:#8FA39A; font-size:0.8rem;">
+                <a href="?page=legal" target="_self" style="color:#8FA39A;">Terms · Privacy (NDPA) · Refunds</a>
+                &nbsp;|&nbsp;
+                <a href="?page=admin" target="_self" style="color:#8FA39A;">Admin</a>
+            </div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -442,17 +506,27 @@ def render_top_nav() -> str:
         "results": "Results",
         "accuracy": "Results",
         "log": "Results",
+        "account": "Account",
+        "billing": "Account",
+        "subscribe": "Account",
+        "legal": "Legal",
+        "terms": "Legal",
+        "privacy": "Legal",
+        "admin": "Admin",
         "about": "About",
     }
+    all_valid = set(PAGES) | set(EXTRA_PAGES.values())
     qp = st.query_params.get("page", "")
     if isinstance(qp, list):
         qp = qp[0] if qp else ""
     initial = alias.get(str(qp).strip().lower(), "Picks")
     if "active_page" not in st.session_state:
         st.session_state["active_page"] = initial
-    elif qp and alias.get(str(qp).strip().lower()) in PAGES:
+    elif qp and alias.get(str(qp).strip().lower()) in all_valid:
         st.session_state["active_page"] = alias[str(qp).strip().lower()]
 
+    user_ctx = get_current_user_plan()
+    plan_pill = "Premium (Test Mode)" if user_ctx["plan"] == "premium" else "Free Plan"
     mode_lbl = "Online Snapshot" if is_online_readonly() else "Laptop Mode"
     logo_svg = _read_logo_svg()
     st.markdown(
@@ -465,13 +539,13 @@ def render_top_nav() -> str:
                     <div class="brand-sub">Honest picks. Tested accuracy.</div>
                 </div>
             </div>
-            <div class="brand-mode-pill">{mode_lbl}</div>
+            <div class="brand-mode-pill">{plan_pill} · {mode_lbl}</div>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    cols = st.columns(4)
+    cols = st.columns(len(PAGES))
     for col, page_name in zip(cols, PAGES):
         is_active = st.session_state["active_page"] == page_name
         with col:
@@ -510,7 +584,7 @@ def render_sport_tabs(key_prefix: str) -> str:
 # ============================================================
 # PAGE 1: PICKS (TODAY'S MATCHES + TOP 5 PICKS)
 # ============================================================
-def _render_match_detail_panel(card: dict):
+def _render_match_detail_panel(card: dict, user_plan: str = "free"):
     st.markdown(f"#### {card['home_team']} vs {card['away_team']}")
     stage_note = f" · {card['stage']}" if card.get("stage") else ""
     leg_note = f" (Leg {card['leg']})" if card.get("leg") else ""
@@ -556,7 +630,8 @@ def _render_match_detail_panel(card: dict):
 
     for pred in card["predictions"]:
         status_badge = _badge_html("Reliable", "reliable") if pred["qualified"] else _badge_html("Not reliable yet", "neutral")
-        val_badge = _badge_html("Top value", "value") if (pred["qualified"] and pred.get("is_value")) else ""
+        is_premium_user = (user_plan == "premium")
+        val_badge = _badge_html("Top value", "value") if (is_premium_user and pred["qualified"] and pred.get("is_value")) else ""
         odds_txt = f"Odds: **{pred['odds']:.2f}**" if pred.get("odds") else "Odds: N/A"
 
         st.markdown(
@@ -576,10 +651,13 @@ def _render_match_detail_panel(card: dict):
                 help="Accuracy measured strictly on older matches before making picks, compared against guessing the most common result.",
             )
             if pred.get("bookmaker_prob") is not None:
-                st.markdown(
-                    f"- **Bookmaker implied chance:** {pred['bookmaker_prob']:.1%} (edge: {pred['value_edge']:+.1%})",
-                    help="Bookmaker odds converted to a fair percentage after removing bookmaker profit margin. Value Picks have at least +5% edge.",
-                )
+                if is_premium_user:
+                    st.markdown(
+                        f"- **Bookmaker implied chance:** {pred['bookmaker_prob']:.1%} (edge: {pred['value_edge']:+.1%})",
+                        help="Bookmaker odds converted to a fair percentage after removing bookmaker profit margin. Value Picks have at least +5% edge.",
+                    )
+                else:
+                    st.caption("Top value bookmaker edge details are part of Premium (Test Mode) on the Account page.")
             for reason in pred["reasons"]:
                 st.markdown(f"- {reason}")
             if card.get("home_form") or card.get("away_form"):
@@ -590,7 +668,7 @@ def _render_match_detail_panel(card: dict):
                     st.markdown(f"- {card['away_team']}: {card['away_form']}")
 
 
-def _render_today_section(db_path: str, sport: str):
+def _render_today_section(db_path: str, sport: str, user_plan: str = "free"):
     today_wat = now_wat().date()
     day_options = {
         f"Today ({today_wat.strftime('%a %d %b')})": today_wat,
@@ -642,7 +720,7 @@ def _render_today_section(db_path: str, sport: str):
         st.markdown(f"**{title}**")
         for c in group_cards:
             badge_html = _badge_html(c["badge"], c["badge_tone"])
-            val_badge_html = _badge_html("Top value", "value") if c.get("has_value") else ""
+            val_badge_html = _badge_html("Top value", "value") if (user_plan == "premium" and c.get("has_value")) else ""
             score_or_time = (
                 f"{c['home_score']} - {c['away_score']}"
                 if c["home_score"] is not None
@@ -675,23 +753,37 @@ def _render_today_section(db_path: str, sport: str):
                     st.rerun()
 
             if selected_id == (sport, c["match_id"]):
-                _render_match_detail_panel(c)
+                _render_match_detail_panel(c, user_plan=user_plan)
 
     _draw_match_group("Recommended", view["recommended"])
     _draw_match_group("Other matches", view["other"])
 
 
-def _render_top5_cards(db_path: str, sport: str):
+def _render_top5_cards(db_path: str, sport: str, user_plan: str = "free"):
     st.markdown("---")
     st.subheader("Top Qualified Picks (Next 7 Days)")
     allow_log = not is_online_readonly()
 
     if sport == "Football":
-        picks = find_top_picks(db_path, days_ahead=7, log_predictions=allow_log)
+        raw_picks = find_top_picks(db_path, days_ahead=7, log_predictions=allow_log)
     elif sport == "Basketball":
-        picks = find_top_basketball_picks(db_path, days_ahead=7, log_predictions=allow_log)
+        raw_picks = find_top_basketball_picks(db_path, days_ahead=7, log_predictions=allow_log)
     else:
-        picks = find_top_nfl_picks(db_path, days_ahead=7, log_predictions=allow_log)
+        raw_picks = find_top_nfl_picks(db_path, days_ahead=7, log_predictions=allow_log)
+
+    gated = gate_picks_for_plan(raw_picks, plan=user_plan, daily_limit=FREE_DAILY_PICK_LIMIT)
+    picks = gated["visible_picks"]
+
+    if gated["plan"] == "free":
+        extra_note = (
+            f" ({gated['hidden_count']} more pick(s) and Top value edges locked on Free)"
+            if raw_picks
+            else ""
+        )
+        st.caption(
+            f"Free Plan includes up to {FREE_DAILY_PICK_LIMIT} qualified picks per day.{extra_note} "
+            "Sign in & subscribe on the Account page (Test Mode) to unlock all qualified picks and Top value edges."
+        )
 
     if not picks:
         st.info(
@@ -708,7 +800,7 @@ def _render_top5_cards(db_path: str, sport: str):
         prob = pick.get("model_prob", pick["confidence"])
         conf_lbl = format_confidence_label(prob)
         odds_txt = f"Odds: **{pick['odds']:.2f}**" if pick.get("odds") else "Odds: N/A"
-        val_badge = _badge_html("Top value", "value") if pick.get("is_value") else ""
+        val_badge = _badge_html("Top value", "value") if (gated["plan"] == "premium" and pick.get("is_value")) else ""
         rel_badge = _badge_html("Reliable", "reliable")
 
         st.markdown(
@@ -727,11 +819,13 @@ def _render_top5_cards(db_path: str, sport: str):
                 f"- **Tested accuracy:** {pick['tested_accuracy']:.1%} ({pick['sample_size']} historical games)",
                 help="Out-of-sample test accuracy using prior-only team form.",
             )
-            if pick.get("bookmaker_prob") is not None:
+            if gated["plan"] == "premium" and pick.get("bookmaker_prob") is not None:
                 st.markdown(
                     f"- **Bookmaker implied chance:** {pick['bookmaker_prob']:.1%} (value edge: {pick['value_edge']:+.1%})",
                     help="Difference between our model's calibrated chance and bookmaker fair odds.",
                 )
+            elif pick.get("is_value_redacted"):
+                st.caption("Top value edge calculation is unlocked on Premium (Test Mode).")
             for r in pick["reasons"]:
                 st.markdown(f"- {r}")
 
@@ -739,8 +833,9 @@ def _render_top5_cards(db_path: str, sport: str):
 def render_picks_page():
     sport = render_sport_tabs("picks")
     db_path = get_db_path()
-    _render_today_section(db_path, sport)
-    _render_top5_cards(db_path, sport)
+    eff_plan = get_current_user_plan()["plan"]
+    _render_today_section(db_path, sport, user_plan=eff_plan)
+    _render_top5_cards(db_path, sport, user_plan=eff_plan)
 
 
 # ============================================================
@@ -1330,6 +1425,225 @@ def render_about_page():
 
 
 # ============================================================
+# PAGE 5: ACCOUNT & TEST-MODE BILLING
+# ============================================================
+def render_account_page():
+    st.subheader("Account & Plans")
+    mode_tag = "TEST MODE ONLY (no real money moves)" if BILLING_TEST_MODE else "Live Mode"
+    st.markdown(
+        f'<div class="caution-banner"><strong>Billing Mode:</strong> {mode_tag}. '
+        "Card details never touch Scoutly—Paystack's hosted checkout handles all payments safely.</div>",
+        unsafe_allow_html=True,
+    )
+
+    if st.query_params.get("reference") or st.query_params.get("trxref"):
+        st.info(
+            "Returned from Paystack checkout. Scoutly never upgrades from a browser URL—"
+            "your plan updates automatically once Paystack's signed webhook confirms payment."
+        )
+
+    c_free, c_prem = st.columns(2)
+    with c_free:
+        free_items = "".join(f"<li>{it}</li>" for it in FREE_PLAN_FEATURES)
+        st.markdown(
+            f"""
+            <div class="card">
+                <div class="card-meta">Starter Tier</div>
+                <div class="card-title">Free — ₦0</div>
+                <ul style="margin:0.5rem 0 0 1.1rem; color:#F1F5F2; font-size:0.9rem;">{free_items}</ul>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    with c_prem:
+        prem_items = "".join(f"<li>{it}</li>" for it in PREMIUM_PLAN_FEATURES)
+        st.markdown(
+            f"""
+            <div class="card" style="border-color:#22C55E;">
+                <div class="card-meta" style="color:#4ADE80;">Full Access (Test Mode)</div>
+                <div class="card-title">Premium — {PREMIUM_CURRENCY} {PREMIUM_PRICE_NGN:,}/mo</div>
+                <ul style="margin:0.5rem 0 0 1.1rem; color:#F1F5F2; font-size:0.9rem;">{prem_items}</ul>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+    user_ctx = get_current_user_plan()
+    if not user_ctx["logged_in"]:
+        st.markdown("#### Sign in or Create Account")
+        st.caption(
+            "Scoutly uses Google Login (OpenID Connect) so you never need another password. "
+            "We store only your email, plan status, terms consent, and subscription dates."
+        )
+        agreed = st.checkbox(
+            "I am 18+, accept the Terms of Service and Privacy Policy (NDPA), and understand Scoutly picks aren't guaranteed.",
+            key="signup_terms_check",
+        )
+        if _oidc_configured():
+            if st.button("Sign in with Google", type="primary", disabled=not agreed, key="google_login_btn"):
+                st.login()
+        else:
+            st.info(
+                "Google Login is ready once `[auth]` (`redirect_uri`, `cookie_secret`, `client_id`, `client_secret`) "
+                "is added to `.streamlit/secrets.toml` locally or Streamlit Cloud Secrets. "
+                "Until then, visitors can browse on the Free tier."
+            )
+    else:
+        user = user_ctx["user"]
+        eff_plan = user_ctx["plan"]
+        badge = _badge_html("Premium", "value") if eff_plan == "premium" else _badge_html("Free", "neutral")
+        st.markdown(
+            f"""
+            <div class="card">
+                <div class="card-meta">Signed in account</div>
+                <div class="pick-line">{user.email} {badge}</div>
+                <div class="card-meta">Status: <strong>{user.status}</strong> · Provider: {user.auth_provider}</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        if user.status == "past_due" and user.grace_until:
+            st.markdown(
+                f'<div class="caution-banner"><strong>Payment failed — Grace period active:</strong> '
+                f"Access stays open until {user.grace_until.strftime('%Y-%m-%d %H:%M UTC')} "
+                f"({GRACE_PERIOD_DAYS}-day grace window) before reverting to Free.</div>",
+                unsafe_allow_html=True,
+            )
+
+        if user.terms_accepted_at is None:
+            if st.checkbox(
+                "I am 18+, accept the Terms of Service and Privacy Policy (NDPA), and understand Scoutly picks aren't guaranteed.",
+                key="existing_terms_check",
+            ):
+                if st.button("Save Terms Consent", type="primary", key="save_terms_btn"):
+                    accept_user_terms(user.email)
+                    st.rerun()
+
+        if eff_plan == "free":
+            st.markdown("#### Upgrade to Premium (Test Mode)")
+            if st.button("Start Paystack Test Checkout", type="primary", key="start_checkout_btn"):
+                lim = RateLimiter(max_attempts=5, window_seconds=60)
+                if not lim.check_and_record(f"checkout:{user.email}"):
+                    st.warning("Too many checkout attempts. Please wait a minute and try again.")
+                else:
+                    res = create_checkout_session(user_email=user.email)
+                    if res.get("ok"):
+                        st.session_state["paystack_checkout_url"] = res["authorization_url"]
+                    else:
+                        st.warning(res.get("error") or "Could not start test checkout.")
+
+            if st.session_state.get("paystack_checkout_url"):
+                st.link_button(
+                    "Open Paystack Hosted Checkout (Test Mode)",
+                    st.session_state["paystack_checkout_url"],
+                    type="primary",
+                )
+        else:
+            st.markdown("#### Manage Subscription")
+            if user.current_period_end:
+                st.caption(f"Current period ends: {user.current_period_end.strftime('%Y-%m-%d %H:%M UTC')}")
+            if st.button("Cancel Subscription", key="cancel_sub_btn"):
+                c_res = cancel_user_subscription(user.email, immediate=True)
+                if c_res.get("ok"):
+                    st.success(c_res["message"])
+                    st.rerun()
+                else:
+                    st.warning(c_res.get("error") or "Could not cancel subscription.")
+
+        if st.button("Log out", key="logout_btn"):
+            st.logout()
+
+        with st.expander("Delete My Account & Data (Privacy / NDPA)"):
+            st.caption("This permanently deletes your account row and subscription metadata from Scoutly.")
+            confirm_del = st.text_input("Type DELETE to confirm", key="delete_confirm_input")
+            if st.button("Delete My Account Permanently", key="delete_acct_btn"):
+                if confirm_del.strip() == "DELETE":
+                    delete_user_account(user.email)
+                    st.success("Your Scoutly account data has been deleted.")
+                    st.logout()
+                else:
+                    st.warning("Please type DELETE exactly to confirm.")
+
+    with st.expander("Legal Pages & Test Card Instructions"):
+        st.markdown(PAYSTACK_TEST_MODE_GUIDE_MD)
+        if st.button("Open Terms, Privacy & Refund Pages", key="open_legal_from_acct"):
+            st.session_state["active_page"] = "Legal"
+            st.query_params["page"] = "legal"
+            st.rerun()
+
+
+# ============================================================
+# PAGE 6: LEGAL TEMPLATES (TERMS, PRIVACY / NDPA, REFUNDS)
+# ============================================================
+def render_legal_page():
+    st.subheader("Legal, Privacy & Refund Policies")
+    st.markdown(
+        f'<div class="caution-banner"><strong>Important Notice:</strong> {LEGAL_REVIEW_BANNER}</div>',
+        unsafe_allow_html=True,
+    )
+    t_terms, t_priv, t_ref, t_test = st.tabs(
+        ["Terms of Service", "Privacy Policy (NDPA)", "Refunds & Cancellation", "Test Cards"]
+    )
+    with t_terms:
+        st.markdown(TERMS_OF_SERVICE_MD)
+    with t_priv:
+        st.markdown(PRIVACY_POLICY_MD)
+    with t_ref:
+        st.markdown(REFUND_POLICY_MD)
+    with t_test:
+        st.markdown(PAYSTACK_TEST_MODE_GUIDE_MD)
+
+
+# ============================================================
+# PAGE 7: PRIVATE ADMIN PAGE (STRONG PASSWORD REQUIRED)
+# ============================================================
+def render_admin_page():
+    st.subheader("Admin Status (Private)")
+    if not st.session_state.get("admin_unlocked"):
+        st.caption("Restricted to the owner. Protected by constant-time password verification and login rate limits.")
+        pw = st.text_input("Admin Password", type="password", key="admin_pw_input")
+        if st.button("Unlock Admin", type="primary", key="admin_unlock_btn"):
+            res = verify_admin_password(pw, actor_key="streamlit_admin")
+            if res["ok"]:
+                st.session_state["admin_unlocked"] = True
+                st.rerun()
+            else:
+                st.warning(res["error"])
+        return
+
+    if st.button("Lock Admin Session", key="admin_lock_btn"):
+        st.session_state["admin_unlocked"] = False
+        st.rerun()
+
+    settings = reload_settings()
+    sk = settings.get_paystack_secret_key()
+    key_state = "Configured (Test Mode `sk_test_...`)" if (sk and sk.startswith("sk_test_")) else "Not set / Non-test key"
+    last_run = load_last_run_status() or {}
+
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        st.metric("Billing Mode", "TEST ONLY" if BILLING_TEST_MODE else "LIVE")
+    with c2:
+        st.metric("Paystack Key", "Ready" if (sk and sk.startswith("sk_test_")) else "Missing")
+    with c3:
+        st.metric("Last Daily Run", str(last_run.get("status", "N/A")).upper())
+
+    st.markdown(
+        f"""
+        <div class="card">
+            <div class="card-meta">Security & Billing Readiness</div>
+            <div>Paystack Sandbox Key: <strong>{key_state}</strong></div>
+            <div>Last Refresh Timestamp: <strong>{last_run.get('timestamp', 'N/A')}</strong></div>
+            <div>API Quota Used Last Run: <strong>{last_run.get('requests_today', 'N/A')}/{last_run.get('daily_limit', 90)}</strong></div>
+            <div class="card-meta" style="margin-top:0.4rem;">Secrets, database files, and customer emails are never displayed here.</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+# ============================================================
 # MAIN
 # ============================================================
 def main():
@@ -1343,6 +1657,12 @@ def main():
         render_match_page()
     elif page == "Results":
         render_results_page()
+    elif page == "Account":
+        render_account_page()
+    elif page == "Legal":
+        render_legal_page()
+    elif page == "Admin":
+        render_admin_page()
     else:
         render_about_page()
 

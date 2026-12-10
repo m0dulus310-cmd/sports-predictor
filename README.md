@@ -30,7 +30,7 @@ Instead of hiding behind cherry-picked picks, it enforces strict **no-future-lea
 - **Web App & Charts:** Streamlit, Plotly
 - **Data & Storage:** SQLAlchemy, SQLite (`data/matches.db` locally, slim read-only `data/snapshot.db` for cloud hosting), Pandas, NumPy
 - **Configuration & Logging:** Pydantic Settings (`.env` locally, `st.secrets` online), Loguru, sanitized daily run logs
-- **Testing & Automation:** Pytest + Streamlit `AppTest` (29 automated checks), Windows Task Scheduler (`08:00 AM WAT` morning & `10:30 PM WAT` evening routines)
+- **Testing & Automation:** Pytest + Streamlit `AppTest` (30 automated checks), Windows Task Scheduler (`08:00 AM WAT` morning & `10:30 PM WAT` evening routines)
 
 ---
 
@@ -141,13 +141,15 @@ python -m src.sports.football.stats.compute_stats --compute-all
 python -m src.sports.basketball.stats.compute_stats --compute-all
 python -m src.sports.american_football.stats.compute_stats --compute-all
 
-# 4. Run the full automated test suite (29 checks)
+# 4. Run the full automated test suite (30 checks)
 python tests/test_all.py
 # Or with pytest:
 pytest -v
 
-# 5. Launch the web app
+# 5. Launch the web app (and optional Test-Mode Paystack webhook service)
 streamlit run src/streamlit_app.py
+# Optional billing webhook server (test mode):
+# uvicorn src.api.billing_server:app --host 127.0.0.1 --port 8000
 ```
 
 ### Optional: Daily Updates, Telegram Digest & Automated Schedule
@@ -211,8 +213,9 @@ sports-predictor/
 ├── scripts/
 │   └── setup_daily_task.ps1     # Windows Task Scheduler installer (08:00 AM & 10:30 PM WAT)
 ├── src/
-│   ├── core/                    # Settings, leagues, quota tracker, weekly report, Telegram, redacted logs
-│   ├── db/                      # SQLAlchemy models & SQLite schema migrations
+│   ├── core/                    # Settings, leagues, quota, billing config, Paystack test mode, security, Telegram
+│   ├── api/                     # Lightweight FastAPI webhook service (Paystack HMAC verification)
+│   ├── db/                      # SQLAlchemy sports models & separate user/billing models
 │   ├── sports/
 │   │   ├── football/            # Collectors, CSV importers, stats, backtest, value, Top 5 picks
 │   │   ├── basketball/          # NBA collectors, CSV importers, stats, backtest, Top 5 picks
@@ -222,5 +225,5 @@ sports-predictor/
 │   ├── download_upcoming.py     # Upcoming fixtures & odds downloader (<=90 req/day)
 │   └── streamlit_app.py         # Mobile-first Scoutly Streamlit web app
 └── tests/
-    └── test_all.py              # 29 end-to-end & leakage/limit/Telegram/UI tests
+    └── test_all.py              # 30 end-to-end, security, billing webhook, Telegram & UI tests
 ```

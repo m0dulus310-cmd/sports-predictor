@@ -63,6 +63,40 @@ class Settings(BaseSettings):
         default=True,
         description="Turn daily Telegram messages on or off"
     )
+
+    # Billing (Paystack - Test Mode only until live launch checklist is cleared)
+    PAYSTACK_SECRET_KEY: str = Field(
+        default="sk_test_your_paystack_secret_key_here",
+        description="Paystack Secret Key (must be sk_test_... in test mode)"
+    )
+    PAYSTACK_PUBLIC_KEY: str = Field(
+        default="pk_test_your_paystack_public_key_here",
+        description="Paystack Public Key (must be pk_test_... in test mode)"
+    )
+    PAYSTACK_PLAN_CODE: str = Field(
+        default="PLN_your_test_plan_code_here",
+        description="Paystack test recurring plan code"
+    )
+    PAYSTACK_WEBHOOK_SECRET: str = Field(
+        default="your_paystack_webhook_secret_here",
+        description="Optional override for Paystack webhook HMAC secret (defaults to PAYSTACK_SECRET_KEY)"
+    )
+    BILLING_BACKEND_URL: str = Field(
+        default="http://127.0.0.1:8000",
+        description="URL for Scoutly FastAPI billing/webhook backend"
+    )
+    BILLING_CALLBACK_URL: str = Field(
+        default="http://localhost:8501/?page=account",
+        description="Return URL after Paystack hosted checkout"
+    )
+    BILLING_DATABASE_URL: str = Field(
+        default="sqlite:///data/billing.db",
+        description="Persistent database URL for user accounts & billing (separate from matches.db)"
+    )
+    ADMIN_PASSWORD: str = Field(
+        default="change_me_to_a_strong_admin_password",
+        description="Strong password protecting the private Admin page"
+    )
     
     # Database
     DATABASE_URL: str = Field(
@@ -132,6 +166,30 @@ class Settings(BaseSettings):
 
     def get_telegram_chat_id(self) -> Optional[str]:
         return self._resolve_key("TELEGRAM_CHAT_ID", "your_telegram_chat_id_here")
+
+    def get_paystack_secret_key(self) -> Optional[str]:
+        return self._resolve_key("PAYSTACK_SECRET_KEY", "sk_test_your_paystack_secret_key_here")
+
+    def get_paystack_public_key(self) -> Optional[str]:
+        return self._resolve_key("PAYSTACK_PUBLIC_KEY", "pk_test_your_paystack_public_key_here")
+
+    def get_paystack_plan_code(self) -> Optional[str]:
+        return self._resolve_key("PAYSTACK_PLAN_CODE", "PLN_your_test_plan_code_here")
+
+    def get_paystack_webhook_secret(self) -> Optional[str]:
+        sec = self._resolve_key("PAYSTACK_WEBHOOK_SECRET", "your_paystack_webhook_secret_here")
+        return sec or self.get_paystack_secret_key()
+
+    def get_admin_password(self) -> Optional[str]:
+        return self._resolve_key("ADMIN_PASSWORD", "change_me_to_a_strong_admin_password")
+
+    def get_billing_database_url(self) -> str:
+        val = self._resolve_key("BILLING_DATABASE_URL", "")
+        if val:
+            return val
+        default_db = Path(__file__).parent.parent.parent / "data" / "billing.db"
+        return f"sqlite:///{default_db.as_posix()}"
+
 
 
 _settings_instance: Optional[Settings] = None

@@ -17,6 +17,11 @@ _PLACEHOLDER_KEYS = {
     "your_odds_api_key_here",
     "your_telegram_bot_token_here",
     "your_telegram_chat_id_here",
+    "sk_test_your_paystack_secret_key_here",
+    "pk_test_your_paystack_public_key_here",
+    "PLN_your_test_plan_code_here",
+    "your_paystack_webhook_secret_here",
+    "change_me_to_a_strong_admin_password",
 }
 _KEY_ENV_NAMES = (
     "FOOTBALL_API_KEY",
@@ -25,6 +30,11 @@ _KEY_ENV_NAMES = (
     "ODDS_API_KEY",
     "TELEGRAM_BOT_TOKEN",
     "TELEGRAM_CHAT_ID",
+    "PAYSTACK_SECRET_KEY",
+    "PAYSTACK_PUBLIC_KEY",
+    "PAYSTACK_WEBHOOK_SECRET",
+    "ADMIN_PASSWORD",
+    "BILLING_DATABASE_URL",
 )
 
 
@@ -68,7 +78,22 @@ def sanitize_secrets(text: Optional[str], extra_secrets: Optional[Iterable[str]]
         cleaned,
     )
     cleaned = re.sub(
-        r"(?i)(x-apisports-key|api[_-]?key|apikey|token)\s*[:=]\s*['\"]?([A-Za-z0-9_\-]{6,})['\"]?",
+        r"(sk|pk)_(test|live)_[A-Za-z0-9]{10,}",
+        r"\1_\2_[REDACTED_PAYSTACK_KEY]",
+        cleaned,
+    )
+    cleaned = re.sub(
+        r"whsec_[A-Za-z0-9_\-]{8,}",
+        "whsec_[REDACTED_WEBHOOK_SECRET]",
+        cleaned,
+    )
+    cleaned = re.sub(
+        r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}",
+        "[REDACTED_EMAIL]",
+        cleaned,
+    )
+    cleaned = re.sub(
+        r"(?i)(x-apisports-key|api[_-]?key|apikey|token|password|secret)\s*[:=]\s*['\"]?([A-Za-z0-9_\-\.]{6,})['\"]?",
         r"\1=[REDACTED_API_KEY]",
         cleaned,
     )

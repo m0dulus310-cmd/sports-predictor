@@ -1,26 +1,32 @@
 # Python 3.12+ recommended for Streamlit Community Cloud (tested locally on Python 3.15.0)
 
 # Core data libraries
-pandas>=2.0.0
-numpy>=1.24.0
+pandas==3.1.2
+numpy==2.5.5
 
 # HTTP requests for API calls
-requests>=2.31.0
+requests==2.34.2
+httpx==0.29.0
 
 # Environment variables & configuration
-python-dotenv>=1.0.0
-pydantic>=2.0.0
-pydantic-settings>=2.1.0
+python-dotenv==1.2.4
+pydantic==2.14.4
+pydantic-settings==2.16.4
 
 # Database
-sqlalchemy>=2.0.0
+sqlalchemy==2.1.10
 
 # Logging
-loguru>=0.7.0
+loguru==0.8.0
 
-# Web UI
-streamlit>=1.28.0
-plotly>=5.17.0
+# Web UI & OIDC authentication
+streamlit==1.68.0
+authlib==1.9.11
+plotly==7.2.0
+
+# Billing webhook backend
+fastapi==0.166.0
+uvicorn==0.56.0
 
 # Testing
-pytest>=8.0.0
+pytest==9.2.0

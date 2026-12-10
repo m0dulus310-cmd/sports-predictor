@@ -65,6 +65,12 @@ def test_no_hardcoded_keys():
         secrets.append(("TELEGRAM_BOT_TOKEN", s.get_telegram_bot_token()))
     if s.get_telegram_chat_id() and len(s.get_telegram_chat_id()) >= 5:
         secrets.append(("TELEGRAM_CHAT_ID", s.get_telegram_chat_id()))
+    if s.get_paystack_secret_key():
+        secrets.append(("PAYSTACK_SECRET_KEY", s.get_paystack_secret_key()))
+    if s.get_paystack_public_key():
+        secrets.append(("PAYSTACK_PUBLIC_KEY", s.get_paystack_public_key()))
+    if s.get_admin_password():
+        secrets.append(("ADMIN_PASSWORD", s.get_admin_password()))
 
     if not secrets:
         print("  [OK] No API/Telegram secrets configured to check against src/ or tests/")
@@ -1633,6 +1639,229 @@ def test_telegram_notifications_and_dedup():
     print("  [OK] Telegram lookup, morning/evening messages, dedup, disable toggle, and safe outage handling verified")
 
 
+def test_billing_security_and_legal():
+    """Verify Free vs Premium gating, Paystack HMAC webhooks, dedup, cancel/grace, Admin lock, and secret redaction."""
+    print("\nTesting billing (test mode), security guards, and legal pages...")
+    import hashlib
+    import hmac
+    import json
+    import tempfile
+    from datetime import timedelta
+    from fastapi.testclient import TestClient
+    from streamlit.testing.v1 import AppTest
+
+    from src.api.billing_server import app
+    from src.core.billing_config import BILLING_TEST_MODE, FREE_DAILY_PICK_LIMIT
+    from src.core.daily_log import sanitize_secrets
+    from src.core.legal_texts import LEGAL_REVIEW_BANNER, PRIVACY_POLICY_MD, REFUND_POLICY_MD, TERMS_OF_SERVICE_MD
+    from src.core.paystack_billing import (
+        cancel_user_subscription,
+        create_checkout_session,
+        delete_user_account,
+        gate_picks_for_plan,
+        get_effective_plan,
+        get_or_create_user,
+        process_paystack_webhook,
+    )
+    from src.core.security import RateLimiter, assert_test_mode_key, verify_admin_password
+    from src.db.billing_models import UserAccount, get_billing_session, init_billing_db, utcnow_naive
+
+    assert BILLING_TEST_MODE is True, "Billing must default to TEST MODE ONLY"
+
+    # 1. Live keys blocked in test mode
+    try:
+        assert_test_mode_key("sk_live_not_allowed_here_123456")
+        raise AssertionError("Live key was not blocked")
+    except ValueError:
+        pass
+
+    fake_sk = "sk_test_" + "unit_test_secret_987654321"
+    fake_admin = "StrongOwnerPass!2026"
+    sample_email = "researcher@example.com"
+
+    # 2. Redaction removes Paystack keys, emails, and passwords from logs
+    noisy = f"Paystack err key={fake_sk} user={sample_email} password={fake_admin}"
+    cleaned = sanitize_secrets(noisy, [fake_sk, fake_admin])
+    assert fake_sk not in cleaned and fake_admin not in cleaned and sample_email not in cleaned
+    assert "[REDACTED_EMAIL]" in cleaned
+
+    # 3. Free vs Premium pick gating
+    sample_picks = [
+        {"match": f"TeamA{i} vs TeamB{i}", "is_value": (i == 0), "value_edge": 0.12 if i == 0 else None, "bookmaker_prob": 0.55}
+        for i in range(5)
+    ]
+    free_view = gate_picks_for_plan(sample_picks, plan="free", daily_limit=FREE_DAILY_PICK_LIMIT)
+    prem_view = gate_picks_for_plan(sample_picks, plan="premium", daily_limit=FREE_DAILY_PICK_LIMIT)
+    assert len(free_view["visible_picks"]) == FREE_DAILY_PICK_LIMIT
+    assert free_view["value_locked"] is True
+    assert free_view["visible_picks"][0]["is_value"] is False
+    assert free_view["visible_picks"][0]["value_edge"] is None
+    assert len(prem_view["visible_picks"]) == 5
+    assert prem_view["value_locked"] is False
+    assert prem_view["visible_picks"][0]["is_value"] is True
+
+    # 4. Admin password verification + rate limiting (locks after 5 failures)
+    limiter = RateLimiter(max_attempts=5, window_seconds=300, state_file=None)
+    for _ in range(5):
+        bad = verify_admin_password("wrongpass", actor_key="test_admin", expected_override=fake_admin, limiter=limiter)
+        assert bad["ok"] is False
+    locked = verify_admin_password(fake_admin, actor_key="test_admin", expected_override=fake_admin, limiter=limiter)
+    assert locked["ok"] is False and locked["rate_limited"] is True
+    limiter_ok = RateLimiter(max_attempts=5, window_seconds=300, state_file=None)
+    good = verify_admin_password(fake_admin, actor_key="test_admin", expected_override=fake_admin, limiter=limiter_ok)
+    assert good["ok"] is True
+
+    # 5. Legal templates include required disclaimers
+    for doc in (TERMS_OF_SERVICE_MD, PRIVACY_POLICY_MD, REFUND_POLICY_MD):
+        assert len(doc.strip()) > 100
+    assert "picks aren't guaranteed" in TERMS_OF_SERVICE_MD.lower() and "18" in TERMS_OF_SERVICE_MD
+    assert "ndpa" in PRIVACY_POLICY_MD.lower() and "delete" in PRIVACY_POLICY_MD.lower()
+    assert "lawyer" in LEGAL_REVIEW_BANNER.lower()
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+        db_url = f"sqlite:///{os.path.join(tmpdir, 'billing_test.db').replace(os.sep, '/')}"
+        init_billing_db(db_url)
+
+        prev_url = os.environ.get("BILLING_DATABASE_URL")
+        prev_sk = os.environ.get("PAYSTACK_SECRET_KEY")
+        os.environ["BILLING_DATABASE_URL"] = db_url
+        os.environ["PAYSTACK_SECRET_KEY"] = fake_sk
+        try:
+            # Must accept Terms before starting Paystack checkout
+            u0 = get_or_create_user(sample_email, accept_terms=False, db_url=db_url)
+            assert get_effective_plan(u0) == "free"
+            no_terms = create_checkout_session(sample_email, db_url=db_url, secret_key=fake_sk)
+            assert no_terms["ok"] is False
+
+            get_or_create_user(sample_email, accept_terms=True, db_url=db_url)
+
+            class MockPaystackInitResp:
+                def raise_for_status(self):
+                    return None
+
+                def json(self):
+                    return {
+                        "status": True,
+                        "data": {"authorization_url": "https://checkout.paystack.com/test123", "reference": "ref_ok"},
+                    }
+
+            chk = create_checkout_session(
+                sample_email,
+                callback_url="http://localhost:8501/?page=account",
+                db_url=db_url,
+                secret_key=fake_sk,
+                http_post=lambda *a, **k: MockPaystackInitResp(),
+            )
+            assert chk["ok"] is True and chk["authorization_url"].startswith("https://")
+
+            client = TestClient(app)
+            ev_payload = {
+                "event": "charge.success",
+                "data": {
+                    "id": 991122,
+                    "domain": "test",
+                    "reference": "scoutly_test_abc123",
+                    "customer": {"email": sample_email, "customer_code": "CUS_test1"},
+                    "subscription_code": "SUB_test1",
+                    "email_token": "tok_test1",
+                },
+            }
+            raw_bytes = json.dumps(ev_payload).encode("utf-8")
+
+            # Fake webhook with wrong signature must be rejected (401) and user stays Free
+            bad_resp = client.post(
+                "/webhooks/paystack",
+                content=raw_bytes,
+                headers={"X-Paystack-Signature": "deadbeef_forged_sig", "Content-Type": "application/json"},
+            )
+            assert bad_resp.status_code == 401
+            sess = get_billing_session(db_url)
+            assert get_effective_plan(sess.query(UserAccount).filter_by(email=sample_email).first()) == "free"
+            sess.close()
+
+            # Valid signed webhook upgrades user to Premium
+            valid_sig = hmac.new(fake_sk.encode("utf-8"), raw_bytes, hashlib.sha512).hexdigest()
+            ok_resp = client.post(
+                "/webhooks/paystack",
+                content=raw_bytes,
+                headers={"X-Paystack-Signature": valid_sig, "Content-Type": "application/json"},
+            )
+            assert ok_resp.status_code == 200
+            assert ok_resp.json()["action"] == "upgraded_premium"
+
+            # Duplicate webhook is ignored cleanly (idempotency, no double-upgrade)
+            sess = get_billing_session(db_url)
+            first_end = sess.query(UserAccount).filter_by(email=sample_email).first().current_period_end
+            sess.close()
+            dup_resp = client.post(
+                "/webhooks/paystack",
+                content=raw_bytes,
+                headers={"X-Paystack-Signature": valid_sig, "Content-Type": "application/json"},
+            )
+            assert dup_resp.status_code == 200 and dup_resp.json()["duplicate"] is True
+            sess = get_billing_session(db_url)
+            u_after_dup = sess.query(UserAccount).filter_by(email=sample_email).first()
+            assert u_after_dup.current_period_end == first_end
+            assert get_effective_plan(u_after_dup) == "premium"
+            sess.close()
+
+            # Failed payment triggers 3-day grace period, then drops to Free once grace expires
+            fail_payload = json.dumps({
+                "event": "invoice.payment_failed",
+                "data": {"id": 991133, "domain": "test", "customer": {"email": sample_email}},
+            }).encode("utf-8")
+            fail_sig = hmac.new(fake_sk.encode("utf-8"), fail_payload, hashlib.sha512).hexdigest()
+            fail_res = process_paystack_webhook(fail_payload, fail_sig, db_url=db_url, secret_key=fake_sk)
+            assert fail_res["ok"] is True and fail_res["action"] == "grace_period_started"
+            sess = get_billing_session(db_url)
+            u_grace = sess.query(UserAccount).filter_by(email=sample_email).first()
+            assert get_effective_plan(u_grace, now=utcnow_naive() + timedelta(days=1)) == "premium"
+            assert get_effective_plan(u_grace, now=utcnow_naive() + timedelta(days=10)) == "free"
+            sess.close()
+
+            # Cancellation downgrades correctly back to Free
+            c_res = cancel_user_subscription(
+                sample_email,
+                immediate=True,
+                db_url=db_url,
+                secret_key=fake_sk,
+                http_post=lambda *a, **k: MockPaystackInitResp(),
+            )
+            assert c_res["ok"] is True and c_res["plan"] == "free"
+
+            # Account deletion erases user row cleanly
+            assert delete_user_account(sample_email, db_url=db_url) is True
+            assert delete_user_account(sample_email, db_url=db_url) is False
+        finally:
+            if prev_url is None:
+                os.environ.pop("BILLING_DATABASE_URL", None)
+            else:
+                os.environ["BILLING_DATABASE_URL"] = prev_url
+            if prev_sk is None:
+                os.environ.pop("PAYSTACK_SECRET_KEY", None)
+            else:
+                os.environ["PAYSTACK_SECRET_KEY"] = prev_sk
+
+    # 6. Verify Account, Legal, and locked Admin pages render cleanly in Streamlit AppTest
+    app_path = os.path.join(project_root, "src", "streamlit_app.py")
+    at = AppTest.from_file(app_path, default_timeout=30)
+    at.run()
+    acct_btn = [b for b in at.button if b.label == "Account"][0]
+    acct_btn.click().run()
+    assert not at.exception, f"Account page error: {at.exception}"
+    legal_btn = [b for b in at.button if b.label == "Open Terms, Privacy & Refund Pages"][0]
+    legal_btn.click().run()
+    assert not at.exception, f"Legal page error: {at.exception}"
+
+    at_admin = AppTest.from_file(app_path, default_timeout=30)
+    at_admin.query_params["page"] = "admin"
+    at_admin.run()
+    assert not at_admin.exception, f"Admin page error: {at_admin.exception}"
+    assert any(ti.label == "Admin Password" for ti in at_admin.text_input)
+
+    print("  [OK] Billing (test mode), webhook HMAC/dedup, Free/Premium gating, Admin lock & Legal verified")
+
+
 def main():
     """Run all tests."""
     print("="*60)
@@ -1669,6 +1898,7 @@ def main():
         ("Champions League Module", test_champions_league_module),
         ("Today's Matches & Simplified UI", test_today_matches_and_simplified_ui),
         ("Telegram Notifications & Dedup", test_telegram_notifications_and_dedup),
+        ("Billing Security & Legal", test_billing_security_and_legal),
     ]
     
     passed = 0
