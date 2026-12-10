@@ -1,4 +1,10 @@
-# 🏆 Sports Predictor
+<p align="left">
+  <img src="assets/scoutly-logo.svg" alt="Scoutly logo" width="64" height="64">
+</p>
+
+# Scoutly
+
+> **Honest picks. Tested accuracy.**
 
 A multi-sport research and prediction app built with **Python** and **Streamlit** covering **Football (Soccer)**, **Basketball (NBA)**, and **American Football (NFL)**.
 
@@ -24,7 +30,7 @@ Instead of hiding behind cherry-picked picks, it enforces strict **no-future-lea
 - **Web App & Charts:** Streamlit, Plotly
 - **Data & Storage:** SQLAlchemy, SQLite (`data/matches.db` locally, slim read-only `data/snapshot.db` for cloud hosting), Pandas, NumPy
 - **Configuration & Logging:** Pydantic Settings (`.env` locally, `st.secrets` online), Loguru, sanitized daily run logs
-- **Testing & Automation:** Pytest + Streamlit `AppTest` (26 automated checks), Windows Task Scheduler (`2:00 AM WAT` daily refresh)
+- **Testing & Automation:** Pytest + Streamlit `AppTest` (29 automated checks), Windows Task Scheduler (`08:00 AM WAT` morning & `10:30 PM WAT` evening routines)
 
 ---
 
@@ -55,7 +61,7 @@ flowchart LR
 | **Basketball (NBA)** | Game Winner / Spread / Total | **0** | 0 | **Pending live picks** | Active (automated daily log running) |
 | **American Football (NFL)** | Game Winner | **0** | 0 | **Pending live picks** | Active (automated daily log running) |
 
-*Forward testing just started after automating the daily predictions log (`02:00 AM WAT` daily). Once matches finish over the next few weeks, real accuracy and 1-unit P&L will populate here and on the `📊 Results` page.*
+*Forward testing just started after automating the daily predictions log (`08:00 AM WAT` morning / `10:30 PM WAT` evening). Once matches finish over the next few weeks, real accuracy and 1-unit P&L will populate here and on the `Results` page.*
 
 ### 2. Historical Out-of-Sample Backtest Summary (For Reference Only)
 
@@ -194,25 +200,27 @@ Get-Content logs/daily_refresh.log -Tail 25
 ```text
 sports-predictor/
 ├── .env.example                 # Environment template (copy to .env locally)
+├── .streamlit/config.toml       # Scoutly dark obsidian & green Streamlit theme
+├── assets/                      # Original Scoutly SVG logo & PNG browser/phone icons
 ├── requirements.txt             # Python dependencies
 ├── data/
 │   ├── csv/                     # Bundled historical European football CSVs (2021–2024)
 │   └── snapshot.db              # Slim read-only SQLite snapshot for web hosting
-├── docs/screenshots/            # UI screenshots for documentation
+├── docs/screenshots/            # Updated Scoutly UI screenshots for documentation
 ├── results/                     # Saved backtest summaries & latest daily run status
 ├── scripts/
-│   └── setup_daily_task.ps1     # Windows Task Scheduler installer (02:00 AM WAT)
+│   └── setup_daily_task.ps1     # Windows Task Scheduler installer (08:00 AM & 10:30 PM WAT)
 ├── src/
-│   ├── core/                    # Settings, leagues, quota tracker, weekly report, redacted logging
+│   ├── core/                    # Settings, leagues, quota tracker, weekly report, Telegram, redacted logs
 │   ├── db/                      # SQLAlchemy models & SQLite schema migrations
 │   ├── sports/
 │   │   ├── football/            # Collectors, CSV importers, stats, backtest, value, Top 5 picks
 │   │   ├── basketball/          # NBA collectors, CSV importers, stats, backtest, Top 5 picks
 │   │   └── american_football/   # NFL collectors, nflverse importers, stats, backtest, Top 5 picks
 │   ├── create_snapshot.py       # Builds data/snapshot.db from data/matches.db
-│   ├── daily_refresh.py         # Single idempotent daily update + log + snapshot + push
+│   ├── daily_refresh.py         # Single idempotent daily update + Telegram + log + snapshot + push
 │   ├── download_upcoming.py     # Upcoming fixtures & odds downloader (<=90 req/day)
-│   └── streamlit_app.py         # Multi-page Streamlit web dashboard
+│   └── streamlit_app.py         # Mobile-first Scoutly Streamlit web app
 └── tests/
-    └── test_all.py              # 26 end-to-end & leakage/limit/logging tests
+    └── test_all.py              # 29 end-to-end & leakage/limit/Telegram/UI tests
 ```

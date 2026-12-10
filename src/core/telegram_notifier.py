@@ -289,7 +289,11 @@ def build_morning_message(
     picks = data["picks"]
 
     date_hdr = target_date.strftime("%a %d %b %Y")
-    lines = [f"Sports Predictor — Morning Picks ({date_hdr})", ""]
+    lines = [
+        f"Scoutly — Morning Picks ({date_hdr})",
+        "Honest picks. Tested accuracy.",
+        "",
+    ]
 
     if picks:
         for idx, p in enumerate(picks, 1):
@@ -350,7 +354,11 @@ def build_evening_message(
     resolved_today = sum(1 for x in day_items if x["status"] in ("correct", "incorrect"))
 
     date_hdr = target_date.strftime("%a %d %b %Y")
-    lines = [f"Sports Predictor — Evening Results ({date_hdr})", ""]
+    lines = [
+        f"Scoutly — Evening Results ({date_hdr})",
+        "Honest picks. Tested accuracy.",
+        "",
+    ]
 
     if day_items:
         lines.append(f"Today's settled picks: {right_today}/{resolved_today} right")

@@ -1,5 +1,6 @@
-"""Sports Predictor — Simplified Mobile-First Web App (4 pages: Picks, Match, Results, About)."""
+"""Scoutly — Honest picks. Tested accuracy. (Mobile-First Web App: Picks, Match, Results, About)."""
 
+import base64
 from datetime import date, timedelta
 import json
 import os
@@ -64,136 +65,317 @@ from sports.football.value.analysis import (
     value_edge,
 )
 
+FAVICON_PNG_PATH = os.path.join(project_root, "assets", "scoutly-favicon.png")
+APPLE_ICON_PNG_PATH = os.path.join(project_root, "assets", "scoutly-apple-touch-icon.png")
+LOGO_SVG_PATH = os.path.join(project_root, "assets", "scoutly-logo.svg")
+
 st.set_page_config(
-    page_title="Sports Predictor",
-    page_icon="🏆",
+    page_title="Scoutly — Honest picks. Tested accuracy.",
+    page_icon=FAVICON_PNG_PATH if os.path.exists(FAVICON_PNG_PATH) else "🔍",
     layout="centered",
     initial_sidebar_state="collapsed",
 )
 
-# Clean mobile-first light CSS (high contrast, rounded cards, hidden sidebar clutter)
+
+def _read_asset_b64(path: str) -> str:
+    if os.path.exists(path):
+        with open(path, "rb") as f:
+            return base64.b64encode(f.read()).decode("ascii")
+    return ""
+
+
+def _read_logo_svg() -> str:
+    if os.path.exists(LOGO_SVG_PATH):
+        with open(LOGO_SVG_PATH, "r", encoding="utf-8") as f:
+            return f.read().replace('width="128" height="128"', 'width="44" height="44"')
+    return ""
+
+
+_fav_b64 = _read_asset_b64(FAVICON_PNG_PATH)
+_apple_b64 = _read_asset_b64(APPLE_ICON_PNG_PATH) or _fav_b64
+_icon_links_html = ""
+if _fav_b64:
+    _icon_links_html += f'<link rel="icon" type="image/png" href="data:image/png;base64,{_fav_b64}">'
+if _apple_b64:
+    _icon_links_html += f'<link rel="apple-touch-icon" sizes="180x180" href="data:image/png;base64,{_apple_b64}">'
+
+# Scoutly dark obsidian & green theme (Sora headings, Inter body, system font fallback)
 st.markdown(
-    """
+    f"""
+{_icon_links_html}
 <style>
-    [data-testid="stSidebar"], [data-testid="collapsedControl"] {
-        display: none;
-    }
-    .stApp {
-        background-color: #F8FAFC;
-        color: #0F172A;
-    }
-    .block-container {
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Sora:wght@600;700;800&display=swap');
+
+    :root {{
+        --bg: #0A0F0D;
+        --card: #121A16;
+        --border: #1F2D26;
+        --green: #22C55E;
+        --green-bright: #4ADE80;
+        --text: #F1F5F2;
+        --muted: #8FA39A;
+        --red: #EF4444;
+        --amber: #F59E0B;
+    }}
+
+    [data-testid="stSidebar"], [data-testid="collapsedControl"], [data-testid="stHeader"], #MainMenu {{
+        display: none !important;
+    }}
+    html, body, .stApp, [data-testid="stAppViewContainer"] {{
+        background-color: #0A0F0D !important;
+        color: #F1F5F2 !important;
+        font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        overflow-x: hidden;
+    }}
+    .stApp p, .stApp li, .stApp label, .stMarkdown, .stCaption, [data-testid="stCaptionContainer"] {{
+        font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        overflow-wrap: break-word;
+    }}
+    .stCaption, [data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] p {{
+        color: #8FA39A !important;
+    }}
+    h1, h2, h3, h4, .brand-title, .card-title {{
+        font-family: 'Sora', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif !important;
+        color: #F1F5F2 !important;
+        letter-spacing: -0.015em;
+    }}
+    .block-container {{
         max-width: 920px;
-        padding-top: 3.6rem;
+        padding-top: 1.5rem;
         padding-bottom: 2.5rem;
-    }
-    .brand-bar {
+        padding-left: 1.25rem;
+        padding-right: 1.25rem;
+        box-sizing: border-box;
+    }}
+    .brand-bar {{
         display: flex;
         align-items: center;
         justify-content: space-between;
-        padding-bottom: 0.6rem;
-        margin-bottom: 0.75rem;
-        border-bottom: 1px solid #E2E8F0;
-    }
-    .brand-title {
-        font-size: 1.5rem;
+        gap: 0.85rem;
+        padding-bottom: 0.75rem;
+        margin-bottom: 0.85rem;
+        border-bottom: 1px solid #1F2D26;
+    }}
+    .brand-left {{
+        display: flex;
+        align-items: center;
+        gap: 0.8rem;
+    }}
+    .brand-logo {{
+        width: 44px;
+        height: 44px;
+        flex-shrink: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+    }}
+    .brand-title {{
+        font-size: 1.55rem;
         font-weight: 800;
-        color: #0F172A;
+        color: #F1F5F2;
+        line-height: 1.15;
         margin: 0;
-    }
-    .brand-sub {
+    }}
+    .brand-sub {{
         font-size: 0.88rem;
-        color: #475569;
-        margin: 0.1rem 0 0 0;
-    }
-    .card {
-        background-color: #FFFFFF;
-        border: 1px solid #E2E8F0;
+        color: #8FA39A;
+        margin: 0.15rem 0 0 0;
+    }}
+    .brand-mode-pill {{
+        font-size: 0.76rem;
+        font-weight: 600;
+        color: #8FA39A;
+        background-color: #121A16;
+        border: 1px solid #1F2D26;
+        border-radius: 999px;
+        padding: 0.25rem 0.65rem;
+        white-space: nowrap;
+    }}
+    .card {{
+        background-color: #121A16;
+        border: 1px solid #1F2D26;
         border-radius: 14px;
         padding: 1rem 1.1rem;
         margin-bottom: 0.75rem;
-        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
-    }
-    .card-title {
+    }}
+    .card-title {{
         font-size: 1.05rem;
         font-weight: 700;
-        color: #0F172A;
-        margin-bottom: 0.25rem;
-    }
-    .card-meta {
+        color: #F1F5F2;
+        margin-bottom: 0.28rem;
+    }}
+    .card-meta {{
         font-size: 0.86rem;
-        color: #475569;
+        color: #8FA39A;
         margin-bottom: 0.35rem;
-    }
-    .pick-line {
-        font-size: 1.12rem;
+    }}
+    .card-meta strong {{
+        color: #F1F5F2;
+    }}
+    .pick-line {{
+        font-size: 1.1rem;
         font-weight: 700;
-        color: #0F172A;
-        margin: 0.25rem 0;
-    }
-    .badge {
+        color: #F1F5F2;
+        margin: 0.28rem 0;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.35rem;
+    }}
+    .badge {{
         display: inline-block;
         padding: 0.22rem 0.62rem;
         border-radius: 999px;
-        font-size: 0.78rem;
+        font-size: 0.76rem;
         font-weight: 700;
         line-height: 1.25;
-    }
-    .badge-reliable {
-        background-color: #DCFCE7;
-        color: #166534;
-        border: 1px solid #86EFAC;
-    }
-    .badge-neutral {
-        background-color: #F1F5F9;
-        color: #475569;
-        border: 1px solid #CBD5E1;
-    }
-    .badge-warning {
-        background-color: #FEF3C7;
-        color: #92400E;
-        border: 1px solid #FDE68A;
-    }
-    .badge-live {
-        background-color: #FEE2E2;
-        color: #991B1B;
-        border: 1px solid #FCA5A5;
-    }
-    .badge-finished {
-        background-color: #E0E7FF;
-        color: #1E40AF;
-        border: 1px solid #C7D2FE;
-    }
-    .badge-value {
-        background-color: #DBEAFE;
-        color: #1E40AF;
-        border: 1px solid #93C5FD;
-        margin-left: 0.35rem;
-    }
-    .footer-box {
-        background-color: #FFFBEB;
-        border: 1px solid #FDE68A;
+        letter-spacing: 0.01em;
+    }}
+    .badge-reliable {{
+        background-color: rgba(34, 197, 94, 0.14);
+        color: #22C55E;
+        border: 1px solid #22C55E;
+    }}
+    .badge-value {{
+        background-color: rgba(74, 222, 128, 0.18);
+        color: #4ADE80;
+        border: 1px solid #4ADE80;
+    }}
+    .badge-neutral {{
+        background-color: #18221D;
+        color: #8FA39A;
+        border: 1px solid #1F2D26;
+    }}
+    .badge-warning {{
+        background-color: rgba(245, 158, 11, 0.15);
+        color: #F59E0B;
+        border: 1px solid #F59E0B;
+    }}
+    .badge-loss {{
+        background-color: rgba(239, 68, 68, 0.16);
+        color: #EF4444;
+        border: 1px solid #EF4444;
+    }}
+    .badge-live {{
+        background-color: rgba(74, 222, 128, 0.12);
+        color: #4ADE80;
+        border: 1px solid #22C55E;
+    }}
+    .badge-finished {{
+        background-color: #18221D;
+        color: #F1F5F2;
+        border: 1px solid #1F2D26;
+    }}
+    .caution-banner {{
+        background-color: rgba(245, 158, 11, 0.10);
+        border: 1px solid #F59E0B;
+        border-left: 4px solid #F59E0B;
         border-radius: 12px;
-        padding: 0.85rem 1rem;
+        padding: 0.8rem 1rem;
+        margin: 0.5rem 0 0.75rem 0;
+        color: #F1F5F2;
+        font-size: 0.9rem;
+    }}
+    .caution-banner strong {{
+        color: #F59E0B;
+    }}
+    /* Primary & secondary buttons */
+    button[kind="primary"] {{
+        background-color: #22C55E !important;
+        color: #06110B !important;
+        border: 1px solid #22C55E !important;
+        font-weight: 700 !important;
+        border-radius: 10px !important;
+    }}
+    button[kind="primary"]:hover {{
+        background-color: #4ADE80 !important;
+        border-color: #4ADE80 !important;
+        color: #06110B !important;
+    }}
+    button[kind="secondary"] {{
+        background-color: #121A16 !important;
+        color: #F1F5F2 !important;
+        border: 1px solid #1F2D26 !important;
+        font-weight: 600 !important;
+        border-radius: 10px !important;
+    }}
+    button[kind="secondary"]:hover {{
+        border-color: #22C55E !important;
+        color: #4ADE80 !important;
+    }}
+    /* Selectboxes, expanders, metrics, tables */
+    [data-baseweb="select"] > div {{
+        background-color: #121A16 !important;
+        border-color: #1F2D26 !important;
+        color: #F1F5F2 !important;
+        border-radius: 10px !important;
+    }}
+    [data-baseweb="popover"] ul, [data-baseweb="menu"] {{
+        background-color: #121A16 !important;
+        border: 1px solid #1F2D26 !important;
+    }}
+    [data-baseweb="menu"] li {{
+        color: #F1F5F2 !important;
+    }}
+    [data-baseweb="menu"] li:hover {{
+        background-color: #1F2D26 !important;
+    }}
+    [data-testid="stExpander"] {{
+        background-color: #121A16 !important;
+        border: 1px solid #1F2D26 !important;
+        border-radius: 12px !important;
+    }}
+    [data-testid="stMetric"] {{
+        background-color: #121A16;
+        border: 1px solid #1F2D26;
+        border-radius: 12px;
+        padding: 0.75rem 0.9rem;
+    }}
+    [data-testid="stMetricLabel"] p {{
+        color: #8FA39A !important;
+    }}
+    [data-testid="stMetricValue"] {{
+        color: #F1F5F2 !important;
+        font-family: 'Sora', 'Inter', sans-serif !important;
+    }}
+    hr {{
+        border-color: #1F2D26 !important;
+    }}
+    .footer-box {{
+        background-color: #121A16;
+        border: 1px solid #1F2D26;
+        border-left: 4px solid #F59E0B;
+        border-radius: 12px;
+        padding: 0.9rem 1.05rem;
         margin-top: 1.75rem;
         font-size: 0.86rem;
-        color: #78350F;
-        line-height: 1.45;
-    }
-    .footer-box a {
-        color: #92400E;
+        color: #F1F5F2;
+        line-height: 1.5;
+    }}
+    .footer-brand {{
+        font-family: 'Sora', 'Inter', sans-serif;
+        font-weight: 700;
+        color: #4ADE80;
+        margin-bottom: 0.2rem;
+    }}
+    .footer-box a {{
+        color: #F59E0B;
         font-weight: 700;
         text-decoration: underline;
-    }
-    @media (max-width: 640px) {
-        .block-container {
-            padding-left: 0.75rem;
-            padding-right: 0.75rem;
-        }
-        .brand-title {
+    }}
+    @media (max-width: 640px) {{
+        .block-container {{
+            padding-top: 1rem;
+            padding-left: 0.85rem;
+            padding-right: 0.85rem;
+        }}
+        .brand-bar {{
+            flex-wrap: wrap;
+        }}
+        .brand-title {{
             font-size: 1.3rem;
-        }
-    }
+        }}
+    }}
 </style>
 """,
     unsafe_allow_html=True,
@@ -227,6 +409,7 @@ def _badge_html(text: str, tone: str = "neutral") -> str:
         "reliable": "badge-reliable",
         "neutral": "badge-neutral",
         "warning": "badge-warning",
+        "loss": "badge-loss",
         "live": "badge-live",
         "finished": "badge-finished",
         "value": "badge-value",
@@ -238,6 +421,7 @@ def render_footer():
     st.markdown(
         f"""
         <div class="footer-box">
+            <div class="footer-brand">Scoutly — Honest picks. Tested accuracy.</div>
             <strong>18+ Responsible Gambling:</strong> Picks are based on historical patterns, not guarantees.
             Past performance never promises future results. Bet only what you can afford to lose.
             Need support or regulation info in Nigeria? Visit
@@ -270,13 +454,18 @@ def render_top_nav() -> str:
         st.session_state["active_page"] = alias[str(qp).strip().lower()]
 
     mode_lbl = "Online Snapshot" if is_online_readonly() else "Laptop Mode"
+    logo_svg = _read_logo_svg()
     st.markdown(
         f"""
         <div class="brand-bar">
-            <div>
-                <div class="brand-title">🏆 Sports Predictor</div>
-                <div class="brand-sub">Honest picks checked before kickoff · {mode_lbl}</div>
+            <div class="brand-left">
+                <div class="brand-logo">{logo_svg}</div>
+                <div>
+                    <div class="brand-title">Scoutly</div>
+                    <div class="brand-sub">Honest picks. Tested accuracy.</div>
+                </div>
             </div>
+            <div class="brand-mode-pill">{mode_lbl}</div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -343,7 +532,7 @@ def _render_match_detail_panel(card: dict):
                 if sp["status"] == "correct":
                     outcome_badge = _badge_html("Right", "reliable")
                 elif sp["status"] == "incorrect":
-                    outcome_badge = _badge_html("Wrong", "live")
+                    outcome_badge = _badge_html("Wrong", "loss")
                 else:
                     outcome_badge = _badge_html("Pending result", "neutral")
 
@@ -367,7 +556,7 @@ def _render_match_detail_panel(card: dict):
 
     for pred in card["predictions"]:
         status_badge = _badge_html("Reliable", "reliable") if pred["qualified"] else _badge_html("Not reliable yet", "neutral")
-        val_badge = _badge_html("Value Pick", "value") if (pred["qualified"] and pred.get("is_value")) else ""
+        val_badge = _badge_html("Top value", "value") if (pred["qualified"] and pred.get("is_value")) else ""
         odds_txt = f"Odds: **{pred['odds']:.2f}**" if pred.get("odds") else "Odds: N/A"
 
         st.markdown(
@@ -453,6 +642,7 @@ def _render_today_section(db_path: str, sport: str):
         st.markdown(f"**{title}**")
         for c in group_cards:
             badge_html = _badge_html(c["badge"], c["badge_tone"])
+            val_badge_html = _badge_html("Top value", "value") if c.get("has_value") else ""
             score_or_time = (
                 f"{c['home_score']} - {c['away_score']}"
                 if c["home_score"] is not None
@@ -471,7 +661,7 @@ def _render_today_section(db_path: str, sport: str):
                     <div class="card">
                         <div class="card-meta">{c['league']} · {score_or_time}</div>
                         <div class="card-title">{c['home_team']} vs {c['away_team']}</div>
-                        <div>{badge_html}</div>
+                        <div>{badge_html}{val_badge_html}</div>
                         {"<div class='card-meta' style='margin-top:0.35rem;'>" + best_txt + "</div>" if best_txt else ""}
                     </div>
                     """,
@@ -518,7 +708,7 @@ def _render_top5_cards(db_path: str, sport: str):
         prob = pick.get("model_prob", pick["confidence"])
         conf_lbl = format_confidence_label(prob)
         odds_txt = f"Odds: **{pick['odds']:.2f}**" if pick.get("odds") else "Odds: N/A"
-        val_badge = _badge_html("Value Pick", "value") if pick.get("is_value") else ""
+        val_badge = _badge_html("Top value", "value") if pick.get("is_value") else ""
         rel_badge = _badge_html("Reliable", "reliable")
 
         st.markdown(
@@ -686,12 +876,17 @@ def _render_football_match_detail(db_path: str, league: str, home_team: str, awa
     headline = qual_list[0] if qual_list else mw
 
     badge = _badge_html("Reliable", "reliable") if headline["qualified"] else _badge_html("Not reliable yet", "neutral")
+    val_headline_badge = (
+        _badge_html("Top value", "value")
+        if (headline["qualified"] and headline.get("edge") is not None and headline["edge"] >= VALUE_THRESHOLD)
+        else ""
+    )
     st.markdown(
         f"""
         <div class="card">
             <div class="card-meta">{league} · Quick Summary</div>
             <div class="card-title">Favoured lean: {mw['plain_pick']}</div>
-            <div class="pick-line">Best look: {headline['plain_pick']} {badge}</div>
+            <div class="pick-line">Best look: {headline['plain_pick']} {badge}{val_headline_badge}</div>
             <div class="card-meta">Confidence: <strong>{headline['conf_lbl']}</strong> · Tested accuracy: {headline['tested_accuracy']:.1%} ({headline['sample_size']} past games)</div>
         </div>
         """,
@@ -701,9 +896,14 @@ def _render_football_match_detail(db_path: str, league: str, home_team: str, awa
     with st.expander("All bet types & reasoning"):
         for item in enriched:
             b_html = _badge_html("Reliable", "reliable") if item["qualified"] else _badge_html("Not reliable yet", "neutral")
+            v_html = (
+                _badge_html("Top value", "value")
+                if (item["qualified"] and item.get("edge") is not None and item["edge"] >= VALUE_THRESHOLD)
+                else ""
+            )
             odds_txt = f" · Odds {item['odds']:.2f}" if item["odds"] else ""
             st.markdown(
-                f"**{item['bet_label']}:** {item['plain_pick']} {b_html} — Confidence {item['conf_lbl']}{odds_txt}",
+                f"**{item['bet_label']}:** {item['plain_pick']} {b_html}{v_html} — Confidence {item['conf_lbl']}{odds_txt}",
                 unsafe_allow_html=True,
             )
             st.caption(f"Tested accuracy: {item['tested_accuracy']:.1%} ({item['sample_size']} games) · Baseline: {item['baseline']:.1%}")
@@ -901,7 +1101,10 @@ def render_results_page():
                 with st.expander("Full run error details"):
                     st.write(err_raw)
         elif run_status == "stopped_limit":
-            st.warning(f"Last daily run stopped politely at the 90/day API limit ({run_ts}).")
+            st.markdown(
+                f'<div class="caution-banner"><strong>Paused at API limit:</strong> Last daily run stopped politely at the 90/day API limit ({run_ts}).</div>',
+                unsafe_allow_html=True,
+            )
         else:
             st.success(f"Last daily update succeeded ({run_ts}).")
         if last_run.get("ucl_progress"):
@@ -940,16 +1143,22 @@ def render_results_page():
                 y=curve_df["cumulative_profit"],
                 mode="lines+markers",
                 name="Profit / Loss (units)",
-                line=dict(color="#16A34A", width=3),
+                line=dict(color="#22C55E", width=3),
+                marker=dict(color="#4ADE80", size=7),
             )
         )
-        fig.add_hline(y=0, line_dash="dash", line_color="#94A3B8", annotation_text="Break-even")
+        fig.add_hline(y=0, line_dash="dash", line_color="#8FA39A", annotation_text="Break-even")
         fig.update_layout(
             height=300,
             title="Running Value Picks Profit / Loss (1 unit stake)",
             xaxis_title="Settled Value Bet #",
             yaxis_title="Profit / Loss (units)",
-            margin=dict(t=40, b=30, l=20, r=20),
+            paper_bgcolor="#121A16",
+            plot_bgcolor="#121A16",
+            font=dict(color="#F1F5F2", family="Inter, sans-serif"),
+            xaxis=dict(gridcolor="#1F2D26", zerolinecolor="#1F2D26"),
+            yaxis=dict(gridcolor="#1F2D26", zerolinecolor="#1F2D26"),
+            margin=dict(t=46, b=34, l=24, r=24),
         )
         st.plotly_chart(fig, use_container_width=True)
     else:
@@ -966,10 +1175,19 @@ def render_results_page():
                 x="Category",
                 y="Backtest Accuracy",
                 title="Historical Backtest Accuracy by Qualified Bet Type (Live Forward Picks Populate Over Time)",
-                color_discrete_sequence=["#16A34A"],
+                color_discrete_sequence=["#22C55E"],
             )
-            fig.add_hline(y=0.60, line_dash="dash", line_color="#DC2626", annotation_text="60% rule")
-            fig.update_layout(height=300, yaxis_tickformat=".0%", margin=dict(t=40, b=30, l=20, r=20))
+            fig.add_hline(y=0.60, line_dash="dash", line_color="#EF4444", annotation_text="60% rule")
+            fig.update_layout(
+                height=300,
+                yaxis_tickformat=".0%",
+                paper_bgcolor="#121A16",
+                plot_bgcolor="#121A16",
+                font=dict(color="#F1F5F2", family="Inter, sans-serif"),
+                xaxis=dict(gridcolor="#1F2D26"),
+                yaxis=dict(gridcolor="#1F2D26"),
+                margin=dict(t=46, b=34, l=24, r=24),
+            )
             st.plotly_chart(fig, use_container_width=True)
 
     # Details table underneath (Real vs Backtest side-by-side)
@@ -1012,9 +1230,10 @@ def render_results_page():
 
     if report["flagged"]:
         for item in report["flagged"]:
-            st.warning(
-                f"{item['sport'].replace('_', ' ').title()} — {format_bet_type_label(item['bet_type'])} "
-                f"is paused ({item['control_status']}) because real accuracy dropped below its backtest."
+            st.markdown(
+                f'<div class="caution-banner"><strong>Paused:</strong> {item["sport"].replace("_", " ").title()} — '
+                f'{format_bet_type_label(item["bet_type"])} ({item["control_status"]}) because real accuracy dropped below its backtest.</div>',
+                unsafe_allow_html=True,
             )
 
     with st.expander("Full Backtest Details & Value Study"):
@@ -1062,16 +1281,31 @@ def render_results_page():
 # PAGE 4: ABOUT
 # ============================================================
 def render_about_page():
-    st.subheader("How Sports Predictor Works")
+    st.subheader("How Scoutly Works")
+    st.caption("Honest picks. Tested accuracy.")
     st.markdown(
         """
-        Sports Predictor is an honest multi-sport research tool covering **Football**, **Basketball (NBA)**, and **American Football (NFL)**.
+        Scoutly is an honest multi-sport research tool covering **Football**, **Basketball (NBA)**, and **American Football (NFL)**.
 
         1. **No looking into the future:** For every match, team form (recent wins, goals/points, shots, rest days) is calculated **only from games played before that date**.
         2. **Beat a simple baseline:** Every bet type must clear **60%+ accuracy** on at least **50 out-of-sample test matches**, and beat simply picking the most common outcome by **3+ percentage points**. Anything else is labeled **Not reliable yet**.
         3. **Value over raw win rate:** Winning 60% of the time still loses money if bookmaker odds are too short. Odds are converted to fair probabilities (margin removed) to spot picks where the model sees a meaningful edge.
         4. **Pre-kickoff logging:** Predictions lock before kickoff. Live or finished games show only what was saved before the game began.
         """
+    )
+
+    st.subheader("What the Colours Mean")
+    st.markdown(
+        f"""
+        <div class="card">
+            <div style="margin-bottom:0.45rem;">{_badge_html("Reliable", "reliable")} — Market passed the 60%+ accuracy and baseline checks.</div>
+            <div style="margin-bottom:0.45rem;">{_badge_html("Top value", "value")} — Best value pick where Scoutly's probability meaningfully beats bookmaker fair odds.</div>
+            <div style="margin-bottom:0.45rem;">{_badge_html("Not reliable yet", "neutral")} — Not enough test evidence yet; treat as informational only.</div>
+            <div style="margin-bottom:0.45rem;">{_badge_html("Wrong", "loss")} — A settled pick that lost.</div>
+            <div>{_badge_html("Paused / Caution", "warning")} — Caution notice, missing team data, or a market paused due to drift.</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
     )
 
     st.subheader("Limitations")

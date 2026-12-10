@@ -1368,6 +1368,14 @@ def test_today_matches_and_simplified_ui():
 
     print("  [OK] Today's Matches, WAT time, pre-kickoff lock, and simplified 4-page UI verified")
 
+    # Verify Scoutly brand assets & theme configuration exist cleanly
+    for asset_name in ("scoutly-logo.svg", "scoutly-favicon.svg", "scoutly-favicon.png", "scoutly-apple-touch-icon.png", "scoutly-icon.png"):
+        assert os.path.exists(os.path.join(project_root, "assets", asset_name)), f"Missing brand asset: {asset_name}"
+    with open(os.path.join(project_root, ".streamlit", "config.toml"), "r", encoding="utf-8") as cf:
+        cfg_txt = cf.read()
+    for hex_c in ("#0A0F0D", "#121A16", "#22C55E", "#F1F5F2"):
+        assert hex_c in cfg_txt, f"Missing theme colour {hex_c} in .streamlit/config.toml"
+
 
 def test_telegram_notifications_and_dedup():
     """Verify Telegram chat-ID lookup, morning/evening messages, dedup, off switch, and safe error redaction."""
@@ -1628,7 +1636,7 @@ def test_telegram_notifications_and_dedup():
 def main():
     """Run all tests."""
     print("="*60)
-    print("SPORTS PREDICTOR - TEST SUITE")
+    print("SCOUTLY - TEST SUITE")
     print("="*60)
     
     tests = [

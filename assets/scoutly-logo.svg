@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Scoutly logo">
+  <!-- Black rounded square container -->
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="#0A0F0D" stroke="#1F2D26" stroke-width="4"/>
+  <!-- Subtle inner lens backdrop -->
+  <circle cx="56" cy="54" r="30" fill="#121A16"/>
+  <!-- Magnifying glass handle -->
+  <line x1="79" y1="77" x2="102" y2="100" stroke="#22C55E" stroke-width="12" stroke-linecap="round"/>
+  <line x1="80" y1="78" x2="99" y2="97" stroke="#4ADE80" stroke-width="4" stroke-linecap="round" opacity="0.65"/>
+  <!-- Magnifying glass green ring -->
+  <circle cx="56" cy="54" r="31" fill="none" stroke="#22C55E" stroke-width="8"/>
+  <!-- Subtle bright green lens sheen -->
+  <path d="M 35 39 A 25 25 0 0 1 60 29" fill="none" stroke="#4ADE80" stroke-width="3" stroke-linecap="round" opacity="0.75"/>
+  <!-- Original geometric football inside lens -->
+  <circle cx="56" cy="54" r="15.5" fill="#F1F5F2" stroke="#0A0F0D" stroke-width="1.8"/>
+  <!-- Center pentagon -->
+  <polygon points="56,47.5 62.2,52 59.8,59.2 52.2,59.2 49.8,52" fill="#0A0F0D"/>
+  <!-- Seam spokes -->
+  <line x1="56" y1="47.5" x2="56" y2="39" stroke="#0A0F0D" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="62.2" y1="52" x2="70" y2="49" stroke="#0A0F0D" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="59.8" y1="59.2" x2="64.5" y2="66" stroke="#0A0F0D" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="52.2" y1="59.2" x2="47.5" y2="66" stroke="#0A0F0D" stroke-width="1.8" stroke-linecap="round"/>
+  <line x1="49.8" y1="52" x2="42" y2="49" stroke="#0A0F0D" stroke-width="1.8" stroke-linecap="round"/>
+</svg>
