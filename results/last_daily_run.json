@@ -1,5 +1,5 @@
 {
-  "timestamp": "2026-12-10 09:01:30",
+  "timestamp": "2026-12-10 22:30:31",
   "status": "stopped_limit",
   "requests_used": 0,
   "requests_today": 90,
@@ -13,5 +13,7 @@
   "snapshot_mb": 2.11,
   "pushed": true,
   "ucl_progress": "UCL 2024: 77 of 189 matches saved (112 left, ~2 day(s) remaining)",
+  "telegram_status": "failed",
+  "telegram_error": "TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID is not set in .env.",
   "error": null
 }
