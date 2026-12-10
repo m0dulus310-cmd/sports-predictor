@@ -1374,8 +1374,8 @@ def test_today_matches_and_simplified_ui():
 
     print("  [OK] Today's Matches, WAT time, pre-kickoff lock, and simplified 4-page UI verified")
 
-    # Verify Scoutly brand assets & theme configuration exist cleanly
-    for asset_name in ("scoutly-logo.svg", "scoutly-favicon.svg", "scoutly-favicon.png", "scoutly-apple-touch-icon.png", "scoutly-icon.png"):
+    # Verify OddVault brand assets & theme configuration exist cleanly
+    for asset_name in ("oddvault-logo.svg", "oddvault-favicon.svg", "oddvault-favicon.png", "oddvault-apple-touch-icon.png", "oddvault-icon.png"):
         assert os.path.exists(os.path.join(project_root, "assets", asset_name)), f"Missing brand asset: {asset_name}"
     with open(os.path.join(project_root, ".streamlit", "config.toml"), "r", encoding="utf-8") as cf:
         cfg_txt = cf.read()
@@ -1775,7 +1775,7 @@ def test_billing_security_and_legal():
                 "data": {
                     "id": 991122,
                     "domain": "test",
-                    "reference": "scoutly_test_abc123",
+                    "reference": "oddvault_test_abc123",
                     "customer": {"email": sample_email, "customer_code": "CUS_test1"},
                     "subscription_code": "SUB_test1",
                     "email_token": "tok_test1",
@@ -1880,7 +1880,7 @@ def test_billing_security_and_legal():
 def main():
     """Run all tests."""
     print("="*60)
-    print("SCOUTLY - TEST SUITE")
+    print("ODDVAULT - TEST SUITE")
     print("="*60)
     
     tests = [

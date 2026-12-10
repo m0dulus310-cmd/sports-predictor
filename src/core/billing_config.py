@@ -1,4 +1,4 @@
-"""Central plan limits, pricing, grace-period, and test-mode settings for Scoutly.
+"""Central plan limits, pricing, grace-period, and test-mode settings for OddVault.
 
 Edit these values in one place to adjust Free vs. Premium limits or prices.
 BILLING_TEST_MODE stays True until KYC, tax, legal review, and forward accuracy are ready.

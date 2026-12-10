@@ -1,4 +1,4 @@
-"""Tiny standalone FastAPI webhook backend for Scoutly Paystack Test-Mode events.
+"""Tiny standalone FastAPI webhook backend for OddVault Paystack Test-Mode events.
 
 Run locally alongside Streamlit:
     uvicorn src.api.billing_server:app --host 127.0.0.1 --port 8000
@@ -13,7 +13,7 @@ from src.core.billing_config import BILLING_TEST_MODE
 from src.core.paystack_billing import process_paystack_webhook
 
 app = FastAPI(
-    title="Scoutly Billing Webhook Service",
+    title="OddVault Billing Webhook Service",
     docs_url=None,
     redoc_url=None,
 )
@@ -21,7 +21,7 @@ app = FastAPI(
 
 @app.get("/health")
 def health_check():
-    return {"status": "ok", "app": "Scoutly", "test_mode": BILLING_TEST_MODE}
+    return {"status": "ok", "app": "OddVault", "test_mode": BILLING_TEST_MODE}
 
 
 @app.post("/webhooks/paystack")

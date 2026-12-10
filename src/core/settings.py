@@ -83,7 +83,7 @@ class Settings(BaseSettings):
     )
     BILLING_BACKEND_URL: str = Field(
         default="http://127.0.0.1:8000",
-        description="URL for Scoutly FastAPI billing/webhook backend"
+        description="URL for OddVault FastAPI billing/webhook backend"
     )
     BILLING_CALLBACK_URL: str = Field(
         default="http://localhost:8501/?page=account",

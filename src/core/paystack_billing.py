@@ -1,7 +1,7 @@
 """Paystack Test-Mode billing, webhook verification, subscription lifecycle, and plan gating.
 
 Strictly operates in TEST MODE ONLY while BILLING_TEST_MODE is True.
-Card details are never handled by Scoutly — Paystack's hosted checkout handles all cards.
+Card details are never handled by OddVault — Paystack's hosted checkout handles all cards.
 Never trust browser redirect parameters to upgrade an account; only verified Paystack webhooks do.
 """
 
@@ -193,7 +193,7 @@ def create_checkout_session(
     plan_code: Optional[str] = None,
     http_post: Optional[Callable] = None,
 ) -> Dict:
-    """Create a Paystack Hosted Checkout link in TEST MODE ONLY. No card details touch Scoutly."""
+    """Create a Paystack Hosted Checkout link in TEST MODE ONLY. No card details touch OddVault."""
     if not BILLING_TEST_MODE:
         return {"ok": False, "error": "Checkout is locked until live compliance checks are completed."}
 
@@ -217,7 +217,7 @@ def create_checkout_session(
     finally:
         session.close()
 
-    reference = f"scoutly_test_{secrets.token_hex(8)}"
+    reference = f"oddvault_test_{secrets.token_hex(8)}"
     payload: Dict = {
         "email": clean_email,
         "amount": int(PREMIUM_PRICE_NGN * 100),  # Paystack expects kobo
@@ -225,7 +225,7 @@ def create_checkout_session(
         "reference": reference,
         "callback_url": cb_url,
         "metadata": {
-            "app": "Scoutly",
+            "app": "OddVault",
             "test_mode": True,
             "cancel_action": cb_url,
         },

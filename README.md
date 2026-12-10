@@ -1,8 +1,8 @@
 <p align="left">
-  <img src="assets/scoutly-logo.svg" alt="Scoutly logo" width="64" height="64">
+  <img src="assets/oddvault-logo.svg" alt="OddVault logo" width="64" height="64">
 </p>
 
-# Scoutly
+# OddVault
 
 > **Honest picks. Tested accuracy.**
 
@@ -202,13 +202,13 @@ Get-Content logs/daily_refresh.log -Tail 25
 ```text
 sports-predictor/
 ├── .env.example                 # Environment template (copy to .env locally)
-├── .streamlit/config.toml       # Scoutly dark obsidian & green Streamlit theme
-├── assets/                      # Original Scoutly SVG logo & PNG browser/phone icons
+├── .streamlit/config.toml       # OddVault dark obsidian & green Streamlit theme
+├── assets/                      # Original OddVault SVG logo & PNG browser/phone icons
 ├── requirements.txt             # Python dependencies
 ├── data/
 │   ├── csv/                     # Bundled historical European football CSVs (2021–2024)
 │   └── snapshot.db              # Slim read-only SQLite snapshot for web hosting
-├── docs/screenshots/            # Updated Scoutly UI screenshots for documentation
+├── docs/screenshots/            # Updated OddVault UI screenshots for documentation
 ├── results/                     # Saved backtest summaries & latest daily run status
 ├── scripts/
 │   └── setup_daily_task.ps1     # Windows Task Scheduler installer (08:00 AM & 10:30 PM WAT)
@@ -223,7 +223,7 @@ sports-predictor/
 │   ├── create_snapshot.py       # Builds data/snapshot.db from data/matches.db
 │   ├── daily_refresh.py         # Single idempotent daily update + Telegram + log + snapshot + push
 │   ├── download_upcoming.py     # Upcoming fixtures & odds downloader (<=90 req/day)
-│   └── streamlit_app.py         # Mobile-first Scoutly Streamlit web app
+│   └── streamlit_app.py         # Mobile-first OddVault Streamlit web app
 └── tests/
     └── test_all.py              # 30 end-to-end, security, billing webhook, Telegram & UI tests
 ```

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Launch Scoutly locally (if not already running) and open it in your default browser.
+Launch OddVault locally (if not already running) and open it in your default browser.
 #>
 param(
     [int]$Port = 8501

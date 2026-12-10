@@ -1,4 +1,4 @@
-"""Plain-English Legal templates and Paystack Test Mode reference for Scoutly."""
+"""Plain-English Legal templates and Paystack Test Mode reference for OddVault."""
 
 LEGAL_REVIEW_BANNER = (
     "Template Notice: These legal pages are plain-English starting templates. "
@@ -9,27 +9,27 @@ LEGAL_REVIEW_BANNER = (
 TERMS_OF_SERVICE_MD = """
 ### Terms of Service (Template)
 
-1. **What Scoutly Is:** Scoutly (*Honest picks. Tested accuracy.*) is a sports data and statistical analysis tool. It is **not** a betting operator, bookmaker, or financial advisor.
+1. **What OddVault Is:** OddVault (*Honest picks. Tested accuracy.*) is a sports data and statistical analysis tool. It is **not** a betting operator, bookmaker, or financial advisor.
 2. **No Guarantees:** Sports outcomes are unpredictable. Historical accuracy and value edges **never guarantee** wins or future profits. **Picks aren't guaranteed.**
-3. **18+ Only:** You must be **18 years or older** (or the legal age in your jurisdiction) to create an account or use Scoutly. Bet only what you can afford to lose.
+3. **18+ Only:** You must be **18 years or older** (or the legal age in your jurisdiction) to create an account or use OddVault. Bet only what you can afford to lose.
 4. **Plans & Billing (Test Mode):** Premium subscriptions unlock all qualified picks, Top value picks, and daily Telegram messages. During testing, no real money moves. Subscriptions can be cancelled anytime from your Account page.
-5. **Fair Use:** You may not scrape, resell, or redistribute Scoutly picks or attempt to bypass access limits, rate limits, or webhook checks.
+5. **Fair Use:** You may not scrape, resell, or redistribute OddVault picks or attempt to bypass access limits, rate limits, or webhook checks.
 """
 
 PRIVACY_POLICY_MD = """
 ### Privacy Policy (Template — Nigeria NDPA Aware)
 
-1. **Minimal Data Collected:** When you sign in with Google, Scoutly stores **only** what is strictly required to run your account: your **email address**, **current plan** (`free` or `premium`), **subscription status**, **terms-acceptance timestamp**, and **billing period dates**.
-2. **Card Details Never Touch Scoutly:** Payments run on Paystack's hosted checkout page. Scoutly never sees, collects, or stores credit/debit card numbers or CVV codes.
+1. **Minimal Data Collected:** When you sign in with Google, OddVault stores **only** what is strictly required to run your account: your **email address**, **current plan** (`free` or `premium`), **subscription status**, **terms-acceptance timestamp**, and **billing period dates**.
+2. **Card Details Never Touch OddVault:** Payments run on Paystack's hosted checkout page. OddVault never sees, collects, or stores credit/debit card numbers or CVV codes.
 3. **Logs & Confidentiality:** API keys, passwords, webhook secrets, and user emails are excluded/redacted from application logs and public snapshots.
-4. **Your Rights & Account Deletion:** Under data protection principles (including Nigeria's NDPA), you can delete your Scoutly account and personal data at any time using the **Delete My Account** button on the Account page.
+4. **Your Rights & Account Deletion:** Under data protection principles (including Nigeria's NDPA), you can delete your OddVault account and personal data at any time using the **Delete My Account** button on the Account page.
 """
 
 REFUND_POLICY_MD = """
 ### Refund & Cancellation Policy (Template)
 
 1. **Cancel Anytime:** You can cancel your subscription anytime from **Account -> Manage Subscription**. Cancellation stops future renewals.
-2. **Failed Renewal Grace Period:** If a recurring charge fails, Scoutly grants a short **3-day grace period** before returning the account to the **Free** plan.
+2. **Failed Renewal Grace Period:** If a recurring charge fails, OddVault grants a short **3-day grace period** before returning the account to the **Free** plan.
 3. **Refunds:** During Test Mode, all transactions use Paystack test cards and involve no real funds. Before switching to live billing, define your live refund window (for example, accidental duplicate charges or technical billing errors refunded within 7 days via Paystack).
 4. **No Refunds for Match Losses:** Because sports outcomes carry risk and **picks aren't guaranteed**, subscription fees cover data access and software tools rather than match results.
 """
@@ -37,7 +37,7 @@ REFUND_POLICY_MD = """
 PAYSTACK_TEST_MODE_GUIDE_MD = """
 ### How to Test Billing Safely (Paystack Test Mode)
 
-1. Confirm your `.env` (or Streamlit Secrets) uses **`sk_test_...`** (Scoutly blocks `sk_live_...` keys while `BILLING_TEST_MODE = True`).
+1. Confirm your `.env` (or Streamlit Secrets) uses **`sk_test_...`** (OddVault blocks `sk_live_...` keys while `BILLING_TEST_MODE = True`).
 2. Start the small webhook server locally:
    ```bash
    uvicorn src.api.billing_server:app --host 127.0.0.1 --port 8000

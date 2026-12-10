@@ -1,4 +1,4 @@
-"""Scoutly — Honest picks. Tested accuracy. (Mobile-First Web App: Picks, Match, Results, About)."""
+"""OddVault — Honest picks. Tested accuracy. (Mobile-First Web App: Picks, Match, Results, About)."""
 
 import base64
 from datetime import date, timedelta
@@ -102,12 +102,12 @@ from sports.football.value.analysis import (
     value_edge,
 )
 
-FAVICON_PNG_PATH = os.path.join(project_root, "assets", "scoutly-favicon.png")
-APPLE_ICON_PNG_PATH = os.path.join(project_root, "assets", "scoutly-apple-touch-icon.png")
-LOGO_SVG_PATH = os.path.join(project_root, "assets", "scoutly-logo.svg")
+FAVICON_PNG_PATH = os.path.join(project_root, "assets", "oddvault-favicon.png")
+APPLE_ICON_PNG_PATH = os.path.join(project_root, "assets", "oddvault-apple-touch-icon.png")
+LOGO_SVG_PATH = os.path.join(project_root, "assets", "oddvault-logo.svg")
 
 st.set_page_config(
-    page_title="Scoutly — Honest picks. Tested accuracy.",
+    page_title="OddVault — Honest picks. Tested accuracy.",
     page_icon=FAVICON_PNG_PATH if os.path.exists(FAVICON_PNG_PATH) else "🔍",
     layout="centered",
     initial_sidebar_state="collapsed",
@@ -136,7 +136,7 @@ if _fav_b64:
 if _apple_b64:
     _icon_links_html += f'<link rel="apple-touch-icon" sizes="180x180" href="data:image/png;base64,{_apple_b64}">'
 
-# Scoutly dark obsidian & green theme (Sora headings, Inter body, system font fallback)
+# OddVault dark obsidian & green theme (Sora headings, Inter body, system font fallback)
 st.markdown(
     f"""
 {_icon_links_html}
@@ -204,7 +204,7 @@ st.markdown(
         background: radial-gradient(ellipse at 24% 35%, rgba(34, 197, 94, 0.14), rgba(10, 15, 13, 0) 68%);
         pointer-events: none;
         z-index: 0;
-        animation: scoutlyGlowIn 450ms ease-out both;
+        animation: oddvaultGlowIn 450ms ease-out both;
     }}
     .brand-bar > * {{
         position: relative;
@@ -261,16 +261,16 @@ st.markdown(
     .card:active {{
         transform: scale(0.99);
     }}
-    @keyframes scoutlyGlowIn {{
+    @keyframes oddvaultGlowIn {{
         from {{ opacity: 0; transform: translateY(-4px); }}
         to {{ opacity: 1; transform: translateY(0); }}
     }}
-    @keyframes scoutlyEnter {{
+    @keyframes oddvaultEnter {{
         from {{ opacity: 0; transform: translateY(8px); }}
         to {{ opacity: 1; transform: translateY(0); }}
     }}
-    .scoutly-enter {{
-        animation: scoutlyEnter 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    .oddvault-enter {{
+        animation: oddvaultEnter 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
         animation-delay: calc(var(--stagger-i, 0) * 60ms);
     }}
     /* Confidence ring */
@@ -293,9 +293,9 @@ st.markdown(
         display: block;
     }}
     .conf-ring-arc {{
-        animation: scoutlyRingIn 440ms cubic-bezier(0.22, 1, 0.36, 1) both;
+        animation: oddvaultRingIn 440ms cubic-bezier(0.22, 1, 0.36, 1) both;
     }}
-    @keyframes scoutlyRingIn {{
+    @keyframes oddvaultRingIn {{
         from {{ opacity: 0.2; transform: scale(0.92); }}
         to {{ opacity: 1; transform: scale(1); }}
     }}
@@ -677,7 +677,7 @@ def render_footer():
     st.markdown(
         f"""
         <div class="footer-box">
-            <div class="footer-brand">Scoutly — Honest picks. Tested accuracy.</div>
+            <div class="footer-brand">OddVault — Honest picks. Tested accuracy.</div>
             <strong>18+ Responsible Gambling:</strong> Picks are based on historical patterns, not guarantees.
             Past performance never promises future results. Bet only what you can afford to lose.
             Need support or regulation info in Nigeria? Visit
@@ -732,7 +732,7 @@ def render_top_nav() -> str:
             <div class="brand-left">
                 <div class="brand-logo">{logo_svg}</div>
                 <div>
-                    <div class="brand-title">Scoutly</div>
+                    <div class="brand-title">OddVault</div>
                     <div class="brand-sub">Honest picks. Tested accuracy.</div>
                 </div>
             </div>
@@ -851,7 +851,7 @@ def _render_match_detail_panel(card: dict, user_plan: str = "free"):
 
         st.markdown(
             f"""
-            <div class="card scoutly-enter" style="--stagger-i:{min(p_idx, 5)};">
+            <div class="card oddvault-enter" style="--stagger-i:{min(p_idx, 5)};">
                 <div class="card-meta">{pred['bet_type_label']}</div>
                 <div class="pick-line">{pred['plain_pick']} {status_badge}{val_badge}</div>
                 <div class="card-meta">Confidence: <strong>{pred['confidence_label']}</strong> · {odds_txt}</div>
@@ -966,7 +966,7 @@ def _render_today_section(db_path: str, sport: str, user_plan: str = "free"):
             with col_info:
                 st.markdown(
                     f"""
-                    <div class="card scoutly-enter" style="--stagger-i:{min(base_idx + g_idx, 5)};">
+                    <div class="card oddvault-enter" style="--stagger-i:{min(base_idx + g_idx, 5)};">
                         <div class="card-meta">{c['league']} · {score_or_time}</div>
                         <div class="card-title">{c['home_team']} vs {c['away_team']}</div>
                         <div>{badge_html}{val_badge_html}</div>
@@ -1045,7 +1045,7 @@ def _render_top5_cards(db_path: str, sport: str, user_plan: str = "free"):
 
         st.markdown(
             f"""
-            <div class="card scoutly-enter" style="--stagger-i:{min(idx - 1, 5)};">
+            <div class="card oddvault-enter" style="--stagger-i:{min(idx - 1, 5)};">
                 <div class="card-meta">{idx}. {pick.get('league', sport)} · {pick['date']} {pick.get('time') or ''}</div>
                 <div class="card-title">{pick['match']}</div>
                 <div class="pick-line">{plain_pick} {rel_badge}{val_badge}</div>
@@ -1229,7 +1229,7 @@ def _render_football_match_detail(db_path: str, league: str, home_team: str, awa
     skel.empty()
     st.markdown(
         f"""
-        <div class="card scoutly-enter" style="--stagger-i:0;">
+        <div class="card oddvault-enter" style="--stagger-i:0;">
             <div class="card-meta">{league} · Quick Summary</div>
             <div class="card-title">Favoured lean: {mw['plain_pick']}</div>
             <div class="pick-line">Best look: {headline['plain_pick']} {badge}{val_headline_badge}</div>
@@ -1331,7 +1331,7 @@ def _render_basketball_match_detail(db_path: str, league: str, home_team: str, a
     )
     st.markdown(
         f"""
-        <div class="card scoutly-enter" style="--stagger-i:0;">
+        <div class="card oddvault-enter" style="--stagger-i:0;">
             <div class="card-meta">{league} · Quick Summary</div>
             <div class="pick-line">{format_plain_english_pick(gw['type'], gw['pick'], home_team, away_team)} {badge}</div>
             <div class="card-meta">Confidence: <strong>{format_confidence_label(gw['confidence'])}</strong></div>
@@ -1410,7 +1410,7 @@ def _render_nfl_match_detail(db_path: str, league: str, home_team: str, away_tea
     )
     st.markdown(
         f"""
-        <div class="card scoutly-enter" style="--stagger-i:0;">
+        <div class="card oddvault-enter" style="--stagger-i:0;">
             <div class="card-meta">{league} · Quick Summary</div>
             <div class="pick-line">{format_plain_english_pick(gw['type'], gw['pick'], home_team, away_team)} {badge}</div>
             <div class="card-meta">Confidence: <strong>{format_confidence_label(gw['confidence'])}</strong></div>
@@ -1645,11 +1645,11 @@ def render_results_page():
 # PAGE 4: ABOUT
 # ============================================================
 def render_about_page():
-    st.subheader("How Scoutly Works")
+    st.subheader("How OddVault Works")
     st.caption("Honest picks. Tested accuracy.")
     st.markdown(
         """
-        Scoutly is an honest multi-sport research tool covering **Football**, **Basketball (NBA)**, and **American Football (NFL)**.
+        OddVault is an honest multi-sport research tool covering **Football**, **Basketball (NBA)**, and **American Football (NFL)**.
 
         1. **No looking into the future:** For every match, team form (recent wins, goals/points, shots, rest days) is calculated **only from games played before that date**.
         2. **Beat a simple baseline:** Every bet type must clear **60%+ accuracy** on at least **50 out-of-sample test matches**, and beat simply picking the most common outcome by **3+ percentage points**. Anything else is labeled **Not reliable yet**.
@@ -1663,7 +1663,7 @@ def render_about_page():
         f"""
         <div class="card">
             <div style="margin-bottom:0.45rem;">{_badge_html("Reliable", "reliable")} — Market passed the 60%+ accuracy and baseline checks.</div>
-            <div style="margin-bottom:0.45rem;">{_badge_html("Top value", "value")} — Best value pick where Scoutly's probability meaningfully beats bookmaker fair odds.</div>
+            <div style="margin-bottom:0.45rem;">{_badge_html("Top value", "value")} — Best value pick where OddVault's probability meaningfully beats bookmaker fair odds.</div>
             <div style="margin-bottom:0.45rem;">{_badge_html("Not reliable yet", "neutral")} — Not enough test evidence yet; treat as informational only.</div>
             <div style="margin-bottom:0.45rem;">{_badge_html("Wrong", "loss")} — A settled pick that lost.</div>
             <div>{_badge_html("Paused / Caution", "warning")} — Caution notice, missing team data, or a market paused due to drift.</div>
@@ -1684,7 +1684,7 @@ def render_about_page():
 
     st.subheader("Third-Party Assets & Licences")
     st.caption(
-        "All Scoutly logos, icons, SVG confidence rings, skeleton cards, and animations are original code written for this project. "
+        "All OddVault logos, icons, SVG confidence rings, skeleton cards, and animations are original code written for this project. "
         "Web typography uses Google Fonts (**Sora** and **Inter**), both licensed under the **SIL Open Font License 1.1 (OFL-1.1)**, "
         "which allows free commercial and personal use, with clean system-font fallbacks offline."
     )
@@ -1708,13 +1708,13 @@ def render_account_page():
     mode_tag = "TEST MODE ONLY (no real money moves)" if BILLING_TEST_MODE else "Live Mode"
     st.markdown(
         f'<div class="caution-banner"><strong>Billing Mode:</strong> {mode_tag}. '
-        "Card details never touch Scoutly—Paystack's hosted checkout handles all payments safely.</div>",
+        "Card details never touch OddVault—Paystack's hosted checkout handles all payments safely.</div>",
         unsafe_allow_html=True,
     )
 
     if st.query_params.get("reference") or st.query_params.get("trxref"):
         st.info(
-            "Returned from Paystack checkout. Scoutly never upgrades from a browser URL—"
+            "Returned from Paystack checkout. OddVault never upgrades from a browser URL—"
             "your plan updates automatically once Paystack's signed webhook confirms payment."
         )
 
@@ -1748,11 +1748,11 @@ def render_account_page():
     if not user_ctx["logged_in"]:
         st.markdown("#### Sign in or Create Account")
         st.caption(
-            "Scoutly uses Google Login (OpenID Connect) so you never need another password. "
+            "OddVault uses Google Login (OpenID Connect) so you never need another password. "
             "We store only your email, plan status, terms consent, and subscription dates."
         )
         agreed = st.checkbox(
-            "I am 18+, accept the Terms of Service and Privacy Policy (NDPA), and understand Scoutly picks aren't guaranteed.",
+            "I am 18+, accept the Terms of Service and Privacy Policy (NDPA), and understand OddVault picks aren't guaranteed.",
             key="signup_terms_check",
         )
         if _oidc_configured():
@@ -1789,7 +1789,7 @@ def render_account_page():
 
         if user.terms_accepted_at is None:
             if st.checkbox(
-                "I am 18+, accept the Terms of Service and Privacy Policy (NDPA), and understand Scoutly picks aren't guaranteed.",
+                "I am 18+, accept the Terms of Service and Privacy Policy (NDPA), and understand OddVault picks aren't guaranteed.",
                 key="existing_terms_check",
             ):
                 if st.button("Save Terms Consent", type="primary", key="save_terms_btn"):
@@ -1831,12 +1831,12 @@ def render_account_page():
             st.logout()
 
         with st.expander("Delete My Account & Data (Privacy / NDPA)"):
-            st.caption("This permanently deletes your account row and subscription metadata from Scoutly.")
+            st.caption("This permanently deletes your account row and subscription metadata from OddVault.")
             confirm_del = st.text_input("Type DELETE to confirm", key="delete_confirm_input")
             if st.button("Delete My Account Permanently", key="delete_acct_btn"):
                 if confirm_del.strip() == "DELETE":
                     delete_user_account(user.email)
-                    st.success("Your Scoutly account data has been deleted.")
+                    st.success("Your OddVault account data has been deleted.")
                     st.logout()
                 else:
                     st.warning("Please type DELETE exactly to confirm.")

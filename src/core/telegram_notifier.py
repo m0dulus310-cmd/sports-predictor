@@ -290,7 +290,7 @@ def build_morning_message(
 
     date_hdr = target_date.strftime("%a %d %b %Y")
     lines = [
-        f"Scoutly — Morning Picks ({date_hdr})",
+        f"OddVault — Morning Picks ({date_hdr})",
         "Honest picks. Tested accuracy.",
         "",
     ]
@@ -355,7 +355,7 @@ def build_evening_message(
 
     date_hdr = target_date.strftime("%a %d %b %Y")
     lines = [
-        f"Scoutly — Evening Results ({date_hdr})",
+        f"OddVault — Evening Results ({date_hdr})",
         "Honest picks. Tested accuracy.",
         "",
     ]

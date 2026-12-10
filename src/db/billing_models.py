@@ -1,4 +1,4 @@
-"""Minimal SQLAlchemy models for Scoutly user accounts and Paystack webhook idempotency.
+"""Minimal SQLAlchemy models for OddVault user accounts and Paystack webhook idempotency.
 
 Stored separately from sports data (data/matches.db and data/snapshot.db) so personal data
 never leaks into the public read-only snapshot.
