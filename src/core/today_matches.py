@@ -1,0 +1,605 @@
+"""Today's Matches & Match-Card service for the Picks page.
+
+Handles:
+- Nigeria time (WAT = UTC+1) kickoff formatting
+- Pre-kickoff vs Live vs Finished match state detection (never predicts after kickoff)
+- Plain-English pick & confidence labels
+- Grouping into 'Recommended' (qualified pick available) and 'Other matches'
+- Saving pre-kickoff predictions to the predictions log without duplicates
+"""
+
+from datetime import date, datetime, timedelta, timezone
+from typing import Dict, List, Optional
+
+from src.core.weekly_report import DEFAULT_OVERRIDES_PATH, build_weekly_report
+from src.db.models import (
+    AmericanFootballMatch,
+    AmericanFootballPredictionLog,
+    AmericanFootballTeamGameStats,
+    BasketballMatch,
+    BasketballPredictionLog,
+    BasketballTeamGameStats,
+    Match,
+    PredictionLog,
+    TeamMatchStats,
+    get_session,
+)
+from src.sports.american_football.backtest.predict import (
+    AmericanFootballBacktestEngine,
+    DEFAULT_NFL_SPREAD_LINE,
+    DEFAULT_NFL_TOTAL_LINE,
+)
+from src.sports.american_football.picks.top_picks import load_nfl_backtest_results
+from src.sports.american_football.stats.compute_stats import AmericanFootballStatsCalculator
+from src.sports.basketball.backtest.predict import (
+    BasketballBacktestEngine,
+    DEFAULT_SPREAD_LINE,
+    DEFAULT_TOTAL_LINE,
+)
+from src.sports.basketball.picks.top_picks import load_basketball_backtest_results
+from src.sports.basketball.stats.compute_stats import BasketballStatsCalculator
+from src.sports.football.backtest.predict import BacktestEngine, get_calibrated_prob
+from src.sports.football.picks.top_picks import load_backtest_results, load_ucl_backtest_results
+from src.sports.football.stats.compute_stats import TeamStatsCalculator
+from src.sports.football.value.analysis import (
+    VALUE_THRESHOLD,
+    get_pick_odds_and_bookmaker_prob,
+    is_value_pick,
+    value_edge,
+)
+
+WAT_TZ = timezone(timedelta(hours=1))
+FINISHED_STATUSES = {"FT", "AET", "PEN", "AWD", "WO", "ABD"}
+LIVE_STATUSES = {"1H", "HT", "2H", "ET", "BT", "P", "LIVE", "INT", "Q1", "Q2", "Q3", "Q4", "OT"}
+
+
+def now_utc() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def now_wat() -> datetime:
+    return datetime.now(WAT_TZ)
+
+
+def format_kickoff_wat(match) -> str:
+    """Return kickoff time formatted in Nigeria time (WAT), e.g. '20:00 WAT'."""
+    kickoff_utc = getattr(match, "kickoff_utc", None)
+    if kickoff_utc is not None:
+        dt = kickoff_utc.replace(tzinfo=timezone.utc).astimezone(WAT_TZ)
+        return f"{dt.strftime('%H:%M')} WAT"
+    mt = getattr(match, "match_time", None)
+    if mt:
+        return f"{mt} WAT"
+    return "TBD (WAT)"
+
+
+def classify_match_state(match, current_utc: Optional[datetime] = None) -> str:
+    """Return 'finished', 'live', or 'upcoming' (strictly before kickoff)."""
+    if match.home_score is not None and match.away_score is not None:
+        return "finished"
+
+    st = (getattr(match, "fixture_status", None) or "").upper()
+    if st in FINISHED_STATUSES:
+        return "finished"
+    if st in LIVE_STATUSES:
+        return "live"
+
+    ref_utc = current_utc or now_utc()
+    kickoff_utc = getattr(match, "kickoff_utc", None)
+    if kickoff_utc is not None:
+        return "live" if ref_utc >= kickoff_utc else "upcoming"
+
+    # Fallback when exact timestamp isn't known: if match_date is earlier than today WAT, it already started
+    today_wat = ref_utc.replace(tzinfo=timezone.utc).astimezone(WAT_TZ).date()
+    if getattr(match, "match_date", None) and match.match_date < today_wat:
+        return "live"
+    return "upcoming"
+
+
+def format_plain_english_pick(bet_type: str, pick: str, home_team: str, away_team: str) -> str:
+    """Convert raw pick codes ('1X', 'H', 'Yes') into clear everyday English."""
+    if bet_type in ("match_winner", "game_winner"):
+        if pick == "H":
+            return f"{home_team} to win"
+        if pick == "A":
+            return f"{away_team} to win"
+        if pick == "D":
+            return "Match to end in a draw"
+    elif bet_type == "double_chance":
+        if pick == "1X":
+            return f"{home_team} to win or draw"
+        if pick == "X2":
+            return f"{away_team} to win or draw"
+        if pick == "12":
+            return "Either team to win (no draw)"
+    elif bet_type == "over_under_25":
+        return f"{pick} goals"
+    elif bet_type == "btts":
+        return "Both teams to score" if pick == "Yes" else "Clean sheet (both won't score)"
+    elif bet_type == "shots_on_target":
+        return pick.replace("Home ", f"{home_team} ").replace("Away ", f"{away_team} ") + " shots on target"
+    elif bet_type == "corners":
+        return f"{pick} total corners"
+    elif bet_type == "point_spread":
+        return pick.replace("Home", home_team).replace("Away", away_team) + " (spread)"
+    elif bet_type == "total_points":
+        return f"{pick} total points"
+    return pick
+
+
+def format_bet_type_label(bet_type: str) -> str:
+    labels = {
+        "match_winner": "Match Winner (90 mins)",
+        "double_chance": "Win or Draw (Double Chance)",
+        "over_under_25": "Total Goals Over/Under 2.5",
+        "btts": "Both Teams to Score",
+        "shots_on_target": "Shots on Target",
+        "corners": "Total Corners",
+        "game_winner": "Game Winner",
+        "point_spread": "Point Spread",
+        "total_points": "Total Points",
+    }
+    return labels.get(bet_type, bet_type.replace("_", " ").title())
+
+
+def format_confidence_label(prob: float) -> str:
+    if prob >= 0.70:
+        return f"High ({prob:.0%})"
+    if prob >= 0.60:
+        return f"Good ({prob:.0%})"
+    if prob >= 0.52:
+        return f"Fair ({prob:.0%})"
+    return f"Low ({prob:.0%})"
+
+
+def _load_saved_logs(session, log_cls, match_id: int) -> List[Dict]:
+    rows = session.query(log_cls).filter(log_cls.match_id == match_id).order_by(log_cls.id.asc()).all()
+    out = []
+    for r in rows:
+        out.append({
+            "bet_type": r.bet_type,
+            "bet_type_label": format_bet_type_label(r.bet_type),
+            "raw_pick": r.pick,
+            "confidence": r.model_prob if r.model_prob is not None else (r.confidence or 0.0),
+            "odds": r.odds,
+            "bookmaker_prob": r.bookmaker_prob,
+            "value_edge": r.value_edge,
+            "is_value": bool(r.is_value),
+            "tested_accuracy": r.tested_accuracy,
+            "sample_size": getattr(r, "sample_size", None),
+            "status": r.status or "pending",
+            "profit": r.profit,
+            "prediction_date": str(r.prediction_date) if r.prediction_date else "",
+        })
+    return out
+
+
+def _football_cards(
+    db_path: str,
+    target_date: date,
+    league_filter: Optional[str],
+    allow_log: bool,
+    current_utc: datetime,
+    paused_fb: set,
+) -> Dict:
+    session = get_session(db_path)
+    q = session.query(Match).filter(Match.match_date == target_date)
+    if league_filter and league_filter != "All Leagues":
+        q = q.filter(Match.league == league_filter)
+    matches = q.order_by(Match.kickoff_utc.asc(), Match.match_time.asc(), Match.id.asc()).all()
+
+    leagues_rows = session.query(Match.league).filter(Match.match_date >= target_date - timedelta(days=1)).distinct().all()
+    available_leagues = sorted({r[0] for r in leagues_rows if r[0]})
+
+    next_dates = []
+    if not matches:
+        next_q = (
+            session.query(Match.match_date)
+            .filter(Match.match_date > target_date)
+            .order_by(Match.match_date.asc())
+            .distinct()
+            .limit(5)
+            .all()
+        )
+        next_dates = [r[0] for r in next_q if r[0] is not None]
+
+    if not matches:
+        session.close()
+        return {"cards": [], "leagues": available_leagues, "next_dates": next_dates}
+
+    dom_bt = load_backtest_results() or {}
+    ucl_bt = load_ucl_backtest_results() or {}
+    calc = TeamStatsCalculator(db_path)
+    engine = BacktestEngine(db_path)
+
+    cards = []
+    for match in matches:
+        state = classify_match_state(match, current_utc)
+        saved_logs = _load_saved_logs(session, PredictionLog, match.id)
+        for item in saved_logs:
+            item["plain_pick"] = format_plain_english_pick(
+                item["bet_type"], item["raw_pick"], match.home_team, match.away_team
+            )
+            item["confidence_label"] = format_confidence_label(item["confidence"])
+
+        is_ucl = (match.league == "Champions League")
+        bt_data = ucl_bt if is_ucl else dom_bt
+        acc_results = bt_data.get("results", {})
+        cal = bt_data.get("calibration", {})
+        qualified_types = {k for k, v in acc_results.items() if v.get("qualified", False)} - paused_fb
+
+        card = {
+            "sport": "Football",
+            "match_id": match.id,
+            "league": match.league,
+            "stage": getattr(match, "stage", None),
+            "leg": getattr(match, "leg", None),
+            "date": str(match.match_date),
+            "kickoff_wat": format_kickoff_wat(match),
+            "home_team": match.home_team,
+            "away_team": match.away_team,
+            "home_score": match.home_score,
+            "away_score": match.away_score,
+            "state": state,
+            "badge": "",
+            "badge_tone": "neutral",
+            "is_recommended": False,
+            "has_value": False,
+            "best_edge": -999.0,
+            "best_confidence": 0.0,
+            "best_pick": None,
+            "predictions": [],
+            "saved_picks": saved_logs,
+            "home_form": None,
+            "away_form": None,
+            "not_enough_data_reason": None,
+        }
+
+        if state in ("live", "finished"):
+            card["badge"] = "Finished" if state == "finished" else "Live"
+            card["badge_tone"] = "finished" if state == "finished" else "live"
+            cards.append(card)
+            continue
+
+        # Upcoming: compute stats across ALL competitions strictly before match_date
+        hs = session.query(TeamMatchStats).filter(
+            TeamMatchStats.match_id == match.id, TeamMatchStats.team_name == match.home_team
+        ).first()
+        as_ = session.query(TeamMatchStats).filter(
+            TeamMatchStats.match_id == match.id, TeamMatchStats.team_name == match.away_team
+        ).first()
+        if not hs or not as_:
+            ch, ca = calc.compute_team_stats_for_match(match)
+            hs = hs or ch
+            as_ = as_ or ca
+
+        if hs:
+            card["home_form"] = (
+                f"{hs.l5_wins}W-{hs.l5_draws}D-{hs.l5_losses}L | "
+                f"Goals avg: {hs.l5_goals_for or 0:.1f} for / {hs.l5_goals_against or 0:.1f} against"
+                + (f" | {hs.days_rest}d rest" if getattr(hs, "days_rest", None) is not None else "")
+            )
+        if as_:
+            card["away_form"] = (
+                f"{as_.l5_wins}W-{as_.l5_draws}D-{as_.l5_losses}L | "
+                f"Goals avg: {as_.l5_goals_for or 0:.1f} for / {as_.l5_goals_against or 0:.1f} against"
+                + (f" | {as_.days_rest}d rest" if getattr(as_, "days_rest", None) is not None else "")
+            )
+
+        if not hs or not as_ or hs.has_enough_data_l5 != 1 or as_.has_enough_data_l5 != 1:
+            card["badge"] = "Not enough data"
+            card["badge_tone"] = "warning"
+            h_cnt = hs.prior_matches_count if hs else 0
+            a_cnt = as_.prior_matches_count if as_ else 0
+            card["not_enough_data_reason"] = (
+                f"Need at least 5 prior completed matches for both clubs "
+                f"({match.home_team}: {h_cnt}, {match.away_team}: {a_cnt})."
+            )
+            cards.append(card)
+            continue
+
+        ctx = engine.predictor.get_match_context(match, hs, as_)
+        raw_preds = engine.predictor.make_all_predictions(hs, as_, match_context=ctx)
+
+        pred_items = []
+        to_log = []
+        for pred in raw_preds:
+            bt = pred["type"]
+            acc_info = acc_results.get(bt, {})
+            is_qual = (bt in qualified_types) and pred["confidence"] >= 0.55
+            model_prob = get_calibrated_prob(bt, pred["confidence"], cal)
+            odds, bm_prob = get_pick_odds_and_bookmaker_prob(match, bt, pred["pick"])
+            edge = value_edge(model_prob, bm_prob) if bm_prob is not None else None
+            val_flag = is_value_pick(model_prob, bm_prob, VALUE_THRESHOLD)
+
+            item = {
+                "bet_type": bt,
+                "bet_type_label": format_bet_type_label(bt),
+                "raw_pick": pred["pick"],
+                "plain_pick": format_plain_english_pick(bt, pred["pick"], match.home_team, match.away_team),
+                "confidence": pred["confidence"],
+                "model_prob": round(model_prob, 4),
+                "confidence_label": format_confidence_label(model_prob),
+                "odds": round(odds, 2) if odds is not None else None,
+                "bookmaker_prob": round(bm_prob, 4) if bm_prob is not None else None,
+                "value_edge": round(edge, 4) if edge is not None else None,
+                "is_value": val_flag,
+                "qualified": is_qual,
+                "tested_accuracy": acc_info.get("accuracy", 0.0),
+                "sample_size": acc_info.get("total", 0),
+                "reasons": pred["reasons"],
+            }
+            pred_items.append(item)
+
+            if bt in ("match_winner", "double_chance", "over_under_25", "btts"):
+                to_log.append({
+                    "match_id": match.id,
+                    "match": f"{match.home_team} vs {match.away_team}",
+                    "date": str(match.match_date),
+                    "type": bt,
+                    "pick": pred["pick"],
+                    "confidence": pred["confidence"],
+                    "model_prob": item["model_prob"],
+                    "bookmaker_prob": item["bookmaker_prob"],
+                    "odds": item["odds"],
+                    "value_edge": item["value_edge"],
+                    "is_value": item["is_value"],
+                    "tested_accuracy": item["tested_accuracy"],
+                    "sample_size": item["sample_size"],
+                    "reasons": pred["reasons"],
+                })
+
+        if allow_log:
+            # Prefer logging qualified picks first (or core market picks so pre-kickoff forward log is always recorded)
+            qual_to_log = [p for p in to_log if p["type"] in qualified_types and p["confidence"] >= 0.55]
+            engine.save_predictions(qual_to_log or to_log[:1], prediction_date=date.today())
+
+        # Sort match's predictions: reliable first, then value, then confidence
+        pred_items.sort(
+            key=lambda x: (
+                1 if x["qualified"] else 0,
+                1 if x["is_value"] else 0,
+                x["value_edge"] if x["value_edge"] is not None else -999.0,
+                x["model_prob"],
+            ),
+            reverse=True,
+        )
+        card["predictions"] = pred_items
+        qual_items = [p for p in pred_items if p["qualified"]]
+        if qual_items:
+            best = qual_items[0]
+            card["is_recommended"] = True
+            card["best_pick"] = best
+            card["has_value"] = best["is_value"]
+            card["best_edge"] = best["value_edge"] if best["value_edge"] is not None else -999.0
+            card["best_confidence"] = best["model_prob"]
+            card["badge"] = "Reliable pick available"
+            card["badge_tone"] = "reliable"
+        else:
+            card["best_pick"] = pred_items[0] if pred_items else None
+            card["badge"] = "Not reliable yet"
+            card["badge_tone"] = "neutral"
+
+        cards.append(card)
+
+    calc.close()
+    engine.close()
+    session.close()
+    return {"cards": cards, "leagues": available_leagues, "next_dates": next_dates}
+
+
+def _basketball_or_nfl_cards(
+    db_path: str,
+    sport: str,
+    target_date: date,
+    league_filter: Optional[str],
+    allow_log: bool,
+    current_utc: datetime,
+    paused_set: set,
+) -> Dict:
+    is_bb = (sport == "Basketball")
+    match_cls = BasketballMatch if is_bb else AmericanFootballMatch
+    stats_cls = BasketballTeamGameStats if is_bb else AmericanFootballTeamGameStats
+    log_cls = BasketballPredictionLog if is_bb else AmericanFootballPredictionLog
+
+    session = get_session(db_path)
+    q = session.query(match_cls).filter(match_cls.match_date == target_date)
+    if league_filter and league_filter != "All Leagues":
+        q = q.filter(match_cls.league == league_filter)
+    matches = q.order_by(match_cls.match_time.asc(), match_cls.id.asc()).all()
+
+    available_leagues = sorted({r[0] for r in session.query(match_cls.league).distinct().all() if r[0]})
+    next_dates = []
+    if not matches:
+        next_q = (
+            session.query(match_cls.match_date)
+            .filter(match_cls.match_date > target_date)
+            .order_by(match_cls.match_date.asc())
+            .distinct()
+            .limit(5)
+            .all()
+        )
+        next_dates = [r[0] for r in next_q if r[0] is not None]
+        session.close()
+        return {"cards": [], "leagues": available_leagues, "next_dates": next_dates}
+
+    bt_data = (load_basketball_backtest_results() if is_bb else load_nfl_backtest_results()) or {}
+    acc_results = bt_data.get("results", {})
+    qualified_types = {k for k, v in acc_results.items() if v.get("qualified", False)} - paused_set
+
+    calc = BasketballStatsCalculator(db_path) if is_bb else AmericanFootballStatsCalculator(db_path)
+    engine = BasketballBacktestEngine(db_path) if is_bb else AmericanFootballBacktestEngine(db_path)
+
+    cards = []
+    for match in matches:
+        state = classify_match_state(match, current_utc)
+        saved_logs = _load_saved_logs(session, log_cls, match.id)
+        for item in saved_logs:
+            item["plain_pick"] = format_plain_english_pick(
+                item["bet_type"], item["raw_pick"], match.home_team, match.away_team
+            )
+            item["confidence_label"] = format_confidence_label(item["confidence"])
+
+        card = {
+            "sport": sport,
+            "match_id": match.id,
+            "league": match.league,
+            "stage": None,
+            "leg": None,
+            "date": str(match.match_date),
+            "kickoff_wat": format_kickoff_wat(match),
+            "home_team": match.home_team,
+            "away_team": match.away_team,
+            "home_score": match.home_score,
+            "away_score": match.away_score,
+            "state": state,
+            "badge": "",
+            "badge_tone": "neutral",
+            "is_recommended": False,
+            "has_value": False,
+            "best_edge": -999.0,
+            "best_confidence": 0.0,
+            "best_pick": None,
+            "predictions": [],
+            "saved_picks": saved_logs,
+            "home_form": None,
+            "away_form": None,
+            "not_enough_data_reason": None,
+        }
+
+        if state in ("live", "finished"):
+            card["badge"] = "Finished" if state == "finished" else "Live"
+            card["badge_tone"] = "finished" if state == "finished" else "live"
+            cards.append(card)
+            continue
+
+        hs = session.query(stats_cls).filter(stats_cls.match_id == match.id, stats_cls.team_name == match.home_team).first()
+        as_ = session.query(stats_cls).filter(stats_cls.match_id == match.id, stats_cls.team_name == match.away_team).first()
+        if not hs or not as_:
+            ch, ca = calc.compute_team_stats_for_match(match)
+            hs = hs or ch
+            as_ = as_ or ca
+
+        enough = (
+            hs is not None
+            and as_ is not None
+            and ((hs.has_enough_data_l5 == 1 and as_.has_enough_data_l5 == 1) if is_bb else (hs.has_enough_data_l3 == 1 and as_.has_enough_data_l3 == 1))
+        )
+        if not enough:
+            card["badge"] = "Not enough data"
+            card["badge_tone"] = "warning"
+            card["not_enough_data_reason"] = "Too few prior completed games to make an honest prediction."
+            cards.append(card)
+            continue
+
+        if is_bb:
+            s_line = bt_data.get("spread_line", DEFAULT_SPREAD_LINE)
+            t_line = bt_data.get("total_line", DEFAULT_TOTAL_LINE)
+            raw_preds = engine.predictor.make_all_predictions(hs, as_, spread_line=s_line, total_line=t_line)
+        else:
+            s_line = match.spread_line if match.spread_line is not None else DEFAULT_NFL_SPREAD_LINE
+            t_line = match.total_line if match.total_line is not None else DEFAULT_NFL_TOTAL_LINE
+            raw_preds = engine.predictor.make_all_predictions(hs, as_, spread_line=s_line, total_line=t_line)
+
+        pred_items = []
+        to_log = []
+        for pred in raw_preds:
+            bt = pred["type"]
+            acc_info = acc_results.get(bt, {})
+            is_qual = (bt in qualified_types) and pred["confidence"] >= 0.55
+            item = {
+                "bet_type": bt,
+                "bet_type_label": format_bet_type_label(bt),
+                "raw_pick": pred["pick"],
+                "plain_pick": format_plain_english_pick(bt, pred["pick"], match.home_team, match.away_team),
+                "confidence": pred["confidence"],
+                "model_prob": pred["confidence"],
+                "confidence_label": format_confidence_label(pred["confidence"]),
+                "odds": None,
+                "bookmaker_prob": None,
+                "value_edge": None,
+                "is_value": False,
+                "qualified": is_qual,
+                "tested_accuracy": acc_info.get("accuracy", 0.0),
+                "sample_size": acc_info.get("total", 0),
+                "reasons": pred["reasons"],
+            }
+            pred_items.append(item)
+            if is_qual:
+                to_log.append({
+                    "match_id": match.id,
+                    "match": f"{match.home_team} vs {match.away_team}",
+                    "date": str(match.match_date),
+                    "type": bt,
+                    "pick": pred["pick"],
+                    "confidence": pred["confidence"],
+                    "tested_accuracy": item["tested_accuracy"],
+                    "sample_size": item["sample_size"],
+                    "reasons": pred["reasons"],
+                })
+
+        if allow_log and to_log:
+            engine.save_predictions(to_log, prediction_date=date.today())
+
+        pred_items.sort(key=lambda x: (1 if x["qualified"] else 0, x["model_prob"]), reverse=True)
+        card["predictions"] = pred_items
+        qual_items = [p for p in pred_items if p["qualified"]]
+        if qual_items:
+            best = qual_items[0]
+            card["is_recommended"] = True
+            card["best_pick"] = best
+            card["best_confidence"] = best["model_prob"]
+            card["badge"] = "Reliable pick available"
+            card["badge_tone"] = "reliable"
+        else:
+            card["best_pick"] = pred_items[0] if pred_items else None
+            card["badge"] = "Not reliable yet"
+            card["badge_tone"] = "neutral"
+
+        cards.append(card)
+
+    calc.close()
+    engine.close()
+    session.close()
+    return {"cards": cards, "leagues": available_leagues, "next_dates": next_dates}
+
+
+def build_today_matches_view(
+    db_path: str,
+    sport: str = "Football",
+    target_date: Optional[date] = None,
+    league_filter: Optional[str] = None,
+    allow_log: bool = False,
+    current_utc: Optional[datetime] = None,
+    overrides_path: str = DEFAULT_OVERRIDES_PATH,
+) -> Dict:
+    """Build Recommended and Other match cards for the selected sport and day."""
+    ref_utc = current_utc or now_utc()
+    if target_date is None:
+        target_date = ref_utc.replace(tzinfo=timezone.utc).astimezone(WAT_TZ).date()
+
+    paused_all = build_weekly_report(db_path=db_path, overrides_path=overrides_path)["paused_bet_types"]
+    sport_key = sport.lower().replace(" ", "_")
+    paused_set = {bt for sp, bt in paused_all if sp == sport_key}
+
+    if sport == "Football":
+        raw = _football_cards(db_path, target_date, league_filter, allow_log, ref_utc, paused_set)
+    else:
+        raw = _basketball_or_nfl_cards(db_path, sport, target_date, league_filter, allow_log, ref_utc, paused_set)
+
+    recommended = [c for c in raw["cards"] if c["is_recommended"]]
+    recommended.sort(
+        key=lambda c: (1 if c["has_value"] else 0, c["best_edge"], c["best_confidence"]),
+        reverse=True,
+    )
+    other = [c for c in raw["cards"] if not c["is_recommended"]]
+
+    return {
+        "sport": sport,
+        "target_date": target_date,
+        "leagues": raw["leagues"],
+        "recommended": recommended,
+        "other": other,
+        "all_cards": recommended + other,
+        "next_dates": raw["next_dates"],
+    }

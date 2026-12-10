@@ -85,13 +85,13 @@ Split strictly by date (train on older seasons, test only on newer matches):
 
 ## Screenshots
 
-| Top 5 Picks (Value-Ranked) | Results & Forward-Test Guardrails |
+| Picks (Today's Matches & Top 5) | Match Predictor |
 |---|---|
-| ![Top 5 Picks](docs/screenshots/01_top5.png) | ![Results Page](docs/screenshots/05_results.png) |
+| ![Picks Page](docs/screenshots/01_picks.png) | ![Match Page](docs/screenshots/02_match.png) |
 
-| Match Predictor (Multi-Sport) | Team Statistics | Accuracy Report |
-|---|---|---|
-| ![Match Predictor](docs/screenshots/02_predictor.png) | ![Team Stats](docs/screenshots/03_team_stats.png) | ![Accuracy Report](docs/screenshots/04_accuracy.png) |
+| Real Results & Guardrails | About & Limitations |
+|---|---|
+| ![Results Page](docs/screenshots/03_results.png) | ![About Page](docs/screenshots/04_about.png) |
 
 ---
 

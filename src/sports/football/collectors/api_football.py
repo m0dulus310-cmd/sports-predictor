@@ -1,7 +1,7 @@
 import os
 import time
 import requests
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional, List, Dict, Any
 from loguru import logger
 
@@ -123,6 +123,10 @@ class ApiFootballCollector:
         if not data or not data.get("response"):
             return []
         return data["response"]
+
+    def get_fixtures_by_date(self, date_str: str) -> Optional[Dict]:
+        """Fetch ALL fixtures on a single date (YYYY-MM-DD) in 1 API request."""
+        return self._get("/fixtures", params={"date": date_str})
     
     def get_fixture_statistics(self, fixture_id: int) -> Optional[Dict]:
         """Get match statistics for a fixture."""
@@ -291,6 +295,21 @@ def parse_odds_response(odds_items: List[Dict]) -> Dict[str, Dict]:
     return parsed_by_fixture
 
 
+def parse_kickoff_utc_and_wat(iso_str: Optional[str]):
+    """Parse ISO kickoff string into (match_date_wat, match_time_wat_hhmm, naive_kickoff_utc)."""
+    if not iso_str:
+        return None, None, None
+    try:
+        dt = datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        dt_utc = dt.astimezone(timezone.utc).replace(tzinfo=None)
+        dt_wat = dt.astimezone(timezone(timedelta(hours=1)))
+        return dt_wat.date(), dt_wat.strftime("%H:%M"), dt_utc
+    except Exception:
+        return None, None, None
+
+
 def _safe_stat_int(val) -> Optional[int]:
     if val is None or val == "":
         return None
@@ -358,21 +377,9 @@ def parse_fixture_data(fixture: Dict, stats: Dict = None) -> Dict:
     ht_home = ht_score.get("home")
     ht_away = ht_score.get("away")
     
-    # Date
-    match_date = None
-    if fixture_data.get("date"):
-        try:
-            match_date = datetime.fromisoformat(fixture_data["date"].replace("Z", "+00:00")).date()
-        except Exception:
-            pass
-    
-    match_time = None
-    if fixture_data.get("date"):
-        try:
-            dt = datetime.fromisoformat(fixture_data["date"].replace("Z", "+00:00"))
-            match_time = dt.strftime("%H:%M")
-        except Exception:
-            pass
+    # Date & kickoff time in Nigeria WAT (UTC+1) + naive UTC timestamp
+    match_date, match_time, kickoff_utc = parse_kickoff_utc_and_wat(fixture_data.get("date"))
+    fixture_status = (fixture_data.get("status") or {}).get("short")
     
     # League & stage info
     league_info = fixture.get("league", {})
@@ -390,6 +397,8 @@ def parse_fixture_data(fixture: Dict, stats: Dict = None) -> Dict:
         "leg": None,
         "match_date": match_date,
         "match_time": match_time,
+        "kickoff_utc": kickoff_utc,
+        "fixture_status": fixture_status,
         "home_team": normalize_team_name(home.get("name")),
         "away_team": normalize_team_name(away.get("name")),
         "home_score": home_score,

@@ -63,8 +63,8 @@ def _count_prediction_logs(db_path: str) -> int:
 def run_daily_refresh(
     db_path: str = DEFAULT_FULL_DB,
     snapshot_path: str = DEFAULT_SNAPSHOT_DB,
-    days_ahead: int = 7,
-    lookback_days: int = 3,
+    days_ahead: int = 2,
+    lookback_days: int = 2,
     push_to_github: bool = True,
     log_path: str = DEFAULT_LOG_FILE,
     status_path: str = DEFAULT_STATUS_FILE,
@@ -307,8 +307,8 @@ def run_daily_refresh(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Daily update, snapshot creation, and GitHub push")
-    parser.add_argument("--days", type=int, default=7, help="Days ahead for upcoming matches")
-    parser.add_argument("--lookback", type=int, default=3, help="Days back to pull recent finished scores")
+    parser.add_argument("--days", type=int, default=2, help="Days ahead for upcoming matches")
+    parser.add_argument("--lookback", type=int, default=2, help="Days back to pull recent finished scores")
     parser.add_argument("--no-push", action="store_true", help="Do not commit or push to GitHub")
     args = parser.parse_args()
 

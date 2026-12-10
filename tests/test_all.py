@@ -1193,6 +1193,170 @@ def test_champions_league_module():
     print("  [OK] Champions League stages/legs, 90-min settlement, club linking, rest days, 2nd-leg context & backtest verified")
 
 
+def test_today_matches_and_simplified_ui():
+    """Verify 1-req/date fetch, WAT times, pre-kickoff lock, plain-English labels, and 4-page mobile UI."""
+    print("\nTesting Today's Matches, pre-kickoff lock, and simplified UI...")
+    import tempfile
+    from datetime import date, datetime, timedelta, timezone
+    from unittest.mock import patch
+    from streamlit.testing.v1 import AppTest
+    from src.core.today_matches import (
+        build_today_matches_view,
+        format_plain_english_pick,
+    )
+    from src.db.models import Match, PredictionLog, get_session, init_db
+    from src.download_upcoming import download_upcoming_fixtures
+
+    assert format_plain_english_pick("double_chance", "1X", "Arsenal", "Chelsea") == "Arsenal to win or draw"
+    assert format_plain_english_pick("btts", "Yes", "Arsenal", "Chelsea") == "Both teams to score"
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+        db_path = os.path.join(tmpdir, "today_test.db")
+        usage_path = os.path.join(tmpdir, "usage.json")
+        overrides_path = os.path.join(tmpdir, "overrides.json")
+        engine = init_db(db_path)
+
+        # Seed 5 winning home games for Arsenal and 5 losing away games for Chelsea
+        sess = get_session(db_path)
+        for i in range(5):
+            d = date.today() - timedelta(days=35 - i * 7)
+            sess.add(Match(
+                external_id=f"td_ars_{i}", league="Premier League", season="2026",
+                match_date=d, home_team="Arsenal", away_team=f"OppA_{i}",
+                home_score=3, away_score=0, result="H",
+            ))
+            sess.add(Match(
+                external_id=f"td_che_{i}", league="Premier League", season="2026",
+                match_date=d, home_team=f"OppC_{i}", away_team="Chelsea",
+                home_score=2, away_score=0, result="H",
+            ))
+
+        today = date.today()
+        # Add 1 finished match with saved pre-kickoff prediction
+        fin_m = Match(
+            external_id="td_fin_1", league="Premier League", season="2026",
+            match_date=today, match_time="13:00",
+            kickoff_utc=(datetime.now(timezone.utc) - timedelta(hours=3)).replace(tzinfo=None),
+            fixture_status="FT", home_team="Arsenal", away_team="Everton",
+            home_score=2, away_score=0, result="H",
+        )
+        sess.add(fin_m)
+        sess.flush()
+        sess.add(PredictionLog(
+            match_id=fin_m.id, prediction_date=today - timedelta(days=1),
+            bet_type="double_chance", pick="1X", confidence=0.68, model_prob=0.68,
+            tested_accuracy=0.72, sample_size=500, status="correct", result="H",
+        ))
+        sess.commit()
+        sess.close()
+        sess.get_bind().dispose()
+
+        # Test 1-request-per-date downloader filtering supported vs unsupported leagues + WAT time
+        class MockDateCollector:
+            last_error = None
+            calls = []
+            def get_fixtures_by_date(self, date_str):
+                self.calls.append(date_str)
+                if date_str != today.isoformat():
+                    return {"response": []}
+                return {
+                    "response": [
+                        {
+                            "fixture": {"id": 991001, "date": f"{today.isoformat()}T19:00:00+00:00", "status": {"short": "NS"}},
+                            "league": {"id": 39, "name": "Premier League", "season": 2026},
+                            "teams": {"home": {"name": "Arsenal"}, "away": {"name": "Chelsea"}},
+                            "goals": {"home": None, "away": None},
+                            "score": {"halftime": {"home": None, "away": None}, "fulltime": {"home": None, "away": None}},
+                        },
+                        {
+                            "fixture": {"id": 991002, "date": f"{today.isoformat()}T19:00:00+00:00", "status": {"short": "NS"}},
+                            "league": {"id": 99999, "name": "Unsupported Cup", "season": 2026},
+                            "teams": {"home": {"name": "Club X"}, "away": {"name": "Club Y"}},
+                            "goals": {"home": None, "away": None},
+                            "score": {"halftime": {"home": None, "away": None}, "fulltime": {"home": None, "away": None}},
+                        },
+                        {
+                            "fixture": {"id": 991003, "date": f"{today.isoformat()}T18:00:00+00:00", "status": {"short": "NS"}},
+                            "league": {"id": 2, "name": "UEFA Champions League", "season": 2026, "round": "League Stage - 6"},
+                            "teams": {"home": {"name": "Real Madrid"}, "away": {"name": "New Club"}},
+                            "goals": {"home": None, "away": None},
+                            "score": {"halftime": {"home": None, "away": None}, "fulltime": {"home": None, "away": None}},
+                        },
+                    ]
+                }
+
+        mock_c = MockDateCollector()
+        # Use far-future kickoff time in view check so upcoming test is independent of wall clock
+        dl = download_upcoming_fixtures(
+            db_path=db_path, days_ahead=2, fetch_odds=False,
+            usage_file=usage_path, daily_limit=90, collector=mock_c, by_date=True,
+        )
+        assert dl["new_fixtures"] == 2, f"Expected 2 supported fixtures, got {dl}"
+        assert len(mock_c.calls) == 3  # 1 request per date (today, +1, +2)
+
+        # Force Arsenal vs Chelsea kickoff to 2 hours in future for deterministic pre-kickoff check
+        s_fix = get_session(db_path)
+        up_m = s_fix.query(Match).filter(Match.external_id == "991001").first()
+        assert up_m.match_time == "20:00"  # 19:00 UTC -> 20:00 WAT
+        up_m.kickoff_utc = (datetime.now(timezone.utc) + timedelta(hours=2)).replace(tzinfo=None)
+        up_m.match_date = today
+        rm_m = s_fix.query(Match).filter(Match.external_id == "991003").first()
+        rm_m.kickoff_utc = (datetime.now(timezone.utc) + timedelta(hours=3)).replace(tzinfo=None)
+        rm_m.match_date = today
+        s_fix.commit()
+        s_fix.close()
+        s_fix.get_bind().dispose()
+
+        view = build_today_matches_view(
+            db_path=db_path, sport="Football", target_date=today,
+            allow_log=True, overrides_path=overrides_path,
+        )
+        assert len(view["recommended"]) == 1  # Arsenal vs Chelsea
+        assert view["recommended"][0]["badge"] == "Reliable pick available"
+        assert "WAT" in view["recommended"][0]["kickoff_wat"]
+
+        badges_other = {c["badge"] for c in view["other"]}
+        assert "Not enough data" in badges_other  # Real Madrid vs New Club
+        assert "Finished" in badges_other         # Arsenal vs Everton
+
+        # Verify Finished match kept ONLY its pre-kickoff saved pick, never re-predicted
+        fin_card = [c for c in view["other"] if c["state"] == "finished"][0]
+        assert len(fin_card["saved_picks"]) == 1 and fin_card["saved_picks"][0]["status"] == "correct"
+        assert fin_card["predictions"] == []
+
+        engine.dispose()
+
+    # Verify redesigned 4-page UI renders in local & read-only online modes
+    app_path = os.path.join(project_root, "src", "streamlit_app.py")
+    prev_cloud = os.environ.get("STREAMLIT_CLOUD")
+    try:
+        for mode_cloud in (False, True):
+            if mode_cloud:
+                os.environ["STREAMLIT_CLOUD"] = "1"
+            else:
+                os.environ.pop("STREAMLIT_CLOUD", None)
+            at = AppTest.from_file(app_path, default_timeout=30)
+            at.run()
+            assert not at.exception, f"Picks page error (cloud={mode_cloud}): {at.exception}"
+            for page_name in ("Match", "Results", "About"):
+                nav_btn = [b for b in at.button if b.label == page_name][0]
+                nav_btn.click().run()
+                assert not at.exception, f"{page_name} error (cloud={mode_cloud}): {at.exception}"
+                if page_name == "Match":
+                    pred_btn = [b for b in at.button if b.label == "Predict"][0]
+                    pred_btn.click().run()
+                    assert not at.exception, f"Match Predict error (cloud={mode_cloud}): {at.exception}"
+            if mode_cloud:
+                assert not any("Laptop Refresh" in ex.label for ex in at.expander)
+    finally:
+        if prev_cloud is None:
+            os.environ.pop("STREAMLIT_CLOUD", None)
+        else:
+            os.environ["STREAMLIT_CLOUD"] = prev_cloud
+
+    print("  [OK] Today's Matches, WAT time, pre-kickoff lock, and simplified 4-page UI verified")
+
+
 def main():
     """Run all tests."""
     print("="*60)
@@ -1227,6 +1391,7 @@ def main():
         ("Weekly Report Drift & Value P&L", test_weekly_report_drift_and_pnl),
         ("Daily Refresh & Redacted Logging", test_daily_refresh_idempotency_limit_and_logging),
         ("Champions League Module", test_champions_league_module),
+        ("Today's Matches & Simplified UI", test_today_matches_and_simplified_ui),
     ]
     
     passed = 0

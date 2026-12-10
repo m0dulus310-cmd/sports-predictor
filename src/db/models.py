@@ -17,7 +17,9 @@ class Match(Base):
     stage = Column(String(40), index=True)   # e.g. League Phase, Play-offs, Round of 16, Quarter-finals, Semi-finals, Final
     leg = Column(Integer)                    # 1 or 2 for two-legged knockout ties, None otherwise
     match_date = Column(Date, nullable=False, index=True)
-    match_time = Column(String(10))
+    match_time = Column(String(10))          # Kickoff time in Nigeria WAT (HH:MM)
+    kickoff_utc = Column(DateTime)           # Exact UTC kickoff datetime for pre-kickoff checks
+    fixture_status = Column(String(20))      # e.g. NS, 1H, HT, 2H, FT, AET, PEN, PST
     home_team = Column(String(100), nullable=False)
     away_team = Column(String(100), nullable=False)
     home_score = Column(Integer)
@@ -183,7 +185,9 @@ class BasketballMatch(Base):
     season = Column(String(20), nullable=False, index=True)
     season_type = Column(String(30))  # Regular Season, Playoffs, etc.
     match_date = Column(Date, nullable=False, index=True)
-    match_time = Column(String(10))
+    match_time = Column(String(10))          # Kickoff time in Nigeria WAT (HH:MM)
+    kickoff_utc = Column(DateTime)           # Exact UTC kickoff datetime for pre-kickoff checks
+    fixture_status = Column(String(20))      # e.g. NS, 1H, HT, 2H, FT, AET, PEN, PST
     home_team = Column(String(100), nullable=False)
     away_team = Column(String(100), nullable=False)
 
@@ -366,7 +370,9 @@ class AmericanFootballMatch(Base):
     season_type = Column(String(20))  # REG, WC, DIV, CON, SB
     week = Column(Integer, index=True)
     match_date = Column(Date, nullable=False, index=True)
-    match_time = Column(String(10))
+    match_time = Column(String(10))          # Kickoff time in Nigeria WAT (HH:MM)
+    kickoff_utc = Column(DateTime)           # Exact UTC kickoff datetime for pre-kickoff checks
+    fixture_status = Column(String(20))      # e.g. NS, 1H, HT, 2H, FT, AET, PEN, PST
     home_team = Column(String(100), nullable=False)
     away_team = Column(String(100), nullable=False)
 
@@ -547,6 +553,8 @@ def ensure_schema(engine):
         "matches": {
             "stage": "VARCHAR(40)",
             "leg": "INTEGER",
+            "kickoff_utc": "DATETIME",
+            "fixture_status": "VARCHAR(20)",
             "dc_1x_odds": "FLOAT",
             "dc_x2_odds": "FLOAT",
             "dc_12_odds": "FLOAT",
@@ -570,6 +578,12 @@ def ensure_schema(engine):
             "season_type": "VARCHAR(30)",
             "home_ot": "INTEGER",
             "away_ot": "INTEGER",
+            "kickoff_utc": "DATETIME",
+            "fixture_status": "VARCHAR(20)",
+        },
+        "american_football_matches": {
+            "kickoff_utc": "DATETIME",
+            "fixture_status": "VARCHAR(20)",
         },
         "basketball_prediction_log": {
             "odds": "FLOAT",
