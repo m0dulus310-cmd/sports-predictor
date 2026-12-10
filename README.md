@@ -135,7 +135,7 @@ python -m src.sports.football.stats.compute_stats --compute-all
 python -m src.sports.basketball.stats.compute_stats --compute-all
 python -m src.sports.american_football.stats.compute_stats --compute-all
 
-# 4. Run the full automated test suite (26 checks)
+# 4. Run the full automated test suite (29 checks)
 python tests/test_all.py
 # Or with pytest:
 pytest -v
@@ -144,19 +144,28 @@ pytest -v
 streamlit run src/streamlit_app.py
 ```
 
-### Optional: Daily Updates & Automated Schedule
+### Optional: Daily Updates, Telegram Digest & Automated Schedule
 
-If you have an API-Sports key in `.env`:
+If you have an API-Sports key (and optional Telegram bot credentials `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TELEGRAM_ENABLED` from `.env.example`) in `.env`:
 
 ```bash
-# Single safe daily command (<=90 API req/day, checks & logs picks, rebuilds snapshot, pushes to GitHub)
-python src/daily_refresh.py
+# Find your Telegram chat ID after sending 'hi' to your bot (never prints the token)
+python src/core/telegram_notifier.py --find-chat-id
 
-# Register Windows Task Scheduler to run daily at 2:00 AM WAT (+ catch-up after missed runs)
+# Turn Telegram notifications off or back on anytime
+python src/core/telegram_notifier.py --disable
+python src/core/telegram_notifier.py --enable
+python src/core/telegram_notifier.py --status
+
+# Single safe daily command (<=90 API req/day, checks & logs picks, sends Telegram digest, rebuilds snapshot, pushes to GitHub)
+python src/daily_refresh.py --telegram morning
+python src/daily_refresh.py --telegram evening
+
+# Register Windows Task Scheduler for 8:00 AM WAT morning picks + 10:30 PM WAT evening recap
 powershell -ExecutionPolicy Bypass -File scripts/setup_daily_task.ps1
 
 # Check scheduled task status & sanitized run logs
-Get-ScheduledTask -TaskName SportizzyDailyRefresh | Get-ScheduledTaskInfo
+Get-ScheduledTask -TaskName SportizzyDailyRefresh,SportizzyEveningTelegram | Get-ScheduledTaskInfo
 Get-Content logs/daily_refresh.log -Tail 25
 ```
 
@@ -176,7 +185,7 @@ Get-Content logs/daily_refresh.log -Tail 25
 - [ ] **Player & lineup context:** Factor in key injuries (especially NFL QBs and NBA starters) and rest advantages.
 - [ ] **Live NBA & NFL odds + current-season feeds:** Integrate upcoming fixtures and pre-game odds across Basketball and NFL just like Football.
 - [ ] **Better probability calibration:** Compare logistic regression / gradient-boosted calibration against rolling heuristics using Brier score.
-- [ ] **Daily Top 5 alerts:** Optional Telegram/email digest whenever qualified high-value picks appear.
+- [x] **Daily Top 5 alerts:** Morning & evening Telegram digest for qualified logged picks with duplicate and error guards.
 
 ---
 

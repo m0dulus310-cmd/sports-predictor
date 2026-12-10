@@ -1,13 +1,21 @@
 <#
 .SYNOPSIS
-Create or update the Windows Task Scheduler job for Sportizzy's daily refresh.
+Create or update the Windows Task Scheduler jobs for Sportizzy's daily refresh & Telegram messages.
 
-Runs every day at 2:00 AM Nigeria time (W. Central Africa Standard Time, UTC+01:00)
-and runs as soon as possible after a missed run (-StartWhenAvailable).
+Schedules:
+1. SportizzyDailyRefresh  -> Daily at 08:00 AM Nigeria time (WAT, UTC+01:00):
+   downloads fixtures/results (<=90 req/day), saves picks, sends morning Telegram picks,
+   updates snapshot, and pushes to GitHub.
+2. SportizzyEveningTelegram -> Daily at 10:30 PM (22:30) Nigeria time (WAT, UTC+01:00):
+   checks finished results, sends evening Telegram recap, updates snapshot, and pushes.
+
+Both use -StartWhenAvailable so a missed run executes as soon as possible.
 #>
 param(
     [string]$TaskName = "SportizzyDailyRefresh",
-    [string]$RunTime = "02:00",
+    [string]$RunTime = "08:00",
+    [string]$EveningTaskName = "SportizzyEveningTelegram",
+    [string]$EveningRunTime = "22:30",
     [switch]$Unregister
 )
 
@@ -20,19 +28,13 @@ $ScriptPath = Join-Path $ProjectRoot "src\daily_refresh.py"
 
 if ($Unregister) {
     Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
-    Write-Host "Removed scheduled task '$TaskName'."
+    Unregister-ScheduledTask -TaskName $EveningTaskName -Confirm:$false -ErrorAction SilentlyContinue
+    Write-Host "Removed scheduled tasks '$TaskName' and '$EveningTaskName'."
     exit 0
 }
 
 $tz = [System.TimeZoneInfo]::Local
 Write-Host "Windows timezone: $($tz.DisplayName) (UTC$($tz.BaseUtcOffset))"
-
-$Action = New-ScheduledTaskAction `
-    -Execute $PythonExe `
-    -Argument "`"$ScriptPath`"" `
-    -WorkingDirectory $ProjectRoot
-
-$Trigger = New-ScheduledTaskTrigger -Daily -At $RunTime
 
 $Settings = New-ScheduledTaskSettingsSet `
     -StartWhenAvailable `
@@ -46,14 +48,37 @@ $Principal = New-ScheduledTaskPrincipal `
     -LogonType Interactive `
     -RunLevel Limited
 
+$MorningAction = New-ScheduledTaskAction `
+    -Execute $PythonExe `
+    -Argument "`"$ScriptPath`" --telegram morning" `
+    -WorkingDirectory $ProjectRoot
+
+$MorningTrigger = New-ScheduledTaskTrigger -Daily -At $RunTime
+
 Register-ScheduledTask `
     -TaskName $TaskName `
-    -Action $Action `
-    -Trigger $Trigger `
+    -Action $MorningAction `
+    -Trigger $MorningTrigger `
     -Settings $Settings `
     -Principal $Principal `
-    -Description "Sportizzy daily routine: update results & fixtures (<=90 API req/day), check/save picks, rebuild snapshot, and push to GitHub." `
+    -Description "Sportizzy 8:00 AM WAT daily routine: update results & fixtures (<=90 API req/day), check/save picks, send morning Telegram picks, rebuild snapshot, and push to GitHub." `
     -Force | Out-Null
 
-Write-Host "Scheduled task '$TaskName' registered successfully."
-Get-ScheduledTask -TaskName $TaskName | Get-ScheduledTaskInfo | Format-List TaskName,NextRunTime,LastRunTime,LastTaskResult,NumberOfMissedRuns
+$EveningAction = New-ScheduledTaskAction `
+    -Execute $PythonExe `
+    -Argument "`"$ScriptPath`" --telegram evening" `
+    -WorkingDirectory $ProjectRoot
+
+$EveningTrigger = New-ScheduledTaskTrigger -Daily -At $EveningRunTime
+
+Register-ScheduledTask `
+    -TaskName $EveningTaskName `
+    -Action $EveningAction `
+    -Trigger $EveningTrigger `
+    -Settings $Settings `
+    -Principal $Principal `
+    -Description "Sportizzy 10:30 PM WAT evening routine: check finished results, send evening Telegram recap, rebuild snapshot, and push to GitHub." `
+    -Force | Out-Null
+
+Write-Host "Scheduled tasks '$TaskName' ($RunTime) and '$EveningTaskName' ($EveningRunTime) registered successfully."
+Get-ScheduledTask | Where-Object TaskName -in @($TaskName, $EveningTaskName) | Get-ScheduledTaskInfo | Format-List TaskName,NextRunTime,LastRunTime,LastTaskResult,NumberOfMissedRuns

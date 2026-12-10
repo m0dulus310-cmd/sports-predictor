@@ -16,7 +16,7 @@ import argparse
 import os
 import subprocess
 import sys
-from datetime import datetime
+from datetime import date, datetime
 from typing import Callable, Dict, Optional
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -28,6 +28,11 @@ from src.core.daily_log import (
     append_daily_log,
     sanitize_secrets,
     write_last_run_status,
+)
+from src.core.telegram_notifier import (
+    TELEGRAM_STATE_FILE,
+    send_evening_results,
+    send_morning_picks,
 )
 from src.core.weekly_report import print_weekly_report
 from src.create_snapshot import DEFAULT_FULL_DB, DEFAULT_SNAPSHOT_DB, create_snapshot
@@ -72,6 +77,12 @@ def run_daily_refresh(
     daily_limit: int = DAILY_LIMIT,
     download_fn: Optional[Callable] = None,
     ucl_state_file: str = UCL_STATE_FILE,
+    telegram_mode: str = "morning",
+    telegram_state_file: str = TELEGRAM_STATE_FILE,
+    telegram_token: Optional[str] = None,
+    telegram_chat_id: Optional[str] = None,
+    telegram_http_post: Optional[Callable] = None,
+    telegram_target_date: Optional[date] = None,
 ) -> Dict:
     init_db(db_path)
     started_at = datetime.now()
@@ -199,8 +210,39 @@ def run_daily_refresh(
             errors.append(err_msg)
             print(f"Error: {err_msg}")
 
+    # 4. Telegram daily notification (never stops the rest of the routine if down)
+    telegram_result = {"ok": True, "status": "skipped", "sent": False, "error": None}
+    if telegram_mode in ("morning", "evening"):
+        print(f"\n[4/6] Sending Telegram {telegram_mode} message...")
+        try:
+            sender = send_morning_picks if telegram_mode == "morning" else send_evening_results
+            telegram_result = sender(
+                db_path=db_path,
+                target_date=telegram_target_date,
+                state_file=telegram_state_file,
+                token=telegram_token,
+                chat_id=telegram_chat_id,
+                http_post=telegram_http_post,
+            )
+            if telegram_result.get("ok"):
+                print(f"Telegram status: {telegram_result.get('status')}")
+            else:
+                tg_err = sanitize_secrets(
+                    telegram_result.get("error") or "Telegram send failed",
+                    [x for x in (telegram_token, telegram_chat_id) if x],
+                )
+                telegram_result["error"] = tg_err
+                print(f"Telegram warning (continuing routine): {tg_err}")
+        except Exception as exc:
+            tg_err = sanitize_secrets(
+                f"Telegram error: {exc}",
+                [x for x in (telegram_token, telegram_chat_id) if x],
+            )
+            telegram_result = {"ok": False, "status": "failed", "sent": False, "error": tg_err}
+            print(f"Telegram warning (continuing routine): {tg_err}")
+
     # 5. Create compact read-only snapshot for Streamlit Cloud
-    print("\n[4/5] Building read-only snapshot (data/snapshot.db)...")
+    print("\n[5/6] Building read-only snapshot (data/snapshot.db)...")
     snap_info = {"size_mb": None}
     try:
         snap_info = create_snapshot(full_db_path=db_path, snapshot_db_path=snapshot_path)
@@ -234,13 +276,15 @@ def run_daily_refresh(
         "snapshot_mb": snap_info.get("size_mb"),
         "pushed": False,
         "ucl_progress": ucl_progress_str,
+        "telegram_status": telegram_result.get("status"),
+        "telegram_error": telegram_result.get("error"),
         "error": "; ".join(errors) if errors else None,
     }
 
-    # 5. Write status file, commit & push snapshot + results to GitHub, then append log
+    # 6. Write status file, commit & push snapshot + results to GitHub, then append log
     pushed = False
     if push_to_github and not errors:
-        print("\n[5/5] Pushing snapshot and run status to GitHub...")
+        print("\n[6/6] Pushing snapshot and run status to GitHub...")
         try:
             record["pushed"] = True
             write_last_run_status(record, status_path=status_path)
@@ -286,10 +330,14 @@ def run_daily_refresh(
             print(f"Error: {err_msg}")
     else:
         reason = "errors occurred" if errors else "--no-push"
-        print(f"\n[5/5] Skipped GitHub push ({reason}).")
+        print(f"\n[6/6] Skipped GitHub push ({reason}).")
 
     write_last_run_status(record, status_path=status_path)
-    append_daily_log(record, log_path=log_path)
+    append_daily_log(
+        record,
+        log_path=log_path,
+        extra_secrets=[x for x in (telegram_token, telegram_chat_id) if x],
+    )
 
     return {
         "status": record["status"],
@@ -300,6 +348,7 @@ def run_daily_refresh(
         "picks_saved": picks_saved,
         "download": dl_summary,
         "ucl": ucl_summary,
+        "telegram": telegram_result,
         "error": record["error"],
         "record": record,
     }
@@ -310,12 +359,21 @@ if __name__ == "__main__":
     parser.add_argument("--days", type=int, default=2, help="Days ahead for upcoming matches")
     parser.add_argument("--lookback", type=int, default=2, help="Days back to pull recent finished scores")
     parser.add_argument("--no-push", action="store_true", help="Do not commit or push to GitHub")
+    parser.add_argument(
+        "--telegram",
+        choices=["morning", "evening", "none"],
+        default="morning",
+        help="Which Telegram notification to send during this run (default: morning)",
+    )
+    parser.add_argument("--no-telegram", action="store_true", help="Alias for --telegram none")
     args = parser.parse_args()
 
+    tg_mode = "none" if args.no_telegram else args.telegram
     result = run_daily_refresh(
         days_ahead=args.days,
         lookback_days=args.lookback,
         push_to_github=not args.no_push,
+        telegram_mode=tg_mode,
     )
     if result["status"] == "failed":
         sys.exit(1)

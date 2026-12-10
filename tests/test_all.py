@@ -52,13 +52,22 @@ def test_env_gitignored():
 
 
 def test_no_hardcoded_keys():
-    """Test that no actual API keys from .env appear in tracked source or test code."""
+    """Test that no actual API keys or Telegram secrets from .env appear in tracked source or test code."""
     from src.core.settings import get_settings
 
+    s = get_settings()
+    secrets = []
     try:
-        key = get_settings().get_football_api_key()
+        secrets.append(("FOOTBALL_API_KEY", s.get_football_api_key()))
     except ValueError:
-        print("  [OK] No API key configured to check against src/ or tests/")
+        pass
+    if s.get_telegram_bot_token():
+        secrets.append(("TELEGRAM_BOT_TOKEN", s.get_telegram_bot_token()))
+    if s.get_telegram_chat_id() and len(s.get_telegram_chat_id()) >= 5:
+        secrets.append(("TELEGRAM_CHAT_ID", s.get_telegram_chat_id()))
+
+    if not secrets:
+        print("  [OK] No API/Telegram secrets configured to check against src/ or tests/")
         return True
     for folder in ("src", "tests"):
         for root, _, files in os.walk(os.path.join(project_root, folder)):
@@ -71,8 +80,9 @@ def test_no_hardcoded_keys():
                     except UnicodeDecodeError:
                         with open(path, encoding="latin-1") as f:
                             content = f.read()
-                    assert key not in content, f"Hardcoded key found in {path}"
-    print("  [OK] No hardcoded API keys in src/ or tests/")
+                    for label, val in secrets:
+                        assert val not in content, f"Hardcoded {label} found in {path}"
+    print("  [OK] No hardcoded API/Telegram secrets in src/ or tests/")
     return True
 
 
@@ -990,6 +1000,7 @@ def test_daily_refresh_idempotency_limit_and_logging():
             status_path=status_path,
             usage_file=usage_path,
             daily_limit=90,
+            telegram_mode="none",
         )
         assert res_limit["status"] == "stopped_limit"
         assert os.path.exists(snap_path)
@@ -1013,6 +1024,7 @@ def test_daily_refresh_idempotency_limit_and_logging():
                 usage_file=usage_path,
                 daily_limit=90,
                 download_fn=failing_downloader,
+                telegram_mode="none",
             )
             assert res_fail["status"] == "failed"
             fail_status = load_last_run_status(status_path)
@@ -1357,6 +1369,262 @@ def test_today_matches_and_simplified_ui():
     print("  [OK] Today's Matches, WAT time, pre-kickoff lock, and simplified 4-page UI verified")
 
 
+def test_telegram_notifications_and_dedup():
+    """Verify Telegram chat-ID lookup, morning/evening messages, dedup, off switch, and safe error redaction."""
+    print("\nTesting Telegram daily notifications and safety guards...")
+    import tempfile
+    from datetime import date, datetime
+    from src.core.daily_log import load_last_run_status, sanitize_secrets
+    from src.core.usage_tracker import ApiUsageTracker
+    from src.core.telegram_notifier import (
+        build_evening_message,
+        build_morning_message,
+        find_chat_ids,
+        send_evening_results,
+        send_morning_picks,
+        set_telegram_enabled,
+    )
+    from src.daily_refresh import run_daily_refresh
+    from src.db.models import Match, PredictionLog, get_session, init_db
+    from src.sports.football.picks.top_picks import load_backtest_results
+
+    fake_token = "998877665:AAFakeTelegramBotTokenSecret12345"
+    fake_chat = "554433221"
+
+    # 1. Secret sanitization strips Telegram bot URL tokens
+    raw_err = f"HTTPSConnectionPool error posting to https://api.telegram.org/bot{fake_token}/sendMessage"
+    cleaned = sanitize_secrets(raw_err, [fake_token, fake_chat])
+    assert fake_token not in cleaned and fake_chat not in cleaned
+
+    # 2. find_chat_ids returns chat IDs without leaking bot token
+    class MockGetResp:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "ok": True,
+                "result": [
+                    {"message": {"chat": {"id": 554433221, "first_name": "Tunde", "username": "tunde_dev"}}}
+                ],
+            }
+
+    lookup = find_chat_ids(token=fake_token, http_get=lambda *a, **k: MockGetResp())
+    assert lookup["ok"] is True
+    assert lookup["chats"] == [{"chat_id": "554433221", "label": "Tunde (@tunde_dev)"}]
+
+    fb_bt = (load_backtest_results() or {}).get("results", {})
+    qualified_bets = [k for k, v in fb_bt.items() if v.get("qualified")]
+    chosen_bet = "double_chance" if "double_chance" in qualified_bets else (qualified_bets[0] if qualified_bets else None)
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+        db_path = os.path.join(tmpdir, "tg_test.db")
+        state_file = os.path.join(tmpdir, "tg_state.json")
+        snap_path = os.path.join(tmpdir, "snapshot.db")
+        log_path = os.path.join(tmpdir, "daily_refresh.log")
+        status_path = os.path.join(tmpdir, "last_daily_run.json")
+        usage_path = os.path.join(tmpdir, "usage.json")
+        overrides_path = os.path.join(tmpdir, "overrides.json")
+        engine = init_db(db_path)
+
+        target_d = date(2026, 4, 25)
+        empty_msg = build_morning_message(db_path=db_path, target_date=target_d, overrides_path=overrides_path)
+        assert "No qualified picks today" in empty_msg["text"]
+        assert "18+ only" in empty_msg["text"]
+
+        sess = get_session(db_path)
+        m1 = Match(
+            external_id="tg_m1",
+            league="Premier League",
+            season="2025",
+            match_date=target_d,
+            kickoff_utc=datetime(2026, 4, 25, 14, 0),  # 15:00 WAT
+            home_team="Arsenal",
+            away_team="Chelsea",
+            fixture_status="NS",
+        )
+        m2 = Match(
+            external_id="tg_unlogged",
+            league="Premier League",
+            season="2025",
+            match_date=target_d,
+            kickoff_utc=datetime(2026, 4, 25, 16, 30),
+            home_team="Everton",
+            away_team="Fulham",
+            fixture_status="NS",
+        )
+        sess.add_all([m1, m2])
+        sess.commit()
+        m1_id = m1.id
+
+        if chosen_bet:
+            sess.add(PredictionLog(
+                match_id=m1_id,
+                prediction_date=date(2026, 4, 24),
+                bet_type=chosen_bet,
+                pick="1X" if chosen_bet == "double_chance" else "H",
+                confidence=0.78,
+                tested_accuracy=0.72,
+                sample_size=120,
+                odds=1.55,
+                model_prob=0.78,
+                bookmaker_prob=0.63,
+                value_edge=0.15,
+                is_value=True,
+                reasons='["Strong home form"]',
+                status="pending",
+            ))
+            # Unqualified pick on m2 must NEVER appear in morning message
+            sess.add(PredictionLog(
+                match_id=m2.id,
+                prediction_date=date(2026, 4, 24),
+                bet_type="unqualified_fake_market",
+                pick="X",
+                confidence=0.60,
+                tested_accuracy=0.51,
+                sample_size=40,
+                odds=3.20,
+                status="pending",
+            ))
+            sess.commit()
+        sess.close()
+
+        morning_msg = build_morning_message(db_path=db_path, target_date=target_d, overrides_path=overrides_path)
+        assert "18+ only" in morning_msg["text"]
+        if chosen_bet:
+            assert "Arsenal vs Chelsea" in morning_msg["text"]
+            assert "15:00 WAT" in morning_msg["text"]
+            assert "Odds 1.55" in morning_msg["text"]
+            assert "120 games" in morning_msg["text"]
+            assert "Everton vs Fulham" not in morning_msg["text"]
+
+        sent_payloads = []
+
+        class MockPostOk:
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {"ok": True, "result": {"message_id": 1}}
+
+        def fake_post(url, json=None, timeout=15):
+            sent_payloads.append((url, json["chat_id"], json["text"]))
+            return MockPostOk()
+
+        # Morning send + duplicate send on same day
+        r1 = send_morning_picks(
+            db_path=db_path,
+            target_date=target_d,
+            state_file=state_file,
+            overrides_path=overrides_path,
+            token=fake_token,
+            chat_id=fake_chat,
+            http_post=fake_post,
+        )
+        r2 = send_morning_picks(
+            db_path=db_path,
+            target_date=target_d,
+            state_file=state_file,
+            overrides_path=overrides_path,
+            token=fake_token,
+            chat_id=fake_chat,
+            http_post=fake_post,
+        )
+        assert r1["sent"] is True and r1["status"] == "sent"
+        assert r2["sent"] is False and r2["status"] == "already_sent"
+        assert len(sent_payloads) == 1
+
+        # Settle match result and check evening recap + dedup
+        sess = get_session(db_path)
+        m_upd = sess.query(Match).filter_by(id=m1_id).first()
+        m_upd.home_score = 2
+        m_upd.away_score = 0
+        m_upd.result = "H"
+        m_upd.fixture_status = "FT"
+        for lr in sess.query(PredictionLog).filter_by(match_id=m1_id).all():
+            lr.status = "correct"
+            lr.result = "H"
+        sess.commit()
+        sess.close()
+
+        ev_msg = build_evening_message(db_path=db_path, target_date=target_d, overrides_path=overrides_path)
+        assert "18+ only" in ev_msg["text"]
+        assert "Running real accuracy:" in ev_msg["text"]
+        if chosen_bet:
+            assert "Arsenal 2-0 Chelsea" in ev_msg["text"]
+            assert "-> Right" in ev_msg["text"]
+
+        ev1 = send_evening_results(
+            db_path=db_path,
+            target_date=target_d,
+            state_file=state_file,
+            overrides_path=overrides_path,
+            token=fake_token,
+            chat_id=fake_chat,
+            http_post=fake_post,
+        )
+        ev2 = send_evening_results(
+            db_path=db_path,
+            target_date=target_d,
+            state_file=state_file,
+            overrides_path=overrides_path,
+            token=fake_token,
+            chat_id=fake_chat,
+            http_post=fake_post,
+        )
+        assert ev1["sent"] is True and ev2["sent"] is False
+        assert len(sent_payloads) == 2
+
+        # Disable toggle stops future sends cleanly
+        set_telegram_enabled(False, state_file=state_file)
+        disabled_res = send_morning_picks(
+            db_path=db_path,
+            target_date=date(2026, 4, 26),
+            state_file=state_file,
+            overrides_path=overrides_path,
+            token=fake_token,
+            chat_id=fake_chat,
+            http_post=fake_post,
+        )
+        assert disabled_res["status"] == "disabled" and disabled_res["sent"] is False
+        set_telegram_enabled(True, state_file=state_file)
+
+        # Simulated Telegram outage inside run_daily_refresh logs sanitized error & continues routine
+        ApiUsageTracker(usage_file=usage_path, daily_limit=90).record_request(90)
+
+        def down_telegram(*args, **kwargs):
+            raise RuntimeError(f"Telegram 503 on https://api.telegram.org/bot{fake_token}/sendMessage for {fake_chat}")
+
+        outage_res = run_daily_refresh(
+            db_path=db_path,
+            snapshot_path=snap_path,
+            push_to_github=False,
+            log_path=log_path,
+            status_path=status_path,
+            usage_file=usage_path,
+            daily_limit=90,
+            telegram_mode="morning",
+            telegram_state_file=state_file,
+            telegram_token=fake_token,
+            telegram_chat_id=fake_chat,
+            telegram_http_post=down_telegram,
+            telegram_target_date=date(2026, 4, 27),
+        )
+        assert outage_res["status"] != "failed"
+        assert outage_res["telegram"]["status"] == "failed"
+        assert os.path.exists(snap_path)
+        st = load_last_run_status(status_path)
+        assert fake_token not in str(st) and fake_chat not in str(st)
+        with open(log_path, "r", encoding="utf-8") as lf:
+            lg = lf.read()
+        assert fake_token not in lg and fake_chat not in lg
+        assert "telegram=failed" in lg
+
+        engine.dispose()
+
+    print("  [OK] Telegram lookup, morning/evening messages, dedup, disable toggle, and safe outage handling verified")
+
+
 def main():
     """Run all tests."""
     print("="*60)
@@ -1392,6 +1660,7 @@ def main():
         ("Daily Refresh & Redacted Logging", test_daily_refresh_idempotency_limit_and_logging),
         ("Champions League Module", test_champions_league_module),
         ("Today's Matches & Simplified UI", test_today_matches_and_simplified_ui),
+        ("Telegram Notifications & Dedup", test_telegram_notifications_and_dedup),
     ]
     
     passed = 0

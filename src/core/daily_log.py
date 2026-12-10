@@ -15,12 +15,16 @@ _PLACEHOLDER_KEYS = {
     "your_basketball_api_key_here",
     "your_nfl_api_key_here",
     "your_odds_api_key_here",
+    "your_telegram_bot_token_here",
+    "your_telegram_chat_id_here",
 }
 _KEY_ENV_NAMES = (
     "FOOTBALL_API_KEY",
     "BASKETBALL_API_KEY",
     "AMERICAN_FOOTBALL_API_KEY",
     "ODDS_API_KEY",
+    "TELEGRAM_BOT_TOKEN",
+    "TELEGRAM_CHAT_ID",
 )
 
 
@@ -58,6 +62,11 @@ def sanitize_secrets(text: Optional[str], extra_secrets: Optional[Iterable[str]]
     for secret in _collect_known_secrets(extra_secrets):
         cleaned = cleaned.replace(secret, "[REDACTED_API_KEY]")
 
+    cleaned = re.sub(
+        r"bot\d{5,}:[A-Za-z0-9_\-]{10,}",
+        "bot[REDACTED_TELEGRAM_TOKEN]",
+        cleaned,
+    )
     cleaned = re.sub(
         r"(?i)(x-apisports-key|api[_-]?key|apikey|token)\s*[:=]\s*['\"]?([A-Za-z0-9_\-]{6,})['\"]?",
         r"\1=[REDACTED_API_KEY]",
@@ -99,6 +108,11 @@ def append_daily_log(
     ]
     if record.get("ucl_progress"):
         lines.append(f"  ucl_progress={record['ucl_progress']}")
+    if record.get("telegram_status"):
+        tg_line = f"  telegram={record['telegram_status']}"
+        if record.get("telegram_error"):
+            tg_line += f" ({sanitize_secrets(record['telegram_error'], extra_secrets)})"
+        lines.append(tg_line)
     lines.extend([
         f"  error={err}",
         "-" * 60,

@@ -49,6 +49,20 @@ class Settings(BaseSettings):
         default="your_odds_api_key_here",
         description="API key for betting odds (e.g., The Odds API, Pinnacle, etc.)"
     )
+
+    # Telegram notifications (optional)
+    TELEGRAM_BOT_TOKEN: str = Field(
+        default="your_telegram_bot_token_here",
+        description="Telegram Bot API token from @BotFather"
+    )
+    TELEGRAM_CHAT_ID: str = Field(
+        default="your_telegram_chat_id_here",
+        description="Telegram numeric chat ID to receive daily messages"
+    )
+    TELEGRAM_ENABLED: bool = Field(
+        default=True,
+        description="Turn daily Telegram messages on or off"
+    )
     
     # Database
     DATABASE_URL: str = Field(
@@ -112,6 +126,12 @@ class Settings(BaseSettings):
                 "Add ODDS_API_KEY to .env or Streamlit Secrets."
             )
         return key
+
+    def get_telegram_bot_token(self) -> Optional[str]:
+        return self._resolve_key("TELEGRAM_BOT_TOKEN", "your_telegram_bot_token_here")
+
+    def get_telegram_chat_id(self) -> Optional[str]:
+        return self._resolve_key("TELEGRAM_CHAT_ID", "your_telegram_chat_id_here")
 
 
 _settings_instance: Optional[Settings] = None
