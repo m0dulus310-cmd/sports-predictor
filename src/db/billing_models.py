@@ -8,9 +8,10 @@ from datetime import datetime, timezone
 import os
 from typing import Optional
 
-from sqlalchemy import Column, DateTime, Integer, String, create_engine
+from sqlalchemy import Column, DateTime, Integer, String, Text, create_engine, inspect, text
 from sqlalchemy.orm import declarative_base, sessionmaker
 
+from src.core.billing_config import FREE_STARTER_TOKENS
 from src.core.settings import reload_settings
 
 BillingBase = declarative_base()
@@ -29,8 +30,11 @@ class UserAccount(BillingBase):
     id = Column(Integer, primary_key=True, autoincrement=True)
     email = Column(String(255), nullable=False, unique=True, index=True)
     auth_provider = Column(String(30), nullable=False, default="google")
-    plan = Column(String(20), nullable=False, default="free")       # free | premium
+    plan = Column(String(20), nullable=False, default="free")       # free | starter | pro | vault | premium
     status = Column(String(30), nullable=False, default="free")     # free | active | past_due | cancelled
+    token_balance = Column(Integer, nullable=False, default=FREE_STARTER_TOKENS)
+    tokens_used_total = Column(Integer, nullable=False, default=0)
+    unlocked_matches_json = Column(Text, default="[]")
     terms_accepted_at = Column(DateTime)
     current_period_start = Column(DateTime)
     current_period_end = Column(DateTime)
@@ -80,6 +84,21 @@ def get_billing_engine(db_url_or_path: Optional[str] = None):
 def init_billing_db(db_url_or_path: Optional[str] = None):
     engine = get_billing_engine(db_url_or_path)
     BillingBase.metadata.create_all(engine)
+    # Safe column migration for existing local billing.db files
+    insp = inspect(engine)
+    if insp.has_table("users"):
+        existing_cols = {c["name"] for c in insp.get_columns("users")}
+        alters = []
+        if "token_balance" not in existing_cols:
+            alters.append(f"ALTER TABLE users ADD COLUMN token_balance INTEGER NOT NULL DEFAULT {int(FREE_STARTER_TOKENS)}")
+        if "tokens_used_total" not in existing_cols:
+            alters.append("ALTER TABLE users ADD COLUMN tokens_used_total INTEGER NOT NULL DEFAULT 0")
+        if "unlocked_matches_json" not in existing_cols:
+            alters.append("ALTER TABLE users ADD COLUMN unlocked_matches_json TEXT DEFAULT '[]'")
+        if alters:
+            with engine.begin() as conn:
+                for sql in alters:
+                    conn.execute(text(sql))
     return engine
 
 

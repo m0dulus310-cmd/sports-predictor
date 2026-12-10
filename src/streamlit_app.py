@@ -20,12 +20,15 @@ for p in (project_root, src_dir):
 
 from src.core.billing_config import (
     BILLING_TEST_MODE,
+    CURRENCY_RATES,
     FREE_DAILY_PICK_LIMIT,
-    FREE_PLAN_FEATURES,
+    FREE_STARTER_TOKENS,
     GRACE_PERIOD_DAYS,
+    PAID_TIERS,
     PREMIUM_CURRENCY,
-    PREMIUM_PLAN_FEATURES,
-    PREMIUM_PRICE_NGN,
+    TIER_CONFIGS,
+    format_tier_price,
+    usd_to_ngn_kobo,
 )
 from src.core.daily_log import load_last_run_status
 from src.core.legal_texts import (
@@ -38,11 +41,13 @@ from src.core.legal_texts import (
 from src.core.paystack_billing import (
     accept_user_terms,
     cancel_user_subscription,
+    consume_prediction_token,
     create_checkout_session,
     delete_user_account,
     gate_picks_for_plan,
     get_effective_plan,
     get_or_create_user,
+    get_tier_capabilities,
     sync_user_expiry,
 )
 from src.core.security import RateLimiter, verify_admin_password
@@ -631,15 +636,93 @@ def get_signed_in_email() -> str:
 
 
 def get_current_user_plan() -> dict:
-    """Resolve current user's effective plan ('free' or 'premium') strictly from DB state."""
+    """Resolve current user's effective tier, token balance, and capabilities strictly from DB state."""
     email = get_signed_in_email()
     if not email:
-        return {"logged_in": False, "email": "", "plan": "free", "user": None}
+        return {
+            "logged_in": False,
+            "email": "",
+            "plan": "free",
+            "tokens_left": FREE_STARTER_TOKENS,
+            "unlimited": False,
+            "caps": get_tier_capabilities("free"),
+            "user": None,
+        }
     user = sync_user_expiry(email)
     if user is None:
         user = get_or_create_user(email, auth_provider="google", accept_terms=False)
     eff = get_effective_plan(user)
-    return {"logged_in": True, "email": email, "plan": eff, "user": user}
+    caps = get_tier_capabilities(eff)
+    return {
+        "logged_in": True,
+        "email": email,
+        "plan": eff,
+        "tokens_left": None if caps.get("unlimited") else int(user.token_balance or 0),
+        "unlimited": bool(caps.get("unlimited")),
+        "caps": caps,
+        "user": user,
+    }
+
+
+def _render_signin_gate_card(action_label: str = "unlock this prediction", key_suffix: str = "gate"):
+    """Prompt signed-out visitors on their first prediction with 5 free starter tokens."""
+    st.markdown(
+        f"""
+        <div class="card" style="border-color:#22C55E;">
+            <div class="card-meta" style="color:#4ADE80;">Free Starter Access</div>
+            <div class="card-title">Sign in to {action_label}</div>
+            <div class="card-meta">
+                OddVault starts free: new accounts get <strong>{FREE_STARTER_TOKENS} free prediction tokens</strong>
+                (no card required). Tokens are never spent on matches with not enough data.
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    agreed = st.checkbox(
+        "I am 18+, accept the Terms of Service and Privacy Policy (NDPA), and understand OddVault picks aren't guaranteed.",
+        key=f"gate_terms_{key_suffix}",
+    )
+    c1, c2 = st.columns(2)
+    with c1:
+        if _oidc_configured():
+            if st.button("Sign in with Google (Get 5 Free Tokens)", type="primary", disabled=not agreed, key=f"gate_login_{key_suffix}"):
+                st.login()
+        else:
+            st.info("Google Login activates once `[auth]` is configured in Secrets. Visit **Account** for setup & plans.")
+    with c2:
+        if st.button("View Plans ($6 · $15 · $25)", key=f"gate_plans_{key_suffix}"):
+            st.session_state["active_page"] = "Account"
+            st.query_params["page"] = "account"
+            st.rerun()
+
+
+def _unlock_match_access(match_key: str, action_label: str = "unlock this prediction", key_suffix: str = "m") -> dict:
+    """Enforce soft sign-in + fair 1-token unlock (0 tokens charged if already unlocked or Vault)."""
+    ctx = get_current_user_plan()
+    if not ctx["logged_in"]:
+        _render_signin_gate_card(action_label=action_label, key_suffix=key_suffix)
+        return {"ok": False}
+
+    res = consume_prediction_token(ctx["email"], match_key=match_key)
+    if not res["allowed"]:
+        st.markdown(
+            f'<div class="caution-banner"><strong>Out of prediction tokens (0 left):</strong> {res["reason"]}</div>',
+            unsafe_allow_html=True,
+        )
+        if st.button("Upgrade Plan on Account Page ($6 · $15 · $25)", type="primary", key=f"upg_btn_{key_suffix}"):
+            st.session_state["active_page"] = "Account"
+            st.query_params["page"] = "account"
+            st.rerun()
+        return {"ok": False}
+
+    if res.get("unlimited"):
+        note = "Vault Unlimited — no token used"
+    elif res.get("already_unlocked"):
+        note = f"Already unlocked — 0 tokens charged ({res['remaining_tokens']} left)"
+    else:
+        note = f"1 token used · {res['remaining_tokens']} token(s) left"
+    return {"ok": True, "plan": res["plan"], "caps": get_tier_capabilities(res["plan"]), "token_note": note}
 
 
 def is_online_readonly() -> bool:
@@ -723,7 +806,12 @@ def render_top_nav() -> str:
         st.session_state["active_page"] = alias[str(qp).strip().lower()]
 
     user_ctx = get_current_user_plan()
-    plan_pill = "Premium (Test Mode)" if user_ctx["plan"] == "premium" else "Free Plan"
+    if not user_ctx["logged_in"]:
+        plan_pill = f"Free Preview · {FREE_STARTER_TOKENS} free tokens"
+    elif user_ctx["unlimited"]:
+        plan_pill = f"{user_ctx['caps']['name']} (Unlimited)"
+    else:
+        plan_pill = f"{user_ctx['caps']['name']} ({user_ctx['tokens_left']} tokens left)"
     mode_lbl = "Online Snapshot" if is_online_readonly() else "Laptop Mode"
     logo_svg = _read_logo_svg()
     st.markdown(
@@ -837,16 +925,26 @@ def _render_match_detail_panel(card: dict, user_plan: str = "free"):
         st.warning(f"Not enough data: {card['not_enough_data_reason']}")
         return
 
+    unlock = _unlock_match_access(
+        match_key=f"today:{card.get('sport', 'sport')}:{card['match_id']}:{card['date']}",
+        action_label="view this match prediction",
+        key_suffix=f"td_{card['match_id']}",
+    )
+    if not unlock["ok"]:
+        return
+
+    st.caption(unlock["token_note"])
+    allow_val = bool(unlock["caps"].get("allow_value_edges"))
+
     for p_idx, pred in enumerate(card["predictions"]):
         status_badge = _badge_html("Reliable", "reliable") if pred["qualified"] else _badge_html("Not reliable yet", "neutral")
-        is_premium_user = (user_plan == "premium")
-        val_badge = _badge_html("Top value", "value") if (is_premium_user and pred["qualified"] and pred.get("is_value")) else ""
+        val_badge = _badge_html("Top value", "value") if (allow_val and pred["qualified"] and pred.get("is_value")) else ""
         odds_txt = f"Odds: <strong>{count_up_span(pred['odds'], decimals=2)}</strong>" if pred.get("odds") else "Odds: N/A"
         ring_html = render_confidence_ring_html(
             prob=pred.get("model_prob") or pred.get("confidence", 0.5),
             tested_accuracy=pred.get("tested_accuracy"),
             sample_size=pred.get("sample_size", 0),
-            is_premium_value=(is_premium_user and pred["qualified"] and pred.get("is_value")),
+            is_premium_value=(allow_val and pred["qualified"] and pred.get("is_value")),
         )
 
         st.markdown(
@@ -867,13 +965,13 @@ def _render_match_detail_panel(card: dict, user_plan: str = "free"):
                 help="Accuracy measured strictly on older matches before making picks, compared against guessing the most common result.",
             )
             if pred.get("bookmaker_prob") is not None:
-                if is_premium_user:
+                if allow_val:
                     st.markdown(
                         f"- **Bookmaker implied chance:** {pred['bookmaker_prob']:.1%} (edge: {pred['value_edge']:+.1%})",
                         help="Bookmaker odds converted to a fair percentage after removing bookmaker profit margin. Value Picks have at least +5% edge.",
                     )
                 else:
-                    st.caption("Top value bookmaker edge details are part of Premium (Test Mode) on the Account page.")
+                    st.caption("Top value bookmaker edge details are unlocked on Pro ($15) & Vault ($25).")
             for reason in pred["reasons"]:
                 st.markdown(f"- {reason}")
             if card.get("home_form") or card.get("away_form"):
@@ -944,7 +1042,11 @@ def _render_today_section(db_path: str, sport: str, user_plan: str = "free"):
                 badge_html = render_live_badge_html(c["badge"])
             else:
                 badge_html = _badge_html(c["badge"], c["badge_tone"])
-            val_badge_html = _badge_html("Top value", "value") if (user_plan == "premium" and c.get("has_value")) else ""
+            val_badge_html = (
+                _badge_html("Top value", "value")
+                if (get_tier_capabilities(user_plan).get("allow_value_edges") and c.get("has_value"))
+                else ""
+            )
 
             m_key = f"{sport}:{c['match_id']}"
             cur_sc = (c.get("home_score"), c.get("away_score"))
@@ -1004,18 +1106,21 @@ def _render_top5_cards(db_path: str, sport: str, user_plan: str = "free"):
         raw_picks = find_top_nfl_picks(db_path, days_ahead=7, log_predictions=allow_log)
     skel.empty()
 
-    gated = gate_picks_for_plan(raw_picks, plan=user_plan, daily_limit=FREE_DAILY_PICK_LIMIT)
+    gated = gate_picks_for_plan(raw_picks, plan=user_plan)
     picks = gated["visible_picks"]
+    allow_val = not gated["value_locked"]
 
-    if gated["plan"] == "free":
+    if gated["value_locked"]:
+        tier_lbl = get_tier_capabilities(user_plan)["name"]
+        lim = get_tier_capabilities(user_plan).get("daily_pick_limit") or FREE_DAILY_PICK_LIMIT
         extra_note = (
-            f" ({gated['hidden_count']} more pick(s) and Top value edges locked on Free)"
+            f" ({gated['hidden_count']} more pick(s) and Top value edges locked on {tier_lbl})"
             if raw_picks
             else ""
         )
         st.caption(
-            f"Free Plan includes up to {FREE_DAILY_PICK_LIMIT} qualified picks per day.{extra_note} "
-            "Sign in & subscribe on the Account page (Test Mode) to unlock all qualified picks and Top value edges."
+            f"{tier_lbl} Plan includes up to {lim} qualified picks per day.{extra_note} "
+            "Upgrade to Pro ($15) or Vault ($25) in Test Mode on Account to unlock all picks and Top value edges."
         )
 
     if not picks:
@@ -1033,7 +1138,7 @@ def _render_top5_cards(db_path: str, sport: str, user_plan: str = "free"):
         prob = pick.get("model_prob", pick["confidence"])
         conf_lbl = format_confidence_label(prob)
         odds_txt = f"Odds: <strong>{count_up_span(pick['odds'], decimals=2)}</strong>" if pick.get("odds") else "Odds: N/A"
-        is_top_val = (gated["plan"] == "premium" and pick.get("is_value"))
+        is_top_val = (allow_val and pick.get("is_value"))
         val_badge = _badge_html("Top value", "value") if is_top_val else ""
         rel_badge = _badge_html("Reliable", "reliable")
         ring_html = render_confidence_ring_html(
@@ -1060,13 +1165,13 @@ def _render_top5_cards(db_path: str, sport: str, user_plan: str = "free"):
                 f"- **Tested accuracy:** {pick['tested_accuracy']:.1%} ({pick['sample_size']} historical games)",
                 help="Out-of-sample test accuracy using prior-only team form.",
             )
-            if gated["plan"] == "premium" and pick.get("bookmaker_prob") is not None:
+            if allow_val and pick.get("bookmaker_prob") is not None:
                 st.markdown(
                     f"- **Bookmaker implied chance:** {pick['bookmaker_prob']:.1%} (value edge: {pick['value_edge']:+.1%})",
                     help="Difference between our model's calibrated chance and bookmaker fair odds.",
                 )
             elif pick.get("is_value_redacted"):
-                st.caption("Top value edge calculation is unlocked on Premium (Test Mode).")
+                st.caption("Top value edge calculation is unlocked on Pro ($15) & Vault ($25).")
             for r in pick["reasons"]:
                 st.markdown(f"- {r}")
 
@@ -1177,6 +1282,18 @@ def _render_football_match_detail(db_path: str, league: str, home_team: str, awa
         )
         return
 
+    skel.empty()
+    unlock = _unlock_match_access(
+        match_key=f"mp:football:{league}:{home_team}:{away_team}:{ref_date.isoformat()}",
+        action_label="generate this Football prediction",
+        key_suffix=f"fb_{league}_{home_team}_{away_team}",
+    )
+    if not unlock["ok"]:
+        return
+
+    allow_val = bool(unlock["caps"].get("allow_value_edges"))
+    st.caption(unlock["token_note"])
+
     is_ucl = (league == "Champions League")
     bt_data = (load_ucl_backtest_results() if is_ucl else load_backtest_results()) or {}
     results = bt_data.get("results", {})
@@ -1217,7 +1334,7 @@ def _render_football_match_detail(db_path: str, league: str, home_team: str, awa
     badge = _badge_html("Reliable", "reliable") if headline["qualified"] else _badge_html("Not reliable yet", "neutral")
     val_headline_badge = (
         _badge_html("Top value", "value")
-        if (headline["qualified"] and headline.get("edge") is not None and headline["edge"] >= VALUE_THRESHOLD)
+        if (allow_val and headline["qualified"] and headline.get("edge") is not None and headline["edge"] >= VALUE_THRESHOLD)
         else ""
     )
     ring_html = render_confidence_ring_html(
@@ -1226,7 +1343,6 @@ def _render_football_match_detail(db_path: str, league: str, home_team: str, awa
         sample_size=headline.get("sample_size", 0),
         is_premium_value=bool(val_headline_badge),
     )
-    skel.empty()
     st.markdown(
         f"""
         <div class="card oddvault-enter" style="--stagger-i:0;">
@@ -1245,7 +1361,7 @@ def _render_football_match_detail(db_path: str, league: str, home_team: str, awa
             b_html = _badge_html("Reliable", "reliable") if item["qualified"] else _badge_html("Not reliable yet", "neutral")
             v_html = (
                 _badge_html("Top value", "value")
-                if (item["qualified"] and item.get("edge") is not None and item["edge"] >= VALUE_THRESHOLD)
+                if (allow_val and item["qualified"] and item.get("edge") is not None and item["edge"] >= VALUE_THRESHOLD)
                 else ""
             )
             odds_txt = f" · Odds {item['odds']:.2f}" if item["odds"] else ""
@@ -1310,6 +1426,15 @@ def _render_basketball_match_detail(db_path: str, league: str, home_team: str, a
     if not hs or not as_ or hs.has_enough_data_l5 != 1 or as_.has_enough_data_l5 != 1:
         st.warning("Not enough data yet (need at least 5 prior games for both teams).")
         return
+
+    unlock = _unlock_match_access(
+        match_key=f"mp:basketball:{league}:{home_team}:{away_team}:{date.today().isoformat()}",
+        action_label="generate this Basketball prediction",
+        key_suffix=f"bb_{league}_{home_team}_{away_team}",
+    )
+    if not unlock["ok"]:
+        return
+    st.caption(unlock["token_note"])
 
     bt_data = load_basketball_backtest_results() or {}
     results = bt_data.get("results", {})
@@ -1392,6 +1517,15 @@ def _render_nfl_match_detail(db_path: str, league: str, home_team: str, away_tea
     if not hs or not as_ or hs.has_enough_data_l3 != 1 or as_.has_enough_data_l3 != 1:
         st.warning("Not enough data yet (need at least 3 earlier games in the same season).")
         return
+
+    unlock = _unlock_match_access(
+        match_key=f"mp:nfl:{league}:{home_team}:{away_team}:{date.today().isoformat()}",
+        action_label="generate this NFL prediction",
+        key_suffix=f"nfl_{league}_{home_team}_{away_team}",
+    )
+    if not unlock["ok"]:
+        return
+    st.caption(unlock["token_note"])
 
     bt_data = load_nfl_backtest_results() or {}
     results = bt_data.get("results", {})
@@ -1718,38 +1852,49 @@ def render_account_page():
             "your plan updates automatically once Paystack's signed webhook confirms payment."
         )
 
-    c_free, c_prem = st.columns(2)
-    with c_free:
-        free_items = "".join(f"<li>{it}</li>" for it in FREE_PLAN_FEATURES)
-        st.markdown(
-            f"""
-            <div class="card">
-                <div class="card-meta">Starter Tier</div>
-                <div class="card-title">Free — ₦0</div>
-                <ul style="margin:0.5rem 0 0 1.1rem; color:#F1F5F2; font-size:0.9rem;">{free_items}</ul>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-    with c_prem:
-        prem_items = "".join(f"<li>{it}</li>" for it in PREMIUM_PLAN_FEATURES)
-        st.markdown(
-            f"""
-            <div class="card" style="border-color:#22C55E;">
-                <div class="card-meta" style="color:#4ADE80;">Full Access (Test Mode)</div>
-                <div class="card-title">Premium — {PREMIUM_CURRENCY} {PREMIUM_PRICE_NGN:,}/mo</div>
-                <ul style="margin:0.5rem 0 0 1.1rem; color:#F1F5F2; font-size:0.9rem;">{prem_items}</ul>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
+    cur_keys = list(CURRENCY_RATES.keys())
+    selected_cur = st.selectbox(
+        "Display currency (approximate conversion; Paystack Nigeria charges NGN equivalent in Test Mode)",
+        cur_keys,
+        format_func=lambda c: CURRENCY_RATES[c]["label"],
+        key="acct_currency_sel",
+    )
+
+    # Display all 4 tiers in a clean 2x2 grid (Free + Starter $6 + Pro $15 + Vault $25)
+    tier_order = ("free", "starter", "pro", "vault")
+    for row_pair in (("free", "starter"), ("pro", "vault")):
+        cols = st.columns(2)
+        for col, t_key in zip(cols, row_pair):
+            cfg = TIER_CONFIGS[t_key]
+            items_html = "".join(f"<li>{it}</li>" for it in cfg["features"])
+            if cfg["price_usd"] == 0:
+                price_str = f"{format_tier_price(0, selected_cur)} · {cfg['tokens']} free tokens"
+            else:
+                local_p = format_tier_price(cfg["price_usd"], selected_cur)
+                usd_note = f" (${cfg['price_usd']}/mo)" if selected_cur != "USD" else "/mo"
+                tok_lbl = "Unlimited" if cfg["unlimited"] else f"{cfg['tokens']} tokens/mo"
+                price_str = f"{local_p}{usd_note} · {tok_lbl}"
+            border_style = "border-color:#4ADE80;" if t_key == "vault" else ("border-color:#22C55E;" if t_key == "pro" else "")
+            meta_color = "color:#4ADE80;" if t_key in ("pro", "vault") else ""
+            sub_tag = "Starter Tier" if t_key == "free" else "Test Mode Subscription"
+            with col:
+                st.markdown(
+                    f"""
+                    <div class="card" style="{border_style}">
+                        <div class="card-meta" style="{meta_color}">{sub_tag}</div>
+                        <div class="card-title">{cfg['name']} — {price_str}</div>
+                        <ul style="margin:0.5rem 0 0 1.1rem; color:#F1F5F2; font-size:0.88rem;">{items_html}</ul>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
 
     user_ctx = get_current_user_plan()
     if not user_ctx["logged_in"]:
-        st.markdown("#### Sign in or Create Account")
+        st.markdown("#### Sign in or Create Free Account (5 Tokens Included)")
         st.caption(
             "OddVault uses Google Login (OpenID Connect) so you never need another password. "
-            "We store only your email, plan status, terms consent, and subscription dates."
+            "We store only your email, plan status, token balance, terms consent, and subscription dates."
         )
         agreed = st.checkbox(
             "I am 18+, accept the Terms of Service and Privacy Policy (NDPA), and understand OddVault picks aren't guaranteed.",
@@ -1762,18 +1907,21 @@ def render_account_page():
             st.info(
                 "Google Login is ready once `[auth]` (`redirect_uri`, `cookie_secret`, `client_id`, `client_secret`) "
                 "is added to `.streamlit/secrets.toml` locally or Streamlit Cloud Secrets. "
-                "Until then, visitors can browse on the Free tier."
+                "Until then, visitors can browse previews on the Free tier."
             )
     else:
         user = user_ctx["user"]
         eff_plan = user_ctx["plan"]
-        badge = _badge_html("Premium", "value") if eff_plan == "premium" else _badge_html("Free", "neutral")
+        caps = user_ctx["caps"]
+        tok_txt = "Unlimited tokens" if user_ctx["unlimited"] else f"{user_ctx['tokens_left']} prediction token(s) left"
+        badge_tone = "value" if caps.get("allow_value_edges") else ("reliable" if eff_plan != "free" else "neutral")
+        badge = _badge_html(caps["name"], badge_tone)
         st.markdown(
             f"""
             <div class="card">
                 <div class="card-meta">Signed in account</div>
                 <div class="pick-line">{user.email} {badge}</div>
-                <div class="card-meta">Status: <strong>{user.status}</strong> · Provider: {user.auth_provider}</div>
+                <div class="card-meta">Tokens: <strong>{tok_txt}</strong> · Status: <strong>{user.status}</strong></div>
             </div>
             """,
             unsafe_allow_html=True,
@@ -1796,26 +1944,40 @@ def render_account_page():
                     accept_user_terms(user.email)
                     st.rerun()
 
-        if eff_plan == "free":
-            st.markdown("#### Upgrade to Premium (Test Mode)")
-            if st.button("Start Paystack Test Checkout", type="primary", key="start_checkout_btn"):
-                lim = RateLimiter(max_attempts=5, window_seconds=60)
-                if not lim.check_and_record(f"checkout:{user.email}"):
-                    st.warning("Too many checkout attempts. Please wait a minute and try again.")
-                else:
-                    res = create_checkout_session(user_email=user.email)
-                    if res.get("ok"):
-                        st.session_state["paystack_checkout_url"] = res["authorization_url"]
+        st.markdown("#### Upgrade or Switch Plan (Paystack Test Mode)")
+        u_cols = st.columns(len(PAID_TIERS))
+        for col, t_key in zip(u_cols, PAID_TIERS):
+            cfg = TIER_CONFIGS[t_key]
+            is_cur = (eff_plan == t_key)
+            btn_lbl = f"Current: {cfg['name']}" if is_cur else f"Upgrade: {cfg['name']} (${cfg['price_usd']})"
+            with col:
+                if st.button(
+                    btn_lbl,
+                    type="primary" if t_key == "pro" else "secondary",
+                    disabled=is_cur,
+                    use_container_width=True,
+                    key=f"checkout_tier_{t_key}",
+                ):
+                    lim = RateLimiter(max_attempts=5, window_seconds=60)
+                    if not lim.check_and_record(f"checkout:{user.email}"):
+                        st.warning("Too many checkout attempts. Please wait a minute and try again.")
                     else:
-                        st.warning(res.get("error") or "Could not start test checkout.")
+                        res = create_checkout_session(user_email=user.email, target_tier=t_key)
+                        if res.get("ok"):
+                            st.session_state["paystack_checkout_url"] = res["authorization_url"]
+                            st.session_state["paystack_checkout_tier"] = cfg["name"]
+                        else:
+                            st.warning(res.get("error") or "Could not start test checkout.")
 
-            if st.session_state.get("paystack_checkout_url"):
-                st.link_button(
-                    "Open Paystack Hosted Checkout (Test Mode)",
-                    st.session_state["paystack_checkout_url"],
-                    type="primary",
-                )
-        else:
+        if st.session_state.get("paystack_checkout_url"):
+            sel_name = st.session_state.get("paystack_checkout_tier", "Paid Tier")
+            st.link_button(
+                f"Open Paystack Hosted Checkout — {sel_name} (Test Mode)",
+                st.session_state["paystack_checkout_url"],
+                type="primary",
+            )
+
+        if eff_plan != "free":
             st.markdown("#### Manage Subscription")
             if user.current_period_end:
                 st.caption(f"Current period ends: {user.current_period_end.strftime('%Y-%m-%d %H:%M UTC')}")

@@ -1666,11 +1666,12 @@ def test_billing_security_and_legal():
     from streamlit.testing.v1 import AppTest
 
     from src.api.billing_server import app
-    from src.core.billing_config import BILLING_TEST_MODE, FREE_DAILY_PICK_LIMIT
+    from src.core.billing_config import BILLING_TEST_MODE, FREE_DAILY_PICK_LIMIT, format_tier_price
     from src.core.daily_log import sanitize_secrets
     from src.core.legal_texts import LEGAL_REVIEW_BANNER, PRIVACY_POLICY_MD, REFUND_POLICY_MD, TERMS_OF_SERVICE_MD
     from src.core.paystack_billing import (
         cancel_user_subscription,
+        consume_prediction_token,
         create_checkout_session,
         delete_user_account,
         gate_picks_for_plan,
@@ -1714,6 +1715,11 @@ def test_billing_security_and_legal():
     assert len(prem_view["visible_picks"]) == 5
     assert prem_view["value_locked"] is False
     assert prem_view["visible_picks"][0]["is_value"] is True
+    assert gate_picks_for_plan(sample_picks, plan="starter")["value_locked"] is True
+    assert gate_picks_for_plan(sample_picks, plan="pro")["value_locked"] is False
+    assert gate_picks_for_plan(sample_picks, plan="vault")["value_locked"] is False
+    assert format_tier_price(6, "USD") == "$6"
+    assert format_tier_price(15, "NGN").startswith("₦")
 
     # 4. Admin password verification + rate limiting (locks after 5 failures)
     limiter = RateLimiter(max_attempts=5, window_seconds=300, state_file=None)
@@ -1834,7 +1840,7 @@ def test_billing_security_and_legal():
             assert get_effective_plan(u_grace, now=utcnow_naive() + timedelta(days=10)) == "free"
             sess.close()
 
-            # Cancellation downgrades correctly back to Free
+            # Cancellation downgrades correctly back to Free (and clears paid token balance)
             c_res = cancel_user_subscription(
                 sample_email,
                 immediate=True,
@@ -1844,8 +1850,44 @@ def test_billing_security_and_legal():
             )
             assert c_res["ok"] is True and c_res["plan"] == "free"
 
+            # Verify 5 free starter tokens, zero double-charge on re-open, exhaustion block, and Starter/Pro/Vault tier upgrades
+            tok_user = "tokentester@example.com"
+            u_tok = get_or_create_user(tok_user, accept_terms=True, db_url=db_url)
+            assert u_tok.token_balance == 5
+            for i in range(5):
+                r_use = consume_prediction_token(tok_user, f"mp:m{i}", db_url=db_url)
+                assert r_use["allowed"] is True and r_use["charged"] is True and r_use["remaining_tokens"] == 4 - i
+            # Re-viewing unlocked match costs 0 extra tokens
+            r_reopen = consume_prediction_token(tok_user, "mp:m0", db_url=db_url)
+            assert r_reopen["allowed"] is True and r_reopen["charged"] is False and r_reopen["already_unlocked"] is True
+            # 6th new match blocked at 0 tokens
+            r_blocked = consume_prediction_token(tok_user, "mp:m_blocked", db_url=db_url)
+            assert r_blocked["allowed"] is False and r_blocked["remaining_tokens"] == 0
+
+            # Tier upgrades via verified webhooks: Starter ($6 -> 40), Pro ($15 -> 120), Vault ($25 -> Unlimited)
+            for tier_k, expected_tokens, ev_id in (("starter", 40, 701), ("pro", 120, 702), ("vault", None, 703)):
+                t_raw = json.dumps({
+                    "event": "charge.success",
+                    "data": {
+                        "id": ev_id,
+                        "domain": "test",
+                        "customer": {"email": tok_user},
+                        "metadata": {"target_tier": tier_k},
+                    },
+                }).encode("utf-8")
+                t_sig = hmac.new(fake_sk.encode("utf-8"), t_raw, hashlib.sha512).hexdigest()
+                w_out = process_paystack_webhook(t_raw, t_sig, db_url=db_url, secret_key=fake_sk)
+                assert w_out["ok"] is True and w_out["action"] == f"upgraded_{tier_k}"
+                r_after = consume_prediction_token(tok_user, f"mp:after_{tier_k}", db_url=db_url)
+                assert r_after["allowed"] is True and r_after["plan"] == tier_k
+                if expected_tokens is None:
+                    assert r_after["unlimited"] is True and r_after["charged"] is False
+                else:
+                    assert r_after["remaining_tokens"] == expected_tokens - 1
+
             # Account deletion erases user row cleanly
             assert delete_user_account(sample_email, db_url=db_url) is True
+            assert delete_user_account(tok_user, db_url=db_url) is True
             assert delete_user_account(sample_email, db_url=db_url) is False
         finally:
             if prev_url is None:

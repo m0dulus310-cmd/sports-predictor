@@ -12,14 +12,14 @@ TERMS_OF_SERVICE_MD = """
 1. **What OddVault Is:** OddVault (*Honest picks. Tested accuracy.*) is a sports data and statistical analysis tool. It is **not** a betting operator, bookmaker, or financial advisor.
 2. **No Guarantees:** Sports outcomes are unpredictable. Historical accuracy and value edges **never guarantee** wins or future profits. **Picks aren't guaranteed.**
 3. **18+ Only:** You must be **18 years or older** (or the legal age in your jurisdiction) to create an account or use OddVault. Bet only what you can afford to lose.
-4. **Plans & Billing (Test Mode):** Premium subscriptions unlock all qualified picks, Top value picks, and daily Telegram messages. During testing, no real money moves. Subscriptions can be cancelled anytime from your Account page.
+4. **Plans & Billing (Test Mode):** Free accounts receive 5 prediction tokens. Paid tiers (**Starter $6/mo · 40 tokens**, **Pro $15/mo · 120 tokens + Top value**, **Vault $25/mo · Unlimited + Telegram**) unlock higher token limits and features. During testing, no real money moves. Subscriptions can be cancelled anytime from your Account page.
 5. **Fair Use:** You may not scrape, resell, or redistribute OddVault picks or attempt to bypass access limits, rate limits, or webhook checks.
 """
 
 PRIVACY_POLICY_MD = """
 ### Privacy Policy (Template — Nigeria NDPA Aware)
 
-1. **Minimal Data Collected:** When you sign in with Google, OddVault stores **only** what is strictly required to run your account: your **email address**, **current plan** (`free` or `premium`), **subscription status**, **terms-acceptance timestamp**, and **billing period dates**.
+1. **Minimal Data Collected:** When you sign in with Google, OddVault stores **only** what is strictly required to run your account: your **email address**, **current plan tier** (`free`, `starter`, `pro`, or `vault`), **remaining token count**, **subscription status**, **terms-acceptance timestamp**, and **billing period dates**.
 2. **Card Details Never Touch OddVault:** Payments run on Paystack's hosted checkout page. OddVault never sees, collects, or stores credit/debit card numbers or CVV codes.
 3. **Logs & Confidentiality:** API keys, passwords, webhook secrets, and user emails are excluded/redacted from application logs and public snapshots.
 4. **Your Rights & Account Deletion:** Under data protection principles (including Nigeria's NDPA), you can delete your OddVault account and personal data at any time using the **Delete My Account** button on the Account page.

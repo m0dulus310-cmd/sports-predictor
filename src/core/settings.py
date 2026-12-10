@@ -75,7 +75,19 @@ class Settings(BaseSettings):
     )
     PAYSTACK_PLAN_CODE: str = Field(
         default="PLN_your_test_plan_code_here",
-        description="Paystack test recurring plan code"
+        description="Default Paystack test recurring plan code"
+    )
+    PAYSTACK_STARTER_PLAN_CODE: str = Field(
+        default="PLN_your_starter_test_plan_code_here",
+        description="Optional Paystack test plan code for Starter ($6) tier"
+    )
+    PAYSTACK_PRO_PLAN_CODE: str = Field(
+        default="PLN_your_pro_test_plan_code_here",
+        description="Optional Paystack test plan code for Pro ($15) tier"
+    )
+    PAYSTACK_VAULT_PLAN_CODE: str = Field(
+        default="PLN_your_vault_test_plan_code_here",
+        description="Optional Paystack test plan code for Vault ($25) tier"
     )
     PAYSTACK_WEBHOOK_SECRET: str = Field(
         default="your_paystack_webhook_secret_here",
@@ -175,6 +187,19 @@ class Settings(BaseSettings):
 
     def get_paystack_plan_code(self) -> Optional[str]:
         return self._resolve_key("PAYSTACK_PLAN_CODE", "PLN_your_test_plan_code_here")
+
+    def get_paystack_plan_code_for_tier(self, tier: str) -> Optional[str]:
+        mapping = {
+            "starter": ("PAYSTACK_STARTER_PLAN_CODE", "PLN_your_starter_test_plan_code_here"),
+            "pro": ("PAYSTACK_PRO_PLAN_CODE", "PLN_your_pro_test_plan_code_here"),
+            "vault": ("PAYSTACK_VAULT_PLAN_CODE", "PLN_your_vault_test_plan_code_here"),
+        }
+        pair = mapping.get(str(tier or "").lower())
+        if pair:
+            tier_code = self._resolve_key(pair[0], pair[1])
+            if tier_code:
+                return tier_code
+        return self.get_paystack_plan_code()
 
     def get_paystack_webhook_secret(self) -> Optional[str]:
         sec = self._resolve_key("PAYSTACK_WEBHOOK_SECRET", "your_paystack_webhook_secret_here")
