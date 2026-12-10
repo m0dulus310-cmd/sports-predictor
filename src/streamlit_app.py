@@ -10,6 +10,7 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+import streamlit.components.v1 as components
 
 src_dir = os.path.dirname(os.path.abspath(__file__))
 project_root = os.path.dirname(src_dir)
@@ -52,6 +53,14 @@ from src.core.today_matches import (
     format_confidence_label,
     format_plain_english_pick,
     now_wat,
+)
+from src.core.ui_motion import (
+    COUNT_UP_JS_HTML,
+    count_up_span,
+    render_confidence_ring_html,
+    render_live_badge_html,
+    render_skeleton_cards_html,
+    render_sport_slider_html,
 )
 from src.core.weekly_report import (
     DRIFT_THRESHOLD,
@@ -176,6 +185,7 @@ st.markdown(
         box-sizing: border-box;
     }}
     .brand-bar {{
+        position: relative;
         display: flex;
         align-items: center;
         justify-content: space-between;
@@ -183,6 +193,22 @@ st.markdown(
         padding-bottom: 0.75rem;
         margin-bottom: 0.85rem;
         border-bottom: 1px solid #1F2D26;
+    }}
+    .brand-bar::before {{
+        content: "";
+        position: absolute;
+        left: -6%;
+        right: -6%;
+        top: -22px;
+        bottom: -6px;
+        background: radial-gradient(ellipse at 24% 35%, rgba(34, 197, 94, 0.14), rgba(10, 15, 13, 0) 68%);
+        pointer-events: none;
+        z-index: 0;
+        animation: scoutlyGlowIn 450ms ease-out both;
+    }}
+    .brand-bar > * {{
+        position: relative;
+        z-index: 1;
     }}
     .brand-left {{
         display: flex;
@@ -225,6 +251,161 @@ st.markdown(
         border-radius: 14px;
         padding: 1rem 1.1rem;
         margin-bottom: 0.75rem;
+        transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease;
+    }}
+    .card:hover {{
+        transform: translateY(-2px);
+        border-color: rgba(34, 197, 94, 0.55);
+        box-shadow: 0 6px 20px rgba(34, 197, 94, 0.10);
+    }}
+    .card:active {{
+        transform: scale(0.99);
+    }}
+    @keyframes scoutlyGlowIn {{
+        from {{ opacity: 0; transform: translateY(-4px); }}
+        to {{ opacity: 1; transform: translateY(0); }}
+    }}
+    @keyframes scoutlyEnter {{
+        from {{ opacity: 0; transform: translateY(8px); }}
+        to {{ opacity: 1; transform: translateY(0); }}
+    }}
+    .scoutly-enter {{
+        animation: scoutlyEnter 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+        animation-delay: calc(var(--stagger-i, 0) * 60ms);
+    }}
+    /* Confidence ring */
+    .conf-ring-row {{
+        display: flex;
+        align-items: center;
+        gap: 0.7rem;
+        margin-top: 0.45rem;
+    }}
+    .conf-ring-wrap {{
+        position: relative;
+        width: 46px;
+        height: 46px;
+        flex-shrink: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+    }}
+    .conf-ring-svg {{
+        display: block;
+    }}
+    .conf-ring-arc {{
+        animation: scoutlyRingIn 440ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    }}
+    @keyframes scoutlyRingIn {{
+        from {{ opacity: 0.2; transform: scale(0.92); }}
+        to {{ opacity: 1; transform: scale(1); }}
+    }}
+    .conf-ring-label {{
+        position: absolute;
+        font-family: 'Sora', 'Inter', sans-serif;
+        font-size: 0.7rem;
+        font-weight: 700;
+        color: #F1F5F2;
+    }}
+    .conf-ring-meta {{
+        line-height: 1.3;
+    }}
+    .conf-ring-title {{
+        font-size: 0.8rem;
+        font-weight: 600;
+        color: #F1F5F2;
+    }}
+    .conf-ring-sub {{
+        font-size: 0.8rem;
+        color: #8FA39A;
+    }}
+    /* Live pulsing green dot & score change flash */
+    .live-dot-wrap {{
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 10px;
+        height: 10px;
+        margin-right: 0.38rem;
+        vertical-align: middle;
+    }}
+    .live-dot-core {{
+        width: 7px;
+        height: 7px;
+        border-radius: 999px;
+        background-color: #4ADE80;
+    }}
+    .live-dot-ring {{
+        position: absolute;
+        width: 10px;
+        height: 10px;
+        border-radius: 999px;
+        border: 1.5px solid #4ADE80;
+        animation: livePulse 480ms ease-out infinite alternate;
+    }}
+    @keyframes livePulse {{
+        from {{ opacity: 0.8; transform: scale(1); }}
+        to {{ opacity: 0.15; transform: scale(1.65); }}
+    }}
+    .score-flash {{
+        display: inline-block;
+        color: #4ADE80;
+        font-weight: 800;
+        animation: scoreFlash 460ms ease-out both;
+    }}
+    @keyframes scoreFlash {{
+        0% {{ opacity: 0.45; transform: scale(1.08); }}
+        100% {{ opacity: 1; transform: scale(1); }}
+    }}
+    /* Sport tabs sliding indicator */
+    .sport-slider-track {{
+        position: relative;
+        width: 100%;
+        height: 3px;
+        background-color: #1F2D26;
+        border-radius: 999px;
+        overflow: hidden;
+        margin: 0.15rem 0 0.85rem 0;
+    }}
+    .sport-slider-thumb {{
+        width: 33.3333%;
+        height: 100%;
+        background-color: #4ADE80;
+        border-radius: 999px;
+        animation: sportSlide 280ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }}
+    @keyframes sportSlide {{
+        from {{ transform: translateX(var(--from-x, 0%)); }}
+        to {{ transform: translateX(var(--to-x, 0%)); }}
+    }}
+    /* Skeleton shimmer cards (compositor transform-only) */
+    .skeleton-card {{
+        padding: 0.95rem 1.1rem;
+    }}
+    .skel-bar {{
+        position: relative;
+        overflow: hidden;
+        background-color: #1F2D26;
+        border-radius: 8px;
+        height: 12px;
+        margin-bottom: 0.55rem;
+    }}
+    .skel-bar:last-child {{
+        margin-bottom: 0;
+    }}
+    .skel-sm {{ width: 38%; }}
+    .skel-lg {{ width: 76%; height: 16px; }}
+    .skel-md {{ width: 54%; }}
+    .skel-bar::after {{
+        content: "";
+        position: absolute;
+        inset: 0;
+        background: linear-gradient(90deg, rgba(31,45,38,0) 0%, rgba(74,222,128,0.16) 50%, rgba(31,45,38,0) 100%);
+        animation: skelSweep 480ms ease-in-out infinite;
+    }}
+    @keyframes skelSweep {{
+        from {{ transform: translateX(-100%); }}
+        to {{ transform: translateX(100%); }}
     }}
     .card-title {{
         font-size: 1.05rem;
@@ -308,6 +489,13 @@ st.markdown(
         color: #F59E0B;
     }}
     /* Primary & secondary buttons */
+    button[kind="primary"], button[kind="secondary"] {{
+        transition: transform 120ms ease, opacity 120ms ease !important;
+    }}
+    button[kind="primary"]:active, button[kind="secondary"]:active {{
+        transform: scale(0.97) !important;
+        opacity: 0.92 !important;
+    }}
     button[kind="primary"] {{
         background-color: #22C55E !important;
         color: #06110B !important;
@@ -402,6 +590,15 @@ st.markdown(
         }}
         .brand-title {{
             font-size: 1.3rem;
+        }}
+    }}
+    @media (prefers-reduced-motion: reduce) {{
+        *, *::before, *::after {{
+            animation: none !important;
+            transition: none !important;
+        }}
+        .card:hover, .card:active, button[kind="primary"]:active, button[kind="secondary"]:active {{
+            transform: none !important;
         }}
     }}
 </style>
@@ -565,10 +762,17 @@ def render_top_nav() -> str:
 def render_sport_tabs(key_prefix: str) -> str:
     if f"{key_prefix}_sport" not in st.session_state:
         st.session_state[f"{key_prefix}_sport"] = "Football"
+    if f"{key_prefix}_prev_idx" not in st.session_state:
+        st.session_state[f"{key_prefix}_prev_idx"] = 0
+
     icons = {"Football": "⚽ Football", "Basketball": "🏀 Basketball", "American Football": "🏈 NFL"}
+    cur_sport = st.session_state[f"{key_prefix}_sport"]
+    cur_idx = SPORTS.index(cur_sport) if cur_sport in SPORTS else 0
+    prev_idx = st.session_state.get(f"{key_prefix}_prev_idx", cur_idx)
+
     cols = st.columns(3)
-    for col, sp in zip(cols, SPORTS):
-        active = st.session_state[f"{key_prefix}_sport"] == sp
+    for idx, (col, sp) in enumerate(zip(cols, SPORTS)):
+        active = cur_sport == sp
         with col:
             if st.button(
                 icons[sp],
@@ -576,8 +780,13 @@ def render_sport_tabs(key_prefix: str) -> str:
                 type="primary" if active else "secondary",
                 use_container_width=True,
             ):
+                st.session_state[f"{key_prefix}_prev_idx"] = cur_idx
                 st.session_state[f"{key_prefix}_sport"] = sp
                 st.rerun()
+
+    st.markdown(render_sport_slider_html(cur_idx, prev_idx), unsafe_allow_html=True)
+    if prev_idx != cur_idx:
+        st.session_state[f"{key_prefix}_prev_idx"] = cur_idx
     return st.session_state[f"{key_prefix}_sport"]
 
 
@@ -628,18 +837,25 @@ def _render_match_detail_panel(card: dict, user_plan: str = "free"):
         st.warning(f"Not enough data: {card['not_enough_data_reason']}")
         return
 
-    for pred in card["predictions"]:
+    for p_idx, pred in enumerate(card["predictions"]):
         status_badge = _badge_html("Reliable", "reliable") if pred["qualified"] else _badge_html("Not reliable yet", "neutral")
         is_premium_user = (user_plan == "premium")
         val_badge = _badge_html("Top value", "value") if (is_premium_user and pred["qualified"] and pred.get("is_value")) else ""
-        odds_txt = f"Odds: **{pred['odds']:.2f}**" if pred.get("odds") else "Odds: N/A"
+        odds_txt = f"Odds: <strong>{count_up_span(pred['odds'], decimals=2)}</strong>" if pred.get("odds") else "Odds: N/A"
+        ring_html = render_confidence_ring_html(
+            prob=pred.get("model_prob") or pred.get("confidence", 0.5),
+            tested_accuracy=pred.get("tested_accuracy"),
+            sample_size=pred.get("sample_size", 0),
+            is_premium_value=(is_premium_user and pred["qualified"] and pred.get("is_value")),
+        )
 
         st.markdown(
             f"""
-            <div class="card">
+            <div class="card scoutly-enter" style="--stagger-i:{min(p_idx, 5)};">
                 <div class="card-meta">{pred['bet_type_label']}</div>
                 <div class="pick-line">{pred['plain_pick']} {status_badge}{val_badge}</div>
                 <div class="card-meta">Confidence: <strong>{pred['confidence_label']}</strong> · {odds_txt}</div>
+                {ring_html}
             </div>
             """,
             unsafe_allow_html=True,
@@ -681,6 +897,9 @@ def _render_today_section(db_path: str, sport: str, user_plan: str = "free"):
         chosen_day_lbl = st.selectbox("Day", list(day_options.keys()), key="picks_day_sel")
     target_dt = day_options[chosen_day_lbl]
 
+    skel = st.empty()
+    skel.markdown(render_skeleton_cards_html(3), unsafe_allow_html=True)
+
     # Preview available leagues for selected sport/date
     pre_view = build_today_matches_view(
         db_path=db_path,
@@ -700,6 +919,7 @@ def _render_today_section(db_path: str, sport: str, user_plan: str = "free"):
         league_filter=chosen_league,
         allow_log=not is_online_readonly(),
     )
+    skel.empty()
 
     st.subheader("Today's Matches")
     if not view["all_cards"]:
@@ -713,19 +933,29 @@ def _render_today_section(db_path: str, sport: str, user_plan: str = "free"):
         return
 
     selected_id = st.session_state.get("selected_today_match_id")
+    prev_scores = st.session_state.setdefault("prev_match_scores", {})
 
-    def _draw_match_group(title: str, group_cards: list):
+    def _draw_match_group(title: str, group_cards: list, base_idx: int = 0):
         if not group_cards:
             return
         st.markdown(f"**{title}**")
-        for c in group_cards:
-            badge_html = _badge_html(c["badge"], c["badge_tone"])
+        for g_idx, c in enumerate(group_cards):
+            if c.get("badge_tone") == "live":
+                badge_html = render_live_badge_html(c["badge"])
+            else:
+                badge_html = _badge_html(c["badge"], c["badge_tone"])
             val_badge_html = _badge_html("Top value", "value") if (user_plan == "premium" and c.get("has_value")) else ""
-            score_or_time = (
-                f"{c['home_score']} - {c['away_score']}"
-                if c["home_score"] is not None
-                else c["kickoff_wat"]
-            )
+
+            m_key = f"{sport}:{c['match_id']}"
+            cur_sc = (c.get("home_score"), c.get("away_score"))
+            changed = m_key in prev_scores and prev_scores[m_key] != cur_sc and cur_sc[0] is not None
+            prev_scores[m_key] = cur_sc
+
+            if c["home_score"] is not None:
+                raw_score = f"{c['home_score']} - {c['away_score']}"
+                score_or_time = f'<span class="score-flash">{raw_score}</span>' if changed else raw_score
+            else:
+                score_or_time = c["kickoff_wat"]
             best_txt = ""
             if c.get("best_pick"):
                 best_txt = f"Best look: {c['best_pick']['plain_pick']} ({c['best_pick']['confidence_label']})"
@@ -736,7 +966,7 @@ def _render_today_section(db_path: str, sport: str, user_plan: str = "free"):
             with col_info:
                 st.markdown(
                     f"""
-                    <div class="card">
+                    <div class="card scoutly-enter" style="--stagger-i:{min(base_idx + g_idx, 5)};">
                         <div class="card-meta">{c['league']} · {score_or_time}</div>
                         <div class="card-title">{c['home_team']} vs {c['away_team']}</div>
                         <div>{badge_html}{val_badge_html}</div>
@@ -755,8 +985,8 @@ def _render_today_section(db_path: str, sport: str, user_plan: str = "free"):
             if selected_id == (sport, c["match_id"]):
                 _render_match_detail_panel(c, user_plan=user_plan)
 
-    _draw_match_group("Recommended", view["recommended"])
-    _draw_match_group("Other matches", view["other"])
+    _draw_match_group("Recommended", view["recommended"], base_idx=0)
+    _draw_match_group("Other matches", view["other"], base_idx=len(view["recommended"]))
 
 
 def _render_top5_cards(db_path: str, sport: str, user_plan: str = "free"):
@@ -764,12 +994,15 @@ def _render_top5_cards(db_path: str, sport: str, user_plan: str = "free"):
     st.subheader("Top Qualified Picks (Next 7 Days)")
     allow_log = not is_online_readonly()
 
+    skel = st.empty()
+    skel.markdown(render_skeleton_cards_html(2), unsafe_allow_html=True)
     if sport == "Football":
         raw_picks = find_top_picks(db_path, days_ahead=7, log_predictions=allow_log)
     elif sport == "Basketball":
         raw_picks = find_top_basketball_picks(db_path, days_ahead=7, log_predictions=allow_log)
     else:
         raw_picks = find_top_nfl_picks(db_path, days_ahead=7, log_predictions=allow_log)
+    skel.empty()
 
     gated = gate_picks_for_plan(raw_picks, plan=user_plan, daily_limit=FREE_DAILY_PICK_LIMIT)
     picks = gated["visible_picks"]
@@ -799,17 +1032,25 @@ def _render_top5_cards(db_path: str, sport: str, user_plan: str = "free"):
         plain_pick = format_plain_english_pick(pick["type"], pick["pick"], home_t, away_t)
         prob = pick.get("model_prob", pick["confidence"])
         conf_lbl = format_confidence_label(prob)
-        odds_txt = f"Odds: **{pick['odds']:.2f}**" if pick.get("odds") else "Odds: N/A"
-        val_badge = _badge_html("Top value", "value") if (gated["plan"] == "premium" and pick.get("is_value")) else ""
+        odds_txt = f"Odds: <strong>{count_up_span(pick['odds'], decimals=2)}</strong>" if pick.get("odds") else "Odds: N/A"
+        is_top_val = (gated["plan"] == "premium" and pick.get("is_value"))
+        val_badge = _badge_html("Top value", "value") if is_top_val else ""
         rel_badge = _badge_html("Reliable", "reliable")
+        ring_html = render_confidence_ring_html(
+            prob=prob,
+            tested_accuracy=pick.get("tested_accuracy"),
+            sample_size=pick.get("sample_size", 0),
+            is_premium_value=is_top_val,
+        )
 
         st.markdown(
             f"""
-            <div class="card">
+            <div class="card scoutly-enter" style="--stagger-i:{min(idx - 1, 5)};">
                 <div class="card-meta">{idx}. {pick.get('league', sport)} · {pick['date']} {pick.get('time') or ''}</div>
                 <div class="card-title">{pick['match']}</div>
                 <div class="pick-line">{plain_pick} {rel_badge}{val_badge}</div>
                 <div class="card-meta">Confidence: <strong>{conf_lbl}</strong> · {odds_txt}</div>
+                {ring_html}
             </div>
             """,
             unsafe_allow_html=True,
@@ -900,6 +1141,8 @@ def render_match_page():
 
 
 def _render_football_match_detail(db_path: str, league: str, home_team: str, away_team: str):
+    skel = st.empty()
+    skel.markdown(render_skeleton_cards_html(2), unsafe_allow_html=True)
     session = get_session(db_path)
     upcoming = session.query(Match).filter(
         Match.home_team == home_team,
@@ -927,6 +1170,7 @@ def _render_football_match_detail(db_path: str, league: str, home_team: str, awa
     session.close()
 
     if not hs or not as_ or hs.has_enough_data_l5 != 1 or as_.has_enough_data_l5 != 1:
+        skel.empty()
         st.warning(
             f"Not enough data yet ({home_team}: {hs.prior_matches_count if hs else 0} prior matches, "
             f"{away_team}: {as_.prior_matches_count if as_ else 0} prior matches; need 5+ across all competitions)."
@@ -976,13 +1220,21 @@ def _render_football_match_detail(db_path: str, league: str, home_team: str, awa
         if (headline["qualified"] and headline.get("edge") is not None and headline["edge"] >= VALUE_THRESHOLD)
         else ""
     )
+    ring_html = render_confidence_ring_html(
+        prob=headline.get("prob", headline["confidence"]),
+        tested_accuracy=headline.get("tested_accuracy"),
+        sample_size=headline.get("sample_size", 0),
+        is_premium_value=bool(val_headline_badge),
+    )
+    skel.empty()
     st.markdown(
         f"""
-        <div class="card">
+        <div class="card scoutly-enter" style="--stagger-i:0;">
             <div class="card-meta">{league} · Quick Summary</div>
             <div class="card-title">Favoured lean: {mw['plain_pick']}</div>
             <div class="pick-line">Best look: {headline['plain_pick']} {badge}{val_headline_badge}</div>
-            <div class="card-meta">Confidence: <strong>{headline['conf_lbl']}</strong> · Tested accuracy: {headline['tested_accuracy']:.1%} ({headline['sample_size']} past games)</div>
+            <div class="card-meta">Confidence: <strong>{headline['conf_lbl']}</strong></div>
+            {ring_html}
         </div>
         """,
         unsafe_allow_html=True,
@@ -1069,14 +1321,21 @@ def _render_basketball_match_detail(db_path: str, league: str, home_team: str, a
     eng.close()
 
     gw = preds[0]
-    gw_qual = results.get(gw["type"], {}).get("qualified", False)
+    gw_res = results.get(gw["type"], {})
+    gw_qual = gw_res.get("qualified", False)
     badge = _badge_html("Reliable", "reliable") if gw_qual else _badge_html("Not reliable yet", "neutral")
+    ring_html = render_confidence_ring_html(
+        prob=gw["confidence"],
+        tested_accuracy=gw_res.get("accuracy"),
+        sample_size=gw_res.get("total", 0),
+    )
     st.markdown(
         f"""
-        <div class="card">
+        <div class="card scoutly-enter" style="--stagger-i:0;">
             <div class="card-meta">{league} · Quick Summary</div>
             <div class="pick-line">{format_plain_english_pick(gw['type'], gw['pick'], home_team, away_team)} {badge}</div>
-            <div class="card-meta">Confidence: <strong>{format_confidence_label(gw['confidence'])}</strong> · Tested accuracy: {results.get(gw['type'], {}).get('accuracy', 0):.1%} ({results.get(gw['type'], {}).get('total', 0)} games)</div>
+            <div class="card-meta">Confidence: <strong>{format_confidence_label(gw['confidence'])}</strong></div>
+            {ring_html}
         </div>
         """,
         unsafe_allow_html=True,
@@ -1141,14 +1400,21 @@ def _render_nfl_match_detail(db_path: str, league: str, home_team: str, away_tea
     eng.close()
 
     gw = preds[0]
-    gw_qual = results.get(gw["type"], {}).get("qualified", False)
+    gw_res = results.get(gw["type"], {})
+    gw_qual = gw_res.get("qualified", False)
     badge = _badge_html("Reliable", "reliable") if gw_qual else _badge_html("Not reliable yet", "neutral")
+    ring_html = render_confidence_ring_html(
+        prob=gw["confidence"],
+        tested_accuracy=gw_res.get("accuracy"),
+        sample_size=gw_res.get("total", 0),
+    )
     st.markdown(
         f"""
-        <div class="card">
+        <div class="card scoutly-enter" style="--stagger-i:0;">
             <div class="card-meta">{league} · Quick Summary</div>
             <div class="pick-line">{format_plain_english_pick(gw['type'], gw['pick'], home_team, away_team)} {badge}</div>
-            <div class="card-meta">Confidence: <strong>{format_confidence_label(gw['confidence'])}</strong> · Tested accuracy: {results.get(gw['type'], {}).get('accuracy', 0):.1%} ({results.get(gw['type'], {}).get('total', 0)} games)</div>
+            <div class="card-meta">Confidence: <strong>{format_confidence_label(gw['confidence'])}</strong></div>
+            {ring_html}
         </div>
         """,
         unsafe_allow_html=True,
@@ -1214,7 +1480,10 @@ def render_results_page():
     days_back = 7 if "7 Days" in period else (30 if "30 Days" in period else None)
 
     db_path = get_db_path()
+    skel = st.empty()
+    skel.markdown(render_skeleton_cards_html(2), unsafe_allow_html=True)
     report = build_weekly_report(db_path=db_path, days_back=days_back)
+    skel.empty()
     ov = report["overall"]
 
     c1, c2, c3, c4 = st.columns(4)
@@ -1411,6 +1680,13 @@ def render_about_page():
         - **No player injury/lineup feeds yet:** Missing star players (like starting QBs or injured scorers) aren't tracked yet.
         - **Free API budget:** Fixtures and scores refresh once per day within a strict **90 requests/day** limit. The online app never spends API requests—it reads the slim database snapshot pushed from your laptop.
         """
+    )
+
+    st.subheader("Third-Party Assets & Licences")
+    st.caption(
+        "All Scoutly logos, icons, SVG confidence rings, skeleton cards, and animations are original code written for this project. "
+        "Web typography uses Google Fonts (**Sora** and **Inter**), both licensed under the **SIL Open Font License 1.1 (OFL-1.1)**, "
+        "which allows free commercial and personal use, with clean system-font fallbacks offline."
     )
 
     if not is_online_readonly():
@@ -1667,6 +1943,7 @@ def main():
         render_about_page()
 
     render_footer()
+    components.html(COUNT_UP_JS_HTML, height=0)
 
 
 if __name__ == "__main__":

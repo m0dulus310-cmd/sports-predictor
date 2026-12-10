@@ -1382,6 +1382,21 @@ def test_today_matches_and_simplified_ui():
     for hex_c in ("#0A0F0D", "#121A16", "#22C55E", "#F1F5F2"):
         assert hex_c in cfg_txt, f"Missing theme colour {hex_c} in .streamlit/config.toml"
 
+    from src.core.ui_motion import (
+        render_confidence_ring_html,
+        render_live_badge_html,
+        render_skeleton_cards_html,
+        render_sport_slider_html,
+    )
+    ring = render_confidence_ring_html(0.74, 0.724, 1626)
+    assert "74%" in ring and "1626" in ring and "<svg" in ring and "\n    " not in ring
+    assert "live-dot-ring" in render_live_badge_html("Live")
+    assert "skeleton-card" in render_skeleton_cards_html(2)
+    assert "translateX(100%)" in render_sport_slider_html(1, 0)
+    with open(app_path, "r", encoding="utf-8") as af:
+        app_src = af.read()
+    assert "prefers-reduced-motion: reduce" in app_src
+
 
 def test_telegram_notifications_and_dedup():
     """Verify Telegram chat-ID lookup, morning/evening messages, dedup, off switch, and safe error redaction."""
