@@ -14,6 +14,8 @@ class Match(Base):
     external_id = Column(String(100), unique=True, nullable=False, index=True)
     league = Column(String(50), nullable=False, index=True)
     season = Column(String(20), nullable=False, index=True)
+    stage = Column(String(40), index=True)   # e.g. League Phase, Play-offs, Round of 16, Quarter-finals, Semi-finals, Final
+    leg = Column(Integer)                    # 1 or 2 for two-legged knockout ties, None otherwise
     match_date = Column(Date, nullable=False, index=True)
     match_time = Column(String(10))
     home_team = Column(String(100), nullable=False)
@@ -119,10 +121,11 @@ class TeamMatchStats(Base):
     away_l10_draws = Column(Integer)
     away_l10_losses = Column(Integer)
     
-    # Data sufficiency
+    # Data sufficiency & schedule congestion
     has_enough_data_l5 = Column(Integer, default=0)  # 1 if >=5 prior matches
     has_enough_data_l10 = Column(Integer, default=0)  # 1 if >=10 prior matches
     prior_matches_count = Column(Integer, default=0)
+    days_rest = Column(Integer)                      # Days since team's previous match across all competitions
     
     created_at = Column(DateTime, default=datetime.utcnow)
     
@@ -542,6 +545,8 @@ def ensure_schema(engine):
     """Add any new columns to existing SQLite tables without losing data."""
     expected_columns = {
         "matches": {
+            "stage": "VARCHAR(40)",
+            "leg": "INTEGER",
             "dc_1x_odds": "FLOAT",
             "dc_x2_odds": "FLOAT",
             "dc_12_odds": "FLOAT",
@@ -549,6 +554,9 @@ def ensure_schema(engine):
             "under_25_odds": "FLOAT",
             "btts_yes_odds": "FLOAT",
             "btts_no_odds": "FLOAT",
+        },
+        "team_match_stats": {
+            "days_rest": "INTEGER",
         },
         "prediction_log": {
             "odds": "FLOAT",

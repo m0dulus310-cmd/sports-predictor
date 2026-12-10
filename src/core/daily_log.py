@@ -96,9 +96,13 @@ def append_daily_log(
             f"snapshot_mb={record.get('snapshot_mb', 'N/A')}, "
             f"pushed={bool(record.get('pushed', False))}"
         ),
+    ]
+    if record.get("ucl_progress"):
+        lines.append(f"  ucl_progress={record['ucl_progress']}")
+    lines.extend([
         f"  error={err}",
         "-" * 60,
-    ]
+    ])
     entry = "\n".join(lines) + "\n"
     with open(log_path, "a", encoding="utf-8") as f:
         f.write(entry)

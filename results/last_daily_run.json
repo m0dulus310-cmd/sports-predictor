@@ -1,0 +1,17 @@
+{
+  "timestamp": "2026-12-10 01:26:27",
+  "status": "failed",
+  "requests_used": 87,
+  "requests_today": 90,
+  "daily_limit": 90,
+  "limit_reached": true,
+  "matches_added": 77,
+  "scores_updated": 0,
+  "odds_updated": 0,
+  "picks_checked": 0,
+  "picks_saved": 0,
+  "snapshot_mb": 2.11,
+  "pushed": false,
+  "ucl_progress": "UCL 2024: 77 of 189 matches saved (112 left, ~2 day(s) remaining)",
+  "error": "Premier League: API errors: {'plan': 'Free plans do not have access to this season, try from 2022 to 2024.'}; Championship: API errors: {'plan': 'Free plans do not have access to this season, try from 2022 to 2024.'}; Bundesliga: API errors: {'plan': 'Free plans do not have access to this season, try from 2022 to 2024.'}; La Liga: API errors: {'plan': 'Free plans do not have access to this season, try from 2022 to 2024.'}; Serie A: API errors: {'plan': 'Free plans do not have access to this season, try from 2022 to 2024.'}; Ligue 1: API errors: {'plan': 'Free plans do not have access to this season, try from 2022 to 2024.'}; Eredivisie: API errors: {'plan': 'Free plans do not have access to this season, try from 2022 to 2024.'}; Primeira Liga: API errors: {'plan': 'Free plans do not have access to this season, try from 2022 to 2024.'}; Champions League: API errors: {'plan': 'Free plans do not have access to this season, try from 2022 to 2024.'}; Europa League: API errors: {'plan': 'Free plans do not have access to this season, try from 2022 to 2024.'}"
+}

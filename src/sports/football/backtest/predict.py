@@ -44,7 +44,13 @@ class PredictionEngine:
     def __init__(self, db_path: str = None):
         self.session = get_session(db_path)
     
-    def get_matches_with_stats(self, min_date: date = None, max_date: date = None, league: str = None) -> List[Tuple[Match, TeamMatchStats, TeamMatchStats]]:
+    def get_matches_with_stats(
+        self,
+        min_date: date = None,
+        max_date: date = None,
+        league: str = None,
+        exclude_league: str = None,
+    ) -> List[Tuple[Match, TeamMatchStats, TeamMatchStats]]:
         """Get matches with both teams' stats, optionally filtered by date range and league."""
         HomeStats = aliased(TeamMatchStats)
         AwayStats = aliased(TeamMatchStats)
@@ -57,6 +63,8 @@ class PredictionEngine:
         ]
         if league:
             filters.append(Match.league == league)
+        if exclude_league:
+            filters.append(Match.league != exclude_league)
         
         query = self.session.query(Match, HomeStats, AwayStats).join(
             HomeStats, and_(HomeStats.match_id == Match.id, HomeStats.team_name == Match.home_team)
@@ -261,9 +269,56 @@ class PredictionEngine:
         
         return {"pick": pick, "confidence": confidence, "reasons": reasons, "type": "corners"}
     
-    def make_all_predictions(self, home_stats: TeamMatchStats, away_stats: TeamMatchStats) -> List[Dict]:
-        """Generate predictions for all bet types."""
-        return [
+    def get_match_context(
+        self,
+        match: Match,
+        home_stats: TeamMatchStats = None,
+        away_stats: TeamMatchStats = None,
+    ) -> Dict:
+        """Build match context including rest days and Champions League 2nd-leg tie score."""
+        ctx = {
+            "league": match.league,
+            "stage": getattr(match, "stage", None),
+            "leg": getattr(match, "leg", None),
+            "home_days_rest": getattr(home_stats, "days_rest", None) if home_stats else None,
+            "away_days_rest": getattr(away_stats, "days_rest", None) if away_stats else None,
+            "first_leg_home_diff": None,
+            "leg1_score_for_leg2_home": None,
+        }
+        if (
+            match.league == "Champions League"
+            and getattr(match, "leg", None) == 2
+            and getattr(match, "stage", None)
+            and match.match_date
+        ):
+            leg1 = (
+                self.session.query(Match)
+                .filter(
+                    Match.league == "Champions League",
+                    Match.season == match.season,
+                    Match.stage == match.stage,
+                    Match.home_team == match.away_team,
+                    Match.away_team == match.home_team,
+                    Match.match_date < match.match_date,
+                    Match.home_score.isnot(None),
+                    Match.away_score.isnot(None),
+                )
+                .order_by(Match.match_date.asc())
+                .first()
+            )
+            if leg1:
+                ctx["first_leg_home_diff"] = leg1.away_score - leg1.home_score
+                ctx["leg1_score_for_leg2_home"] = f"{leg1.away_score}-{leg1.home_score}"
+        return ctx
+
+    def make_all_predictions(
+        self,
+        home_stats: TeamMatchStats,
+        away_stats: TeamMatchStats,
+        match_context: Optional[Dict] = None,
+    ) -> List[Dict]:
+        """Generate predictions for all bet types, incorporating rest days & UCL 2nd-leg tie state."""
+        preds = [
             self.predict_match_winner(home_stats, away_stats),
             self.predict_double_chance(home_stats, away_stats),
             self.predict_over_under_25(home_stats, away_stats),
@@ -271,6 +326,61 @@ class PredictionEngine:
             self.predict_shots_on_target(home_stats, away_stats),
             self.predict_corners(home_stats, away_stats),
         ]
+        if not match_context:
+            return preds
+
+        h_rest = match_context.get("home_days_rest")
+        a_rest = match_context.get("away_days_rest")
+        leg1_diff = match_context.get("first_leg_home_diff")
+        leg1_str = match_context.get("leg1_score_for_leg2_home")
+
+        for pred in preds:
+            ptype = pred["type"]
+
+            # Rest-day congestion adjustment
+            if h_rest is not None and a_rest is not None and ptype in ("match_winner", "double_chance"):
+                if h_rest <= 3 and (a_rest - h_rest) >= 3:
+                    pred["reasons"].append(f"Fatigue check: Home had {h_rest}d rest vs Away {a_rest}d")
+                    if pred["pick"] in ("H", "1X"):
+                        pred["confidence"] = max(0.45, round(pred["confidence"] - 0.03, 3))
+                elif a_rest <= 3 and (h_rest - a_rest) >= 3:
+                    pred["reasons"].append(f"Rest edge: Home had {h_rest}d rest vs Away {a_rest}d")
+                    if pred["pick"] in ("A", "X2"):
+                        pred["confidence"] = max(0.45, round(pred["confidence"] - 0.03, 3))
+
+            # Second-leg knockout tie adjustment (90-minute match only)
+            if match_context.get("leg") == 2 and leg1_diff is not None:
+                if leg1_diff >= 2:
+                    if ptype in ("match_winner", "double_chance"):
+                        pred["reasons"].append(
+                            f"2nd leg context: Home leads {leg1_str} from 1st leg and doesn't need a 90-min win"
+                        )
+                        if pred["pick"] in ("H", "1X"):
+                            pred["confidence"] = max(0.45, round(pred["confidence"] - 0.05, 3))
+                    elif ptype == "over_under_25" and pred["pick"] == "Over 2.5":
+                        pred["reasons"].append(
+                            f"2nd leg context: Home leads {leg1_str} on aggregate — may manage tempo"
+                        )
+                        pred["confidence"] = max(0.48, round(pred["confidence"] - 0.03, 3))
+                elif leg1_diff <= -1:
+                    if ptype in ("over_under_25", "btts"):
+                        pred["reasons"].append(
+                            f"2nd leg context: Home trails {leg1_str} from 1st leg — must chase goals in 90 mins"
+                        )
+                        if (ptype == "over_under_25" and pred["pick"] == "Over 2.5") or (
+                            ptype == "btts" and pred["pick"] == "Yes"
+                        ):
+                            pred["confidence"] = min(0.78, round(pred["confidence"] + 0.04, 3))
+                    elif ptype == "match_winner":
+                        pred["reasons"].append(
+                            f"2nd leg context: Home trails {leg1_str} from 1st leg (higher risk / open game)"
+                        )
+                elif ptype in ("match_winner", "double_chance"):
+                    pred["reasons"].append(
+                        f"2nd leg context: Tied {leg1_str} after 1st leg — all to play for in 90 mins"
+                    )
+
+        return preds
     
     def evaluate_prediction(self, prediction: Dict, match: Match) -> bool:
         """Check if a prediction was correct."""
@@ -359,12 +469,23 @@ class BacktestEngine:
         
         return baselines
     
-    def run_backtest(self, test_start_date: date, min_test_matches: int = 50, min_edge: float = 0.03) -> Dict:
+    def run_backtest(
+        self,
+        test_start_date: date,
+        min_test_matches: int = 50,
+        min_edge: float = 0.03,
+        league: str = None,
+        exclude_league: str = "Champions League",
+    ) -> Dict:
         """Run backtest on matches from test_start_date onwards."""
-        print(f"Running backtest from {test_start_date}...")
+        label = league or "Domestic Football"
+        print(f"Running {label} backtest from {test_start_date}...")
         
         # Get all matches with stats
-        all_matches = self.predictor.get_matches_with_stats()
+        all_matches = self.predictor.get_matches_with_stats(
+            league=league,
+            exclude_league=None if league else exclude_league,
+        )
         print(f"Total matches with stats: {len(all_matches)}")
         
         # Split by date
@@ -392,7 +513,8 @@ class BacktestEngine:
             total = 0
             
             for match, home_stats, away_stats in test_matches:
-                predictions = self.predictor.make_all_predictions(home_stats, away_stats)
+                ctx = self.predictor.get_match_context(match, home_stats, away_stats)
+                predictions = self.predictor.make_all_predictions(home_stats, away_stats, match_context=ctx)
                 pred = next((p for p in predictions if p["type"] == bet_type), None)
                 
                 if pred and pred["confidence"] >= 0.55:  # Only count confident predictions
@@ -802,14 +924,14 @@ class BacktestEngine:
 
 
 def run_backtest_and_save(db_path: str = None, test_split_date: str = "2024-01-01", min_test_matches: int = 50, min_edge: float = 0.03):
-    """Run full backtest and save results."""
+    """Run full domestic football backtest (excluding Champions League) and save results."""
     from datetime import date
     
     engine = BacktestEngine(db_path)
     test_start = date.fromisoformat(test_split_date)
     
-    # Get all matches with stats
-    all_matches = engine.predictor.get_matches_with_stats()
+    # Get domestic matches with stats (keep Champions League in its own separate test)
+    all_matches = engine.predictor.get_matches_with_stats(exclude_league="Champions League")
     
     # Split by date
     train_matches = [(m, hs, as_) for m, hs, as_ in all_matches if m.match_date < test_start]
@@ -818,7 +940,7 @@ def run_backtest_and_save(db_path: str = None, test_split_date: str = "2024-01-0
     # Calculate baselines
     baselines = engine.calculate_baselines(test_matches)
     
-    results = engine.run_backtest(test_start, min_test_matches, min_edge)
+    results = engine.run_backtest(test_start, min_test_matches, min_edge, exclude_league="Champions League")
     qualified_types = {k for k, v in results.items() if v.get("qualified", False)}
     calibration = engine.calibrate_from_training(train_matches)
     value_backtest = engine.run_value_backtest(test_matches, qualified_types, calibration)
@@ -884,12 +1006,122 @@ def run_backtest_and_save(db_path: str = None, test_split_date: str = "2024-01-0
     return results
 
 
+def run_ucl_backtest_and_save(
+    db_path: str = None,
+    test_split_date: str = None,
+    min_test_matches: int = 50,
+    min_edge: float = 0.03,
+    results_path: str = None,
+) -> Dict:
+    """Run separate out-of-sample backtest for UEFA Champions League matches only."""
+    from datetime import date
+
+    engine = BacktestEngine(db_path)
+    all_ucl = engine.predictor.get_matches_with_stats(league="Champions League")
+
+    project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
+    results_path = results_path or os.path.join(project_root, "results", "ucl_backtest_results.json")
+
+    if len(all_ucl) < 10:
+        empty_results = {
+            bt: {
+                "correct": 0,
+                "total": 0,
+                "accuracy": 0.0,
+                "baseline_accuracy": 0.0,
+                "edge_over_baseline": 0.0,
+                "qualified": False,
+                "min_matches_met": False,
+                "edge_met": False,
+            }
+            for bt in ("match_winner", "double_chance", "over_under_25", "btts")
+        }
+        output = {
+            "league": "Champions League",
+            "test_start_date": test_split_date,
+            "timestamp": str(date.today()),
+            "min_test_matches": min_test_matches,
+            "min_edge": min_edge,
+            "total_ucl_with_stats": len(all_ucl),
+            "test_matches": len(all_ucl),
+            "baselines": {},
+            "results": empty_results,
+            "qualified_types": [],
+            "status_message": (
+                f"Not enough Champions League data yet ({len(all_ucl)} matches with enough prior stats; "
+                f"need at least {min_test_matches} test matches for qualification)."
+            ),
+        }
+        os.makedirs(os.path.dirname(results_path), exist_ok=True)
+        with open(results_path, "w") as f:
+            json.dump(output, f, indent=2)
+        engine.close()
+        print(output["status_message"])
+        return output
+
+    if test_split_date:
+        split_dt = date.fromisoformat(test_split_date)
+    else:
+        # Chronological split: earlier half for context/baseline, newer half out-of-sample
+        mid_idx = max(1, len(all_ucl) // 2)
+        split_dt = all_ucl[mid_idx][0].match_date
+
+    train_ucl = [(m, hs, as_) for m, hs, as_ in all_ucl if m.match_date < split_dt]
+    test_ucl = [(m, hs, as_) for m, hs, as_ in all_ucl if m.match_date >= split_dt]
+
+    baselines = engine.calculate_baselines(test_ucl)
+    results = engine.run_backtest(
+        split_dt,
+        min_test_matches=min_test_matches,
+        min_edge=min_edge,
+        league="Champions League",
+        exclude_league=None,
+    )
+    qualified_types = sorted(k for k, v in results.items() if v.get("qualified", False))
+
+    status_msg = (
+        f"Qualified bet types: {', '.join(qualified_types)}"
+        if qualified_types
+        else (
+            f"Not enough data or accuracy/edge not cleared yet ({len(test_ucl)} test matches; "
+            f"picks shown as 'not reliable yet')."
+        )
+    )
+
+    output = {
+        "league": "Champions League",
+        "test_start_date": str(split_dt),
+        "timestamp": str(date.today()),
+        "min_test_matches": min_test_matches,
+        "min_edge": min_edge,
+        "total_ucl_with_stats": len(all_ucl),
+        "train_matches": len(train_ucl),
+        "test_matches": len(test_ucl),
+        "baselines": {k: {kk: (float(vv) if isinstance(vv, float) else vv) for kk, vv in v.items()}
+                      for k, v in baselines.items()},
+        "results": {k: {kk: (float(vv) if isinstance(vv, float) else vv) for kk, vv in v.items()}
+                    for k, v in results.items()},
+        "qualified_types": qualified_types,
+        "status_message": status_msg,
+    }
+
+    os.makedirs(os.path.dirname(results_path), exist_ok=True)
+    with open(results_path, "w") as f:
+        json.dump(output, f, indent=2)
+
+    print(f"\nChampions League backtest saved to {results_path}")
+    print(status_msg)
+    engine.close()
+    return output
+
+
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description="Run backtest and manage predictions log")
     parser.add_argument("--test-start", type=str, default="2024-01-01", help="Test start date (YYYY-MM-DD)")
     parser.add_argument("--min-matches", type=int, default=50, help="Minimum test matches required")
     parser.add_argument("--min-edge", type=float, default=0.03, help="Minimum edge over baseline (e.g., 0.03 = 3%%)")
+    parser.add_argument("--ucl", action="store_true", help="Run separate Champions League backtest")
     parser.add_argument("--check-predictions", action="store_true", help="Check pending predictions against results")
     parser.add_argument("--days-back", type=int, default=None, help="Days back to check predictions (default: all pending)")
     parser.add_argument("--forward-summary", action="store_true", help="Show forward test summary")
@@ -902,6 +1134,8 @@ if __name__ == "__main__":
     
     if args.check_predictions:
         engine.check_predictions(args.days_back)
+    elif args.ucl:
+        run_ucl_backtest_and_save(db_path, None if args.test_start == "2024-01-01" else args.test_start, args.min_matches, args.min_edge)
     elif args.forward_summary:
         summary = engine.get_forward_test_summary()
         print("\n=== FORWARD TEST SUMMARY ===")

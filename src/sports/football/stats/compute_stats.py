@@ -185,6 +185,9 @@ class TeamStatsCalculator:
         # Get prior matches for both teams
         home_prior = self.get_team_prior_matches(home_team, match_date, limit=10)
         away_prior = self.get_team_prior_matches(away_team, match_date, limit=10)
+
+        home_days_rest = (match_date - home_prior[0].match_date).days if home_prior and home_prior[0].match_date else None
+        away_days_rest = (match_date - away_prior[0].match_date).days if away_prior and away_prior[0].match_date else None
         
         home_prior_5 = home_prior[:5]
         away_prior_5 = away_prior[:5]
@@ -263,7 +266,8 @@ class TeamStatsCalculator:
             # Data sufficiency
             has_enough_data_l5=1 if home_l5['count'] >= 5 else 0,
             has_enough_data_l10=1 if home_l10['count'] >= 10 else 0,
-            prior_matches_count=home_l10['count']
+            prior_matches_count=home_l10['count'],
+            days_rest=home_days_rest,
         )
         
         away_stats = TeamMatchStats(
@@ -320,7 +324,8 @@ class TeamStatsCalculator:
             # Data sufficiency
             has_enough_data_l5=1 if away_l5['count'] >= 5 else 0,
             has_enough_data_l10=1 if away_l10['count'] >= 10 else 0,
-            prior_matches_count=away_l10['count']
+            prior_matches_count=away_l10['count'],
+            days_rest=away_days_rest,
         )
         
         return home_stats, away_stats
@@ -461,6 +466,7 @@ def print_team_stats(team_name: str, db_path: str = None):
     
     print(f"\n--- Data Quality ---")
     print(f"Prior matches available: {stats.prior_matches_count}")
+    print(f"Days rest since last game: {stats.days_rest if stats.days_rest is not None else 'N/A'}")
     print(f"Enough for 5-match stats: {'Yes' if stats.has_enough_data_l5 else 'No'}")
     print(f"Enough for 10-match stats: {'Yes' if stats.has_enough_data_l10 else 'No'}")
 

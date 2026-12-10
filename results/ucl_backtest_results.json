@@ -1,0 +1,96 @@
+{
+  "league": "Champions League",
+  "test_start_date": "2024-10-22",
+  "timestamp": "2026-12-10",
+  "min_test_matches": 50,
+  "min_edge": 0.03,
+  "total_ucl_with_stats": 40,
+  "train_matches": 19,
+  "test_matches": 21,
+  "baselines": {
+    "match_winner": {
+      "accuracy": 0.47619047619047616,
+      "pick": "H",
+      "total": 21
+    },
+    "double_chance": {
+      "accuracy": 0.6190476190476191,
+      "pick": "1X",
+      "total": 21
+    },
+    "over_under_25": {
+      "accuracy": 0.5238095238095238,
+      "pick": "Under 2.5",
+      "total": 21
+    },
+    "btts": {
+      "accuracy": 0.5238095238095238,
+      "pick": "No",
+      "total": 21
+    }
+  },
+  "results": {
+    "match_winner": {
+      "correct": 7,
+      "total": 17,
+      "accuracy": 0.4117647058823529,
+      "baseline_accuracy": 0.47619047619047616,
+      "edge_over_baseline": -0.06442577030812324,
+      "qualified": false,
+      "min_matches_met": false,
+      "edge_met": false
+    },
+    "double_chance": {
+      "correct": 10,
+      "total": 21,
+      "accuracy": 0.47619047619047616,
+      "baseline_accuracy": 0.6190476190476191,
+      "edge_over_baseline": -0.1428571428571429,
+      "qualified": false,
+      "min_matches_met": false,
+      "edge_met": false
+    },
+    "over_under_25": {
+      "correct": 0,
+      "total": 0,
+      "accuracy": 0,
+      "baseline_accuracy": 0.5238095238095238,
+      "edge_over_baseline": -0.5238095238095238,
+      "qualified": false,
+      "min_matches_met": false,
+      "edge_met": false
+    },
+    "btts": {
+      "correct": 4,
+      "total": 8,
+      "accuracy": 0.5,
+      "baseline_accuracy": 0.5238095238095238,
+      "edge_over_baseline": -0.023809523809523836,
+      "qualified": false,
+      "min_matches_met": false,
+      "edge_met": false
+    },
+    "shots_on_target": {
+      "correct": 0,
+      "total": 16,
+      "accuracy": 0.0,
+      "baseline_accuracy": 0,
+      "edge_over_baseline": 0.0,
+      "qualified": false,
+      "min_matches_met": false,
+      "edge_met": false
+    },
+    "corners": {
+      "correct": 0,
+      "total": 17,
+      "accuracy": 0.0,
+      "baseline_accuracy": 0,
+      "edge_over_baseline": 0.0,
+      "qualified": false,
+      "min_matches_met": false,
+      "edge_met": false
+    }
+  },
+  "qualified_types": [],
+  "status_message": "Not enough data or accuracy/edge not cleared yet (21 test matches; picks shown as 'not reliable yet')."
+}

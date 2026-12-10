@@ -35,7 +35,12 @@ from src.db.models import (
     init_db,
 )
 from sports.football.backtest.predict import BacktestEngine, get_calibrated_prob
-from sports.football.picks.top_picks import find_top_picks, load_backtest_results
+from sports.football.picks.top_picks import (
+    find_top_picks,
+    load_backtest_results,
+    load_ucl_backtest_results,
+)
+from sports.football.stats.compute_stats import TeamStatsCalculator
 from sports.basketball.backtest.predict import (
     BasketballBacktestEngine,
     DEFAULT_SPREAD_LINE,
@@ -288,6 +293,8 @@ def render_results_page():
         else:
             st.success(f"✅ Last daily run succeeded ({run_ts}).")
             st.caption(summary_line)
+        if last_run.get("ucl_progress"):
+            st.info(f"🏆 Champions League Download: {last_run['ucl_progress']}")
     else:
         st.info("No automated daily run recorded yet. Run `python src/daily_refresh.py` to start tracking runs.")
 
@@ -786,12 +793,28 @@ def render_accuracy_page():
             render_disclaimer()
             return
     else:
-        backtest_data = load_backtest_results()
-        if not backtest_data:
-            st.warning("No backtest results found. Run the backtest first:")
-            st.code("python src/sports/football/backtest/predict.py --test-start 2024-01-01")
-            render_disclaimer()
-            return
+        fb_scope = st.radio(
+            "Football Competition",
+            ["Domestic Leagues", "UEFA Champions League (Separate Test)"],
+            horizontal=True,
+            key="acc_fb_scope",
+        )
+        if "Champions League" in fb_scope:
+            backtest_data = load_ucl_backtest_results()
+            if not backtest_data:
+                st.warning("No Champions League accuracy results yet. Download UCL data and run:")
+                st.code("python src/sports/football/backtest/predict.py --ucl")
+                render_disclaimer()
+                return
+            if backtest_data.get("status_message") and not backtest_data.get("qualified_types"):
+                st.info(backtest_data["status_message"])
+        else:
+            backtest_data = load_backtest_results()
+            if not backtest_data:
+                st.warning("No backtest results found. Run the backtest first:")
+                st.code("python src/sports/football/backtest/predict.py --test-start 2024-01-01")
+                render_disclaimer()
+                return
     
     results = backtest_data.get("results", {})
     baselines = backtest_data.get("baselines", {})
@@ -1665,47 +1688,44 @@ def render_match_prediction(home_team, away_team, league):
     
     db_path = get_db_path()
     session = get_session(db_path)
-    
-    # Get latest match for each team to get their stats
-    home_match = session.query(Match).filter(
-        (Match.home_team == home_team) | (Match.away_team == home_team),
-        Match.home_score.isnot(None)
-    ).order_by(Match.match_date.desc()).first()
-    
-    away_match = session.query(Match).filter(
-        (Match.home_team == away_team) | (Match.away_team == away_team),
-        Match.home_score.isnot(None)
-    ).order_by(Match.match_date.desc()).first()
-    
-    if not home_match or not away_match:
-        st.warning("One or both teams don't have completed matches yet.")
-        session.close()
-        return
-    
-    home_is_home = home_match.home_team == home_team
-    away_is_home = away_match.home_team == away_team
-    
-    home_stats = session.query(TeamMatchStats).filter(
-        TeamMatchStats.match_id == home_match.id,
-        TeamMatchStats.team_name == home_team
-    ).first()
-    
-    away_stats = session.query(TeamMatchStats).filter(
-        TeamMatchStats.match_id == away_match.id,
-        TeamMatchStats.team_name == away_team
-    ).first()
-    
+
+    upcoming_match = session.query(Match).filter(
+        Match.home_team == home_team,
+        Match.away_team == away_team,
+        Match.home_score.is_(None),
+    ).order_by(Match.match_date.asc()).first()
+
+    # Compute up-to-date stats across all competitions (domestic + European) before match date
+    ref_date = upcoming_match.match_date if upcoming_match and upcoming_match.match_date else date.today() + timedelta(days=1)
+    probe_match = upcoming_match or Match(
+        league=league,
+        season=str(date.today().year),
+        match_date=ref_date,
+        home_team=home_team,
+        away_team=away_team,
+    )
+    calc = TeamStatsCalculator(db_path)
+    home_stats, away_stats = calc.compute_team_stats_for_match(probe_match)
+    calc.close()
+
     # Get head-to-head
     h2h = session.query(Match).filter(
         ((Match.home_team == home_team) & (Match.away_team == away_team)) |
         ((Match.home_team == away_team) & (Match.away_team == home_team)),
         Match.home_score.isnot(None)
     ).order_by(Match.match_date.desc()).limit(5).all()
-    
+
     session.close()
-    
+
     if not home_stats or not away_stats:
-        st.warning("One or both teams don't have computed stats yet.")
+        st.warning("One or both teams don't have computed stats yet ('not enough data').")
+        return
+
+    if home_stats.has_enough_data_l5 != 1 or away_stats.has_enough_data_l5 != 1:
+        st.warning(
+            f"Not enough data yet ({home_team}: {home_stats.prior_matches_count} prior matches, "
+            f"{away_team}: {away_stats.prior_matches_count} prior matches; need at least 5 across all competitions)."
+        )
         return
     
     # Display team comparison
@@ -1794,23 +1814,33 @@ def render_match_prediction(home_team, away_team, league):
             home_l5 = "✅" if home_stats.has_enough_data_l5 else "❌"
             home_l10 = "✅" if home_stats.has_enough_data_l10 else "❌"
             st.metric("L5/L10 Data", f"{home_l5} / {home_l10}")
+            if getattr(home_stats, "days_rest", None) is not None:
+                st.metric("Days Rest", home_stats.days_rest)
         with col2:
             st.metric(f"{away_team} Prior Matches", away_stats.prior_matches_count)
             away_l5 = "✅" if away_stats.has_enough_data_l5 else "❌"
             away_l10 = "✅" if away_stats.has_enough_data_l10 else "❌"
             st.metric("L5/L10 Data", f"{away_l5} / {away_l10}")
+            if getattr(away_stats, "days_rest", None) is not None:
+                st.metric("Days Rest", away_stats.days_rest)
     
     # Predictions
     st.markdown("---")
     st.subheader("🔮 Predictions for This Match")
     
-    # Load backtest results for qualification & calibration info
-    backtest_data = load_backtest_results()
+    # Load separate UCL backtest when league is Champions League
+    is_ucl = (league == "Champions League")
+    backtest_data = load_ucl_backtest_results() if is_ucl else load_backtest_results()
     results = backtest_data.get("results", {}) if backtest_data else {}
     baselines = backtest_data.get("baselines", {}) if backtest_data else {}
     calibration = backtest_data.get("calibration", {}) if backtest_data else {}
+    if is_ucl and not (backtest_data and backtest_data.get("qualified_types")):
+        st.info(
+            "Champions League is tested separately from domestic leagues and does not have enough qualifying data yet — "
+            "picks below are marked 'Not reliable yet'."
+        )
 
-    # Check if there is an upcoming match in DB between these teams (for live odds)
+    # Check if there is an upcoming match in DB between these teams (for live odds & leg context)
     check_sess = get_session(db_path)
     upcoming_match = check_sess.query(Match).filter(
         Match.home_team == home_team,
@@ -1820,8 +1850,9 @@ def render_match_prediction(home_team, away_team, league):
 
     # Create prediction engine
     engine = BacktestEngine(db_path)
+    ctx = engine.predictor.get_match_context(upcoming_match or probe_match, home_stats, away_stats)
 
-    predictions = engine.predictor.make_all_predictions(home_stats, away_stats)
+    predictions = engine.predictor.make_all_predictions(home_stats, away_stats, match_context=ctx)
 
     for pred in predictions:
         bet_type = pred["type"]

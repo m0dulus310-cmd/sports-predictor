@@ -19,10 +19,19 @@ from src.sports.football.value.analysis import (
 
 
 def load_backtest_results() -> Dict:
-    """Load backtest results from file."""
-    # Go up 5 levels to project root
+    """Load domestic football backtest results from file."""
     project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
     results_path = os.path.join(project_root, 'results', 'backtest_results.json')
+    if os.path.exists(results_path):
+        with open(results_path, 'r') as f:
+            return json.load(f)
+    return None
+
+
+def load_ucl_backtest_results() -> Dict:
+    """Load separate UEFA Champions League backtest results from file."""
+    project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
+    results_path = os.path.join(project_root, 'results', 'ucl_backtest_results.json')
     if os.path.exists(results_path):
         with open(results_path, 'r') as f:
             return json.load(f)
@@ -63,11 +72,16 @@ def find_top_picks(
     calibration = backtest_data.get("calibration", {})
     qualified_types = {k for k, v in accuracy_results.items() if v.get("qualified", False)}
 
+    ucl_backtest = load_ucl_backtest_results() or {}
+    ucl_accuracy_results = ucl_backtest.get("results", {})
+    ucl_qualified_types = {k for k, v in ucl_accuracy_results.items() if v.get("qualified", False)}
+
     paused_all = build_weekly_report(db_path=db_path, overrides_path=overrides_path)["paused_bet_types"]
     paused_fb = {bt for sp, bt in paused_all if sp == "football"}
-    if paused_fb & qualified_types:
-        print(f"Paused from Top 5 (underperforming vs backtest): {', '.join(sorted(paused_fb & qualified_types))}")
+    if paused_fb & (qualified_types | ucl_qualified_types):
+        print(f"Paused from Top 5 (underperforming vs backtest): {', '.join(sorted(paused_fb & (qualified_types | ucl_qualified_types)))}")
         qualified_types -= paused_fb
+        ucl_qualified_types -= paused_fb
 
     if not qualified_types:
         print("No active qualified bet types available for Top 5.")
@@ -112,13 +126,20 @@ def find_top_picks(
         ):
             continue
 
-        predictions = engine.predictor.make_all_predictions(home_stats, away_stats)
+        is_ucl = (match.league == "Champions League")
+        match_qual_types = ucl_qualified_types if is_ucl else qualified_types
+        match_acc_results = ucl_accuracy_results if is_ucl else accuracy_results
+        if not match_qual_types:
+            continue
+
+        ctx = engine.predictor.get_match_context(match, home_stats, away_stats)
+        predictions = engine.predictor.make_all_predictions(home_stats, away_stats, match_context=ctx)
 
         for pred in predictions:
-            if pred["type"] not in qualified_types or pred["confidence"] < 0.55:
+            if pred["type"] not in match_qual_types or pred["confidence"] < 0.55:
                 continue
 
-            acc = accuracy_results[pred["type"]]
+            acc = match_acc_results[pred["type"]]
             model_prob = get_calibrated_prob(pred["type"], pred["confidence"], calibration)
             odds, bm_prob = get_pick_odds_and_bookmaker_prob(match, pred["type"], pred["pick"])
             edge = value_edge(model_prob, bm_prob) if bm_prob is not None else None

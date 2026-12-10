@@ -17,7 +17,14 @@ from core.leagues import LEAGUES, get_league_by_name
 from src.core.daily_log import sanitize_secrets
 from src.core.usage_tracker import ApiUsageTracker
 from src.db.models import Match, get_session, init_db
-from sports.football.collectors.api_football import ApiFootballCollector, parse_odds_response
+from sports.football.collectors.api_football import (
+    ApiFootballCollector,
+    TWO_LEGGED_UCL_STAGES,
+    assign_knockout_legs,
+    extract_90min_scores,
+    parse_odds_response,
+    parse_ucl_round,
+)
 from sports.football.importers.team_names import normalize_team_name
 from sports.football.stats.compute_stats import TeamStatsCalculator
 
@@ -251,17 +258,11 @@ def download_upcoming_fixtures(
                 home_name = normalize_team_name(home.get("name"))
                 away_name = normalize_team_name(away.get("name"))
 
-                home_score = goals.get("home")
-                away_score = goals.get("away")
-
-                result = None
-                if home_score is not None and away_score is not None:
-                    if home_score > away_score:
-                        result = "H"
-                    elif home_score < away_score:
-                        result = "A"
-                    else:
-                        result = "D"
+                home_score, away_score, result = extract_90min_scores(goals, score)
+                stage = parse_ucl_round(league_info.get("round")) if name == "Champions League" else None
+                if name == "Champions League" and stage is None:
+                    # Skip minor early qualifying rounds outside the main UCL stages
+                    continue
 
                 match_date = None
                 match_time = None
@@ -303,6 +304,7 @@ def download_upcoming_fixtures(
                     external_id=str(fixture_id),
                     league=name,
                     season=str(league_info.get("season", str(season_year))),
+                    stage=stage,
                     match_date=match_date,
                     match_time=match_time,
                     home_team=home_name,
@@ -335,6 +337,7 @@ def download_upcoming_fixtures(
             session, collector, tracker, days_ahead=days_ahead, league_name=league_name
         )
 
+    assign_knockout_legs(session)
     session.close()
 
     # Refresh upcoming team stats so Top Picks can use them right away

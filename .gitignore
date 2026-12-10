@@ -29,6 +29,8 @@ data/*.csv
 data/basketball/
 data/american_football/
 data/*api_usage.json
+data/ucl_fixtures_*.json
+data/ucl_download_state.json
 data/*.db
 !data/snapshot.db
 data/*.sqlite

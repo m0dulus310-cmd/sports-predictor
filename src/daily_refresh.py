@@ -38,12 +38,13 @@ from src.db.models import (
     get_session,
     init_db,
 )
+from src.download_ucl import UCL_STATE_FILE, resume_active_ucl_download
 from src.download_upcoming import DAILY_LIMIT, USAGE_FILE, download_upcoming_fixtures
 from src.sports.american_football.backtest.predict import AmericanFootballBacktestEngine
 from src.sports.american_football.picks.top_picks import find_top_nfl_picks
 from src.sports.basketball.backtest.predict import BasketballBacktestEngine
 from src.sports.basketball.picks.top_picks import find_top_basketball_picks
-from src.sports.football.backtest.predict import BacktestEngine
+from src.sports.football.backtest.predict import BacktestEngine, run_ucl_backtest_and_save
 from src.sports.football.picks.top_picks import find_top_picks
 
 
@@ -70,6 +71,7 @@ def run_daily_refresh(
     usage_file: str = USAGE_FILE,
     daily_limit: int = DAILY_LIMIT,
     download_fn: Optional[Callable] = None,
+    ucl_state_file: str = UCL_STATE_FILE,
 ) -> Dict:
     init_db(db_path)
     started_at = datetime.now()
@@ -165,7 +167,39 @@ def run_daily_refresh(
         errors.append(err_msg)
         print(f"Error: {err_msg}")
 
-    # 4. Create compact read-only snapshot for Streamlit Cloud
+    # 4. Use leftover daily requests (<= 90/day total) for any active approved UCL season
+    ucl_summary = None
+    ucl_progress_str = None
+    if download_fn is None:
+        try:
+            ucl_summary = resume_active_ucl_download(
+                db_path=db_path,
+                usage_file=usage_file,
+                daily_limit=daily_limit,
+                state_file=ucl_state_file,
+            )
+            if ucl_summary:
+                dl_summary["requests_used"] += int(ucl_summary.get("requests_used", 0))
+                dl_summary["used_today"] = int(ucl_summary.get("used_today", dl_summary.get("used_today", 0)))
+                dl_summary["new_fixtures"] += int(ucl_summary.get("newly_saved", 0))
+                if ucl_summary.get("limit_reached"):
+                    dl_summary["limit_reached"] = True
+                for err in ucl_summary.get("errors") or []:
+                    errors.append(sanitize_secrets(err))
+                ucl_progress_str = (
+                    f"UCL {ucl_summary['season']}: {ucl_summary['saved']} of {ucl_summary['total']} matches saved "
+                    f"({ucl_summary['remaining_matches']} left, ~{ucl_summary['days_left']} day(s) remaining)"
+                )
+                print(f"\n[UCL Backfill] {ucl_progress_str}")
+                if ucl_summary.get("complete"):
+                    print("[UCL] Season download complete — running separate Champions League accuracy test...")
+                    run_ucl_backtest_and_save(db_path=db_path)
+        except Exception as exc:
+            err_msg = sanitize_secrets(f"UCL resume failed: {exc}")
+            errors.append(err_msg)
+            print(f"Error: {err_msg}")
+
+    # 5. Create compact read-only snapshot for Streamlit Cloud
     print("\n[4/5] Building read-only snapshot (data/snapshot.db)...")
     snap_info = {"size_mb": None}
     try:
@@ -199,6 +233,7 @@ def run_daily_refresh(
         "picks_saved": picks_saved,
         "snapshot_mb": snap_info.get("size_mb"),
         "pushed": False,
+        "ucl_progress": ucl_progress_str,
         "error": "; ".join(errors) if errors else None,
     }
 
@@ -264,6 +299,7 @@ def run_daily_refresh(
         "generated": generated_counts,
         "picks_saved": picks_saved,
         "download": dl_summary,
+        "ucl": ucl_summary,
         "error": record["error"],
         "record": record,
     }

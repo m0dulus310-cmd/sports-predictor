@@ -1033,6 +1033,166 @@ def test_daily_refresh_idempotency_limit_and_logging():
     print("  [OK] Daily refresh idempotency, 90/day polite limit, and redacted log verified")
 
 
+def test_champions_league_module():
+    """Verify UCL stages/legs, 90-min ET exclusion, club linking, cross-comp rest, 2nd-leg & separate backtest."""
+    print("\nTesting UEFA Champions League integration...")
+    import json
+    import tempfile
+    from datetime import date, timedelta
+    from src.db.models import Match, init_db, get_session
+    from src.download_ucl import download_ucl_season
+    from src.sports.football.backtest.predict import BacktestEngine, run_ucl_backtest_and_save
+    from src.sports.football.collectors.api_football import parse_fixture_data, parse_ucl_round
+    from src.sports.football.importers.team_names import normalize_team_name
+    from src.sports.football.stats.compute_stats import TeamStatsCalculator
+
+    # 1. Stage mapping (main 6 stages vs qualifying rounds)
+    assert parse_ucl_round("League Stage - 6") == "League Phase"
+    assert parse_ucl_round("Knockout Round Play-offs") == "Play-offs"
+    assert parse_ucl_round("Round of 16") == "Round of 16"
+    assert parse_ucl_round("Quarter-finals") == "Quarter-finals"
+    assert parse_ucl_round("Semi-finals") == "Semi-finals"
+    assert parse_ucl_round("Final") == "Final"
+    assert parse_ucl_round("2nd Qualifying Round") is None
+
+    # 2. Club linking & 90-minute settlement (ignores extra time / penalties)
+    assert normalize_team_name("Bayern München") == "Bayern Munich"
+    aet_fixture = {
+        "fixture": {"id": 990001, "date": "2025-03-11T20:00:00+00:00", "status": {"short": "PEN"}},
+        "league": {"id": 2, "name": "UEFA Champions League", "season": 2024, "round": "Round of 16"},
+        "teams": {"home": {"id": 157, "name": "Bayern München"}, "away": {"id": 85, "name": "Paris Saint Germain"}},
+        "goals": {"home": 1, "away": 1},  # 120-min score
+        "score": {
+            "halftime": {"home": 0, "away": 0},
+            "fulltime": {"home": 1, "away": 0},  # 90-min score ONLY
+            "extratime": {"home": 0, "away": 1},
+            "penalty": {"home": 3, "away": 4},
+        },
+    }
+    aet_stats = {
+        "response": [
+            {"team": {"id": 157}, "statistics": [{"type": "Shots on Goal", "value": 6}, {"type": "Corner Kicks", "value": 0}, {"type": "Yellow Cards", "value": 2}, {"type": "Red Cards", "value": 0}]},
+            {"team": {"id": 85}, "statistics": [{"type": "Shots on Goal", "value": 3}, {"type": "Corner Kicks", "value": 4}, {"type": "Yellow Cards", "value": 1}, {"type": "Red Cards", "value": 0}]},
+        ]
+    }
+    parsed = parse_fixture_data(aet_fixture, aet_stats)
+    assert parsed["league"] == "Champions League"
+    assert parsed["stage"] == "Round of 16"
+    assert parsed["home_team"] == "Bayern Munich"
+    assert parsed["away_team"] == "Paris Saint-Germain"
+    assert parsed["home_score"] == 1 and parsed["away_score"] == 0 and parsed["result"] == "H"
+    assert parsed["home_corners"] == 0 and parsed["home_red_cards"] == 0  # zero preserved, not None
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+        db_path = os.path.join(tmpdir, "ucl_test.db")
+        usage_path = os.path.join(tmpdir, "usage.json")
+        state_path = os.path.join(tmpdir, "ucl_state.json")
+        ucl_results_path = os.path.join(tmpdir, "ucl_backtest.json")
+        engine = init_db(db_path)
+
+        # Seed domestic matches for Bayern Munich (5 prior) and PSG (only 2 prior -> not enough data)
+        sess = get_session(db_path)
+        for i in range(5):
+            d = date(2025, 1, 10) + timedelta(days=i * 7)
+            sess.add(Match(
+                external_id=f"dom_bay_{i}",
+                league="Bundesliga",
+                season="2024",
+                match_date=d,
+                home_team="Bayern Munich",
+                away_team=f"DomOpp_{i}",
+                home_score=3,
+                away_score=1,
+                result="H",
+            ))
+        for i in range(2):
+            d = date(2025, 1, 15) + timedelta(days=i * 7)
+            sess.add(Match(
+                external_id=f"dom_psg_{i}",
+                league="Ligue 1",
+                season="2024",
+                match_date=d,
+                home_team="Paris Saint-Germain",
+                away_team=f"L1Opp_{i}",
+                home_score=2,
+                away_score=0,
+                result="H",
+            ))
+        sess.commit()
+        sess.close()
+        sess.get_bind().dispose()
+
+        # Prepare cached UCL fixture list (Leg 1 + Leg 2 Quarter-final) and test resumable downloader + 90/day cap
+        cache_fixtures = [
+            {
+                "fixture": {"id": 880001, "date": "2025-02-11T20:00:00+00:00", "status": {"short": "FT"}},
+                "league": {"id": 2, "name": "UEFA Champions League", "season": 2024, "round": "Quarter-finals"},
+                "teams": {"home": {"id": 157, "name": "Bayern München"}, "away": {"id": 85, "name": "Paris Saint Germain"}},
+                "goals": {"home": 2, "away": 0},
+                "score": {"halftime": {"home": 1, "away": 0}, "fulltime": {"home": 2, "away": 0}},
+            },
+            {
+                "fixture": {"id": 880002, "date": "2025-02-18T20:00:00+00:00", "status": {"short": "FT"}},
+                "league": {"id": 2, "name": "UEFA Champions League", "season": 2024, "round": "Quarter-finals"},
+                "teams": {"home": {"id": 85, "name": "Paris Saint Germain"}, "away": {"id": 157, "name": "Bayern München"}},
+                "goals": {"home": 1, "away": 1},
+                "score": {"halftime": {"home": 0, "away": 1}, "fulltime": {"home": 1, "away": 1}},
+            },
+        ]
+        with open(os.path.join(tmpdir, "ucl_fixtures_2024.json"), "w", encoding="utf-8") as cf:
+            json.dump(cache_fixtures, cf)
+
+        class MockCollector:
+            last_error = None
+            def get_fixture_statistics(self, fid):
+                return aet_stats
+
+        # Batch 1: max_requests=1 -> saves 1 of 2
+        r1 = download_ucl_season(
+            season=2024, db_path=db_path, max_requests=1,
+            usage_file=usage_path, daily_limit=90, state_file=state_path,
+            cache_dir=tmpdir, collector=MockCollector(),
+        )
+        assert r1["saved"] == 1 and r1["total"] == 2 and not r1["complete"]
+
+        # Batch 2: resumes and saves 2 of 2 (no duplicate!)
+        r2 = download_ucl_season(
+            season=2024, db_path=db_path, max_requests=5,
+            usage_file=usage_path, daily_limit=90, state_file=state_path,
+            cache_dir=tmpdir, collector=MockCollector(),
+        )
+        assert r2["saved"] == 2 and r2["newly_saved"] == 1 and r2["complete"]
+
+        # Verify legs, cross-comp stats, days_rest, not enough data, and 2nd-leg tie context
+        sess2 = get_session(db_path)
+        m1 = sess2.query(Match).filter(Match.external_id == "880001").first()
+        m2 = sess2.query(Match).filter(Match.external_id == "880002").first()
+        assert m1.leg == 1 and m2.leg == 2 and m2.stage == "Quarter-finals"
+        sess2.close()
+
+        calc = TeamStatsCalculator(db_path)
+        hs, as_ = calc.compute_team_stats_for_match(m2)
+        calc.close()
+        assert hs.has_enough_data_l5 == 0  # PSG had only 3 prior matches -> not enough data
+        assert as_.has_enough_data_l5 == 1  # Bayern had 5 domestic + 1 UCL
+        assert as_.days_rest == 7  # Feb 18 - Feb 11 = 7 days since last match
+
+        bt = BacktestEngine(db_path)
+        ctx = bt.predictor.get_match_context(m2, hs, as_)
+        assert ctx["first_leg_home_diff"] == -2  # PSG trails 0-2 entering Leg 2 at home
+        preds = bt.predictor.make_all_predictions(hs, as_, match_context=ctx)
+        ou_pred = next(p for p in preds if p["type"] == "over_under_25")
+        assert any("trails 0-2 from 1st leg" in reason for reason in ou_pred["reasons"])
+        bt.close()
+
+        # Separate UCL accuracy test with < 50 matches must stay Not Reliable Yet
+        ucl_out = run_ucl_backtest_and_save(db_path=db_path, results_path=ucl_results_path)
+        assert ucl_out["qualified_types"] == []
+        engine.dispose()
+
+    print("  [OK] Champions League stages/legs, 90-min settlement, club linking, rest days, 2nd-leg context & backtest verified")
+
+
 def main():
     """Run all tests."""
     print("="*60)
@@ -1066,6 +1226,7 @@ def main():
         ("Snapshot & Online Mode", test_snapshot_and_online_mode),
         ("Weekly Report Drift & Value P&L", test_weekly_report_drift_and_pnl),
         ("Daily Refresh & Redacted Logging", test_daily_refresh_idempotency_limit_and_logging),
+        ("Champions League Module", test_champions_league_module),
     ]
     
     passed = 0

@@ -7,7 +7,55 @@ from loguru import logger
 
 from core.settings import get_settings
 from src.core.daily_log import sanitize_secrets
+from src.sports.football.importers.team_names import normalize_team_name
 from src.sports.football.value.analysis import compute_double_chance_odds
+
+TWO_LEGGED_UCL_STAGES = {"Play-offs", "Round of 16", "Quarter-finals", "Semi-finals"}
+
+
+def parse_ucl_round(raw_round: Optional[str]) -> Optional[str]:
+    """Map API-Football Champions League round strings to clean stage names.
+
+    Returns None for early summer qualifying rounds (1st/2nd/3rd Qualifying Round,
+    Preliminary Round, and August qualifying Play-offs) so only the main competition
+    stages are tagged.
+    """
+    if not raw_round:
+        return None
+    r = raw_round.strip()
+    if r.startswith("League Stage") or r.startswith("Group"):
+        return "League Phase"
+    if r == "Knockout Round Play-offs":
+        return "Play-offs"
+    if r in ("Round of 16", "Quarter-finals", "Semi-finals", "Final"):
+        return r
+    return None
+
+
+def extract_90min_scores(goals: Dict, score: Dict) -> tuple:
+    """Return (home_90, away_90, result) using 90-minute fulltime scores only.
+
+    API-Football puts 120-minute totals in `goals` when a tie goes to extra time,
+    while `score['fulltime']` holds strictly the 90-minute score.
+    """
+    ft = (score or {}).get("fulltime") or {}
+    ft_h = ft.get("home")
+    ft_a = ft.get("away")
+    if ft_h is not None and ft_a is not None:
+        h, a = ft_h, ft_a
+    else:
+        h = (goals or {}).get("home")
+        a = (goals or {}).get("away")
+
+    res = None
+    if h is not None and a is not None:
+        if h > a:
+            res = "H"
+        elif h < a:
+            res = "A"
+        else:
+            res = "D"
+    return h, a, res
 
 
 class ApiFootballCollector:
@@ -243,8 +291,17 @@ def parse_odds_response(odds_items: List[Dict]) -> Dict[str, Dict]:
     return parsed_by_fixture
 
 
+def _safe_stat_int(val) -> Optional[int]:
+    if val is None or val == "":
+        return None
+    try:
+        return int(val)
+    except (ValueError, TypeError):
+        return None
+
+
 def parse_fixture_data(fixture: Dict, stats: Dict = None) -> Dict:
-    """Parse API-Football fixture and stats into our match format."""
+    """Parse API-Football fixture and stats into our match format (90-minute scores only)."""
     fixture_data = fixture.get("fixture", {})
     teams = fixture.get("teams", {})
     goals = fixture.get("goals", {})
@@ -269,55 +326,44 @@ def parse_fixture_data(fixture: Dict, stats: Dict = None) -> Dict:
                 
                 if team_id == home.get("id"):
                     if stat_type == "Shots on Goal":
-                        home_sot = int(value) if value else None
+                        home_sot = _safe_stat_int(value)
                     elif stat_type == "Total Shots":
-                        home_shots = int(value) if value else None
+                        home_shots = _safe_stat_int(value)
                     elif stat_type == "Corner Kicks":
-                        home_corners = int(value) if value else None
+                        home_corners = _safe_stat_int(value)
                     elif stat_type == "Fouls":
-                        home_fouls = int(value) if value else None
+                        home_fouls = _safe_stat_int(value)
                     elif stat_type == "Yellow Cards":
-                        home_yellow = int(value) if value else None
+                        home_yellow = _safe_stat_int(value)
                     elif stat_type == "Red Cards":
-                        home_red = int(value) if value else None
+                        home_red = _safe_stat_int(value)
                 elif team_id == away.get("id"):
                     if stat_type == "Shots on Goal":
-                        away_sot = int(value) if value else None
+                        away_sot = _safe_stat_int(value)
                     elif stat_type == "Total Shots":
-                        away_shots = int(value) if value else None
+                        away_shots = _safe_stat_int(value)
                     elif stat_type == "Corner Kicks":
-                        away_corners = int(value) if value else None
+                        away_corners = _safe_stat_int(value)
                     elif stat_type == "Fouls":
-                        away_fouls = int(value) if value else None
+                        away_fouls = _safe_stat_int(value)
                     elif stat_type == "Yellow Cards":
-                        away_yellow = int(value) if value else None
+                        away_yellow = _safe_stat_int(value)
                     elif stat_type == "Red Cards":
-                        away_red = int(value) if value else None
+                        away_red = _safe_stat_int(value)
     
-    home_score = goals.get("home")
-    away_score = goals.get("away")
+    home_score, away_score, result = extract_90min_scores(goals, score)
     
     # Half-time scores
     ht_score = score.get("halftime", {})
     ht_home = ht_score.get("home")
     ht_away = ht_score.get("away")
     
-    # Result
-    result = None
-    if home_score is not None and away_score is not None:
-        if home_score > away_score:
-            result = "H"
-        elif home_score < away_score:
-            result = "A"
-        else:
-            result = "D"
-    
     # Date
     match_date = None
     if fixture_data.get("date"):
         try:
             match_date = datetime.fromisoformat(fixture_data["date"].replace("Z", "+00:00")).date()
-        except:
+        except Exception:
             pass
     
     match_time = None
@@ -325,22 +371,27 @@ def parse_fixture_data(fixture: Dict, stats: Dict = None) -> Dict:
         try:
             dt = datetime.fromisoformat(fixture_data["date"].replace("Z", "+00:00"))
             match_time = dt.strftime("%H:%M")
-        except:
+        except Exception:
             pass
     
-    # League info
+    # League & stage info
     league_info = fixture.get("league", {})
-    league_name = league_info.get("name", "Premier League")
+    league_id = league_info.get("id")
+    raw_league_name = league_info.get("name", "Premier League")
+    league_name = "Champions League" if league_id == 2 or raw_league_name == "UEFA Champions League" else raw_league_name
     season = str(league_info.get("season", ""))
+    stage = parse_ucl_round(league_info.get("round")) if league_name == "Champions League" else None
     
     return {
         "external_id": str(fixture_data.get("id")),
         "league": league_name,
         "season": season,
+        "stage": stage,
+        "leg": None,
         "match_date": match_date,
         "match_time": match_time,
-        "home_team": home.get("name"),
-        "away_team": away.get("name"),
+        "home_team": normalize_team_name(home.get("name")),
+        "away_team": normalize_team_name(away.get("name")),
         "home_score": home_score,
         "away_score": away_score,
         "ht_home_score": ht_home,
@@ -357,8 +408,38 @@ def parse_fixture_data(fixture: Dict, stats: Dict = None) -> Dict:
         "away_yellow_cards": away_yellow,
         "home_red_cards": home_red,
         "away_red_cards": away_red,
-        "home_odds": None,  # Would need separate odds endpoint
+        "home_odds": None,
         "draw_odds": None,
         "away_odds": None,
         "result": result,
     }
+
+
+def assign_knockout_legs(session, season: str = None) -> int:
+    """Assign leg=1 and leg=2 on two-legged Champions League knockout matches."""
+    from collections import defaultdict
+    from src.db.models import Match
+
+    query = session.query(Match).filter(
+        Match.league == "Champions League",
+        Match.stage.in_(list(TWO_LEGGED_UCL_STAGES)),
+    )
+    if season is not None:
+        query = query.filter(Match.season == str(season))
+
+    rows = query.order_by(Match.match_date.asc(), Match.id.asc()).all()
+    ties = defaultdict(list)
+    for m in rows:
+        pair = tuple(sorted([m.home_team, m.away_team]))
+        ties[(m.season, m.stage, pair)].append(m)
+
+    updated = 0
+    for tie_matches in ties.values():
+        tie_matches.sort(key=lambda m: (m.match_date, m.id))
+        for idx, m in enumerate(tie_matches[:2], 1):
+            if m.leg != idx:
+                m.leg = idx
+                updated += 1
+    if updated:
+        session.commit()
+    return updated
