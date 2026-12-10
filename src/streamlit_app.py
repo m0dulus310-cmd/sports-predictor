@@ -57,6 +57,7 @@ from src.core.today_matches import (
     format_bet_type_label,
     format_confidence_label,
     format_plain_english_pick,
+    get_picks_page_status,
     now_wat,
 )
 from src.core.ui_motion import (
@@ -1020,14 +1021,29 @@ def _render_today_section(db_path: str, sport: str, user_plan: str = "free"):
     skel.empty()
 
     st.subheader("Today's Matches")
+    page_status = get_picks_page_status(db_path=db_path, sport=sport, days_ahead=7)
     if not view["all_cards"]:
-        msg = f"No {sport} matches saved for {target_dt.strftime('%A %d %b')}."
-        if view["next_dates"]:
-            next_str = ", ".join(d.strftime("%a %d %b") for d in view["next_dates"][:3])
-            msg += f" Upcoming matchdays in database: **{next_str}**."
-        elif not is_online_readonly():
-            msg += " Run `python src/daily_refresh.py` from your laptop to fetch the next 3 days."
-        st.info(msg)
+        qual_str = ", ".join(page_status["qualified_labels"]) if page_status["qualified_labels"] else "None yet"
+        next_str = (
+            ", ".join(d.strftime("%a %d %b") for d in view["next_dates"][:3])
+            if view["next_dates"]
+            else "None loaded"
+        )
+        st.markdown(
+            f"""
+            <div class="card">
+                <div class="card-meta">No {sport} fixtures saved for {target_dt.strftime('%A %d %b')}</div>
+                <div class="card-title">{page_status['reason']}</div>
+                <div class="card-meta" style="margin-top:0.4rem;">
+                    <strong>Next 7 days saved:</strong> {page_status['upcoming_count']} match(es) ·
+                    <strong>With enough data:</strong> {page_status['with_data_count']} ·
+                    <strong>Qualified markets:</strong> {qual_str} ·
+                    <strong>Next matchdays:</strong> {next_str}
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
         return
 
     selected_id = st.session_state.get("selected_today_match_id")
@@ -1124,9 +1140,21 @@ def _render_top5_cards(db_path: str, sport: str, user_plan: str = "free"):
         )
 
     if not picks:
-        st.info(
-            f"No {sport} picks currently qualify for the next 7 days. "
-            "A pick only appears here when that bet type cleared 60%+ tested accuracy with enough games and beats guessing, and upcoming fixtures are loaded."
+        st_info = get_picks_page_status(db_path=db_path, sport=sport, days_ahead=7)
+        qual_str = ", ".join(st_info["qualified_labels"]) if st_info["qualified_labels"] else "None yet"
+        st.markdown(
+            f"""
+            <div class="card">
+                <div class="card-meta">Why Top Qualified Picks is empty ({sport})</div>
+                <div class="card-title">{st_info['reason']}</div>
+                <div class="card-meta" style="margin-top:0.4rem;">
+                    <strong>Upcoming matches (next 7 days):</strong> {st_info['upcoming_count']} ·
+                    <strong>With enough team data:</strong> {st_info['with_data_count']} ·
+                    <strong>Qualified bet types:</strong> {qual_str}
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
         )
         return
 

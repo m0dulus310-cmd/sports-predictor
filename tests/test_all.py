@@ -1221,6 +1221,7 @@ def test_today_matches_and_simplified_ui():
     from src.core.today_matches import (
         build_today_matches_view,
         format_plain_english_pick,
+        get_picks_page_status,
     )
     from src.db.models import Match, PredictionLog, get_session, init_db
     from src.download_upcoming import download_upcoming_fixtures
@@ -1275,8 +1276,10 @@ def test_today_matches_and_simplified_ui():
             calls = []
             def get_fixtures_by_date(self, date_str):
                 self.calls.append(date_str)
+                self.last_error = None
                 if date_str != today.isoformat():
-                    return {"response": []}
+                    self.last_error = "Free plans do not have access to this date, try from 2026-12-09 to 2026-12-11."
+                    return None
                 return {
                     "response": [
                         {
@@ -1310,7 +1313,8 @@ def test_today_matches_and_simplified_ui():
             usage_file=usage_path, daily_limit=90, collector=mock_c, by_date=True,
         )
         assert dl["new_fixtures"] == 2, f"Expected 2 supported fixtures, got {dl}"
-        assert len(mock_c.calls) == 3  # 1 request per date (today, +1, +2)
+        assert dl["errors"] == [], f"Future free-plan date should not record errors, got {dl['errors']}"
+        assert len(mock_c.calls) == 2  # today + clean stop at first out-of-window future date
 
         # Force Arsenal vs Chelsea kickoff to 2 hours in future for deterministic pre-kickoff check
         s_fix = get_session(db_path)
@@ -1341,6 +1345,25 @@ def test_today_matches_and_simplified_ui():
         fin_card = [c for c in view["other"] if c["state"] == "finished"][0]
         assert len(fin_card["saved_picks"]) == 1 and fin_card["saved_picks"][0]["status"] == "correct"
         assert fin_card["predictions"] == []
+
+        # Verify get_picks_page_status counts & plain-English reasons
+        fb_status = get_picks_page_status(db_path, sport="Football", days_ahead=7, overrides_path=overrides_path)
+        assert fb_status["upcoming_count"] == 2 and fb_status["with_data_count"] == 1
+        assert fb_status["reason"]
+        bb_status = get_picks_page_status(db_path, sport="Basketball", days_ahead=7, overrides_path=overrides_path)
+        assert bb_status["upcoming_count"] == 0 and "Basketball" in bb_status["reason"]
+
+        # Verify matches with enough data and no qualified picks still appear as 'Not reliable yet' with tappable predictions
+        from src.core.weekly_report import set_bet_type_override
+        paused_ov = os.path.join(tmpdir, "paused_overrides.json")
+        set_bet_type_override("football", "double_chance", "force_off", overrides_path=paused_ov)
+        paused_view = build_today_matches_view(
+            db_path=db_path, sport="Football", target_date=today,
+            allow_log=False, overrides_path=paused_ov,
+        )
+        assert paused_view["recommended"] == []
+        unreliable_cards = [c for c in paused_view["other"] if c["badge"] == "Not reliable yet"]
+        assert len(unreliable_cards) == 1 and len(unreliable_cards[0]["predictions"]) > 0
 
         engine.dispose()
 

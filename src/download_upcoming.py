@@ -306,8 +306,15 @@ def download_upcoming_fixtures(
 
                 if data is None and getattr(collector, "last_error", None):
                     err = sanitize_secrets(collector.last_error)
+                    low_err = err.lower()
+                    if "free plans do not have access to this date" in low_err and target_dt > today:
+                        print(
+                            f"  [Info] Free API plan only allows dates through {today}; "
+                            f"stopping cleanly before {target_dt}."
+                        )
+                        break
                     errors.append(f"{target_dt}: {err}")
-                    if "request limit" in err.lower() or "free plans do not have access" in err.lower():
+                    if "request limit" in low_err or "free plans do not have access" in low_err:
                         break
                     continue
 

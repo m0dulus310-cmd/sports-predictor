@@ -603,3 +603,90 @@ def build_today_matches_view(
         "all_cards": recommended + other,
         "next_dates": raw["next_dates"],
     }
+
+
+def get_picks_page_status(
+    db_path: str,
+    sport: str = "Football",
+    days_ahead: int = 7,
+    overrides_path: str = DEFAULT_OVERRIDES_PATH,
+) -> Dict:
+    """Return plain-English diagnostic counts for why Picks / Top Picks may be empty."""
+    today_wat = now_wat().date()
+    end_date = today_wat + timedelta(days=days_ahead)
+    sport_key = sport.lower().replace(" ", "_")
+
+    paused_all = build_weekly_report(db_path=db_path, overrides_path=overrides_path)["paused_bet_types"]
+    paused_set = {bt for sp, bt in paused_all if sp == sport_key}
+
+    if sport == "Football":
+        bt_data = load_backtest_results() or {}
+        m_cls, s_cls, enough_col = Match, TeamMatchStats, "has_enough_data_l5"
+    elif sport == "Basketball":
+        bt_data = load_basketball_backtest_results() or {}
+        m_cls, s_cls, enough_col = BasketballMatch, BasketballTeamGameStats, "has_enough_data_l5"
+    else:
+        bt_data = load_nfl_backtest_results() or {}
+        m_cls, s_cls, enough_col = AmericanFootballMatch, AmericanFootballTeamGameStats, "has_enough_data_l3"
+
+    results = bt_data.get("results", {})
+    raw_qualified = [k for k, v in results.items() if v.get("qualified", False)]
+    active_qualified = [k for k in raw_qualified if k not in paused_set]
+    qualified_labels = [format_bet_type_label(k) for k in active_qualified]
+
+    session = get_session(db_path)
+    try:
+        upcoming_rows = (
+            session.query(m_cls)
+            .filter(
+                m_cls.home_score.is_(None),
+                m_cls.match_date >= today_wat,
+                m_cls.match_date <= end_date,
+            )
+            .all()
+        )
+        upcoming_count = len(upcoming_rows)
+        with_data = 0
+        for m in upcoming_rows:
+            hs = session.query(s_cls).filter(s_cls.match_id == m.id, s_cls.team_name == m.home_team).first()
+            as_ = session.query(s_cls).filter(s_cls.match_id == m.id, s_cls.team_name == m.away_team).first()
+            if hs and as_ and getattr(hs, enough_col, 0) == 1 and getattr(as_, enough_col, 0) == 1:
+                with_data += 1
+    finally:
+        session.close()
+
+    if upcoming_count == 0:
+        if sport in ("Basketball", "American Football"):
+            reason = (
+                f"No upcoming {sport} fixtures are saved for the next {days_ahead} days "
+                "(API-Sports free plans restrict NBA and NFL access to historical 2022–2024 seasons)."
+            )
+        else:
+            reason = (
+                f"No upcoming {sport} matches are saved for the next {days_ahead} days. "
+                "Run the daily refresh on your laptop (free API-Football plans return today's date window only)."
+            )
+    elif with_data == 0:
+        reason = (
+            f"{upcoming_count} upcoming match(es) are saved, but 0 have enough prior completed matches "
+            "for both teams yet."
+        )
+    elif not active_qualified:
+        if raw_qualified and paused_set:
+            reason = "Qualified bet types are currently paused because live forward accuracy dropped below backtest."
+        else:
+            reason = "No bet type has reached 60%+ tested accuracy (with 50+ test games and +3pp over baseline) yet."
+    else:
+        reason = (
+            f"{upcoming_count} upcoming match(es) saved ({with_data} with enough team data) and "
+            f"{', '.join(qualified_labels)} qualified, though none met the minimum 55% model confidence yet."
+        )
+
+    return {
+        "sport": sport,
+        "upcoming_count": upcoming_count,
+        "with_data_count": with_data,
+        "qualified_types": active_qualified,
+        "qualified_labels": qualified_labels,
+        "reason": reason,
+    }
