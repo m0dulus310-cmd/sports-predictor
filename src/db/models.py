@@ -613,22 +613,57 @@ def ensure_schema(engine):
                     conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_type}"))
 
 
+_ENSURED_SCHEMA_PATHS = {}
+
+
 def get_engine(db_path: str = None):
     if db_path is None:
         db_path = os.path.join(Path(__file__).parent.parent.parent, 'data', 'matches.db')
     db_dir = os.path.dirname(db_path)
-    os.makedirs(db_dir, exist_ok=True)
+    if db_dir:
+        os.makedirs(db_dir, exist_ok=True)
     return create_engine(f'sqlite:///{db_path}', echo=False)
+
+
+def _needs_schema_check(db_path: str = None) -> bool:
+    resolved = db_path or os.path.join(Path(__file__).parent.parent.parent, 'data', 'matches.db')
+    abs_p = os.path.abspath(resolved)
+    if not os.path.exists(abs_p):
+        _ENSURED_SCHEMA_PATHS.pop(abs_p, None)
+        return True
+    try:
+        stat = os.stat(abs_p)
+    except OSError:
+        return True
+    if stat.st_size == 0:
+        _ENSURED_SCHEMA_PATHS.pop(abs_p, None)
+        return True
+    return _ENSURED_SCHEMA_PATHS.get(abs_p) != stat.st_ino
+
+
+def _mark_schema_ensured(db_path: str = None):
+    resolved = db_path or os.path.join(Path(__file__).parent.parent.parent, 'data', 'matches.db')
+    abs_p = os.path.abspath(resolved)
+    if os.path.exists(abs_p):
+        try:
+            _ENSURED_SCHEMA_PATHS[abs_p] = os.stat(abs_p).st_ino
+        except OSError:
+            pass
+
 
 def get_session(db_path: str = None):
     engine = get_engine(db_path)
-    Base.metadata.create_all(engine)
-    ensure_schema(engine)
+    if _needs_schema_check(db_path):
+        Base.metadata.create_all(engine)
+        ensure_schema(engine)
+        _mark_schema_ensured(db_path)
     Session = sessionmaker(bind=engine)
     return Session()
+
 
 def init_db(db_path: str = None):
     engine = get_engine(db_path)
     Base.metadata.create_all(engine)
     ensure_schema(engine)
+    _mark_schema_ensured(db_path)
     return engine

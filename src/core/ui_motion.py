@@ -55,6 +55,31 @@ def team_initials(team_name: Optional[str]) -> str:
     return "".join(w[0] for w in filtered[:3]).upper()
 
 
+def render_token_coin_svg(size: int = 16, tone: str = "ok") -> str:
+    """Render an original compact OddVault token coin SVG icon."""
+    sz = max(12, min(28, int(size)))
+    stroke = "#F59E0B" if tone == "low" else ("#EF4444" if tone == "empty" else "#4ADE80")
+    fill = "rgba(245, 158, 11, 0.16)" if tone == "low" else ("rgba(239, 68, 68, 0.16)" if tone == "empty" else "rgba(34, 197, 94, 0.18)")
+    return (
+        f'<svg viewBox="0 0 20 20" width="{sz}" height="{sz}" fill="none" aria-hidden="true" '
+        'style="display:inline-block;vertical-align:middle;flex-shrink:0;">'
+        f'<circle cx="10" cy="10" r="8.2" fill="{fill}" stroke="{stroke}" stroke-width="1.6"/>'
+        f'<circle cx="10" cy="10" r="4.4" stroke="{stroke}" stroke-width="1.25" stroke-dasharray="2.4 1.6"/>'
+        f'<circle cx="10" cy="10" r="1.6" fill="{stroke}"/>'
+        '</svg>'
+    )
+
+
+def render_token_pill_skeleton_html() -> str:
+    """Reserved fixed-slot skeleton pill so the top-right balance pill never shifts layout."""
+    return (
+        '<div class="token-pill-skeleton" aria-hidden="true">'
+        '<span class="skel-dot"></span>'
+        '<span class="skel-pill-txt"></span>'
+        '</div>'
+    )
+
+
 def render_initials_circle_html(initials: str, variant: str = "team", size: int = 34) -> str:
     """Render an original circular initials avatar badge (team or user profile)."""
     safe_init = html.escape(str(initials or "OV")[:3].upper())
@@ -313,7 +338,7 @@ def count_up_span(value: float, suffix: str = "", decimals: int = 0, prefix: str
     return (
         f'<span class="oddvault-count" data-target="{value:.{decimals}f}" '
         f'data-decimals="{int(decimals)}" data-prefix="{html.escape(prefix)}" '
-        f'data-suffix="{html.escape(suffix)}">{html.escape(formatted)}</span>'
+        f'data-suffix="{html.escape(suffix)}" data-count-key="{html.escape(formatted)}">{html.escape(formatted)}</span>'
     )
 
 
@@ -325,21 +350,22 @@ COUNT_UP_JS_HTML = """
             return;
         }
         const doc = window.parent.document;
-        if (!window.parent.__oddvaultCounted) {
-            window.parent.__oddvaultCounted = new WeakSet();
+        if (!window.parent.__oddvaultSeenValues) {
+            window.parent.__oddvaultSeenValues = new Map();
         }
-        const seen = window.parent.__oddvaultCounted;
+        const seenVals = window.parent.__oddvaultSeenValues;
         const els = doc.querySelectorAll('.oddvault-count, [data-testid="stMetricValue"]');
-        const duration = 380;
-        els.forEach((el) => {
-            if (seen.has(el)) return;
-            seen.add(el);
-            let targetNum, decimals = 0, prefix = '', suffix = '';
+        const duration = 260;
+        els.forEach((el, idx) => {
+            if (el.dataset.ovDone === '1') return;
+            el.dataset.ovDone = '1';
+            let targetNum, decimals = 0, prefix = '', suffix = '', cacheKey = '';
             if (el.classList && el.classList.contains('oddvault-count')) {
                 targetNum = parseFloat(el.dataset.target);
                 decimals = parseInt(el.dataset.decimals || '0', 10);
                 prefix = el.dataset.prefix || '';
                 suffix = el.dataset.suffix || '';
+                cacheKey = 'c:' + (el.dataset.countKey || (prefix + targetNum + suffix));
             } else {
                 const raw = (el.innerText || '').trim();
                 const m = raw.match(/^([^0-9\\-]*)(\\-?\\d+(?:\\.\\d+)?)(.*)$/);
@@ -348,13 +374,21 @@ COUNT_UP_JS_HTML = """
                 targetNum = parseFloat(m[2]);
                 decimals = m[2].includes('.') ? m[2].split('.')[1].length : 0;
                 suffix = m[3];
+                cacheKey = 'm:' + idx + ':' + prefix + ':' + suffix;
             }
             if (!Number.isFinite(targetNum) || targetNum === 0) return;
+            const prev = seenVals.get(cacheKey);
+            if (prev === targetNum) {
+                return;
+            }
+            const startVal = (typeof prev === 'number' && Number.isFinite(prev)) ? prev : 0;
+            seenVals.set(cacheKey, targetNum);
             const start = performance.now();
             const step = (now) => {
                 const t = Math.min(1, (now - start) / duration);
                 const eased = 1 - Math.pow(1 - t, 3);
-                el.textContent = prefix + (targetNum * eased).toFixed(decimals) + suffix;
+                const cur = startVal + (targetNum - startVal) * eased;
+                el.textContent = prefix + cur.toFixed(decimals) + suffix;
                 if (t < 1) {
                     requestAnimationFrame(step);
                 } else {

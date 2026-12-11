@@ -5,6 +5,7 @@ from datetime import date, timedelta
 import json
 import os
 import sys
+from typing import Dict, List, Optional
 
 import pandas as pd
 import plotly.express as px
@@ -22,11 +23,15 @@ from src.core.billing_config import (
     BILLING_TEST_MODE,
     CURRENCY_RATES,
     FREE_DAILY_PICK_LIMIT,
+    FREE_MONTHLY_TOKENS,
     FREE_STARTER_TOKENS,
     GRACE_PERIOD_DAYS,
+    LOW_TOKEN_WARNING_THRESHOLD,
     PAID_TIERS,
     PREMIUM_CURRENCY,
     TIER_CONFIGS,
+    TOKEN_COSTS,
+    TOKEN_PACKS,
     build_plans_popup_data,
     format_tier_price,
     usd_to_ngn_kobo,
@@ -49,12 +54,15 @@ from src.core.paystack_billing import (
     cancel_user_subscription,
     consume_prediction_token,
     create_checkout_session,
+    create_token_pack_checkout,
     delete_user_account,
     gate_picks_for_plan,
     get_effective_plan,
     get_or_create_dev_test_user,
     get_or_create_user,
     get_tier_capabilities,
+    get_user_dashboard_data,
+    refund_prediction_token,
     set_dev_test_user_plan,
     sync_user_expiry,
 )
@@ -89,6 +97,8 @@ from src.core.ui_motion import (
     render_match_progress_html,
     render_skeleton_cards_html,
     render_sport_slider_html,
+    render_token_coin_svg,
+    render_token_pill_skeleton_html,
     team_initials,
     time_greeting_wat,
 )
@@ -144,6 +154,7 @@ st.set_page_config(
 )
 
 
+@st.cache_data(ttl=600, show_spinner=False)
 def _read_asset_b64(path: str) -> str:
     if os.path.exists(path):
         with open(path, "rb") as f:
@@ -151,11 +162,164 @@ def _read_asset_b64(path: str) -> str:
     return ""
 
 
+@st.cache_data(ttl=600, show_spinner=False)
 def _read_logo_svg() -> str:
     if os.path.exists(LOGO_SVG_PATH):
         with open(LOGO_SVG_PATH, "r", encoding="utf-8") as f:
             return f.read().replace('width="128" height="128"', 'width="44" height="44"')
     return ""
+
+
+def _db_mtime_sig(db_path: str) -> str:
+    """Lightweight file-stat signature so caches auto-refresh when matches.db updates."""
+    try:
+        st_info = os.stat(db_path)
+        return f"{st_info.st_mtime_ns}:{st_info.st_size}"
+    except OSError:
+        return "missing"
+
+
+@st.cache_resource(show_spinner=False)
+def _ensure_app_db_initialized(db_path: str) -> bool:
+    init_db(db_path)
+    return True
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def _cached_today_view(db_path: str, sport: str, target_date_iso: str, allow_log: bool, db_sig: str) -> dict:
+    return build_today_matches_view(
+        db_path=db_path,
+        sport=sport,
+        target_date=date.fromisoformat(target_date_iso),
+        league_filter=None,
+        allow_log=allow_log,
+    )
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def _cached_picks_status(db_path: str, sport: str, days_ahead: int, db_sig: str) -> dict:
+    return get_picks_page_status(db_path=db_path, sport=sport, days_ahead=days_ahead)
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def _cached_top5(db_path: str, sport: str, days_ahead: int, log_predictions: bool, db_sig: str) -> list:
+    if sport == "Football":
+        return find_top_picks(db_path, days_ahead=days_ahead, log_predictions=log_predictions)
+    if sport == "Basketball":
+        return find_top_basketball_picks(db_path, days_ahead=days_ahead, log_predictions=log_predictions)
+    return find_top_nfl_picks(db_path, days_ahead=days_ahead, log_predictions=log_predictions)
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def _cached_weekly_report(db_path: str, days_back: Optional[int], db_sig: str) -> dict:
+    return build_weekly_report(db_path=db_path, days_back=days_back)
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _cached_match_leagues_and_teams(db_path: str, sport: str, selected_league: Optional[str], db_sig: str) -> tuple:
+    session = get_session(db_path)
+    try:
+        if sport == "Football":
+            model_cls = Match
+        elif sport == "Basketball":
+            model_cls = BasketballMatch
+        else:
+            model_cls = AmericanFootballMatch
+        leagues = sorted({r[0] for r in session.query(model_cls.league).distinct().all() if r[0]})
+        if not leagues:
+            return [], []
+        active_lg = selected_league if selected_league in leagues else leagues[0]
+        h_teams = {r[0] for r in session.query(model_cls.home_team).filter(model_cls.league == active_lg).distinct().all()}
+        a_teams = {r[0] for r in session.query(model_cls.away_team).filter(model_cls.league == active_lg).distinct().all()}
+        return leagues, sorted(h_teams | a_teams)
+    finally:
+        session.close()
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _cached_results_accuracy_fig(acc_series_json: str, sel_range: str):
+    acc_series = json.loads(acc_series_json)
+    s_df = pd.DataFrame(acc_series)
+    fig = go.Figure()
+    fig.add_trace(
+        go.Scatter(
+            x=s_df["bet_number"],
+            y=s_df["running_accuracy"],
+            mode="lines+markers",
+            name="Real Accuracy (%)",
+            line=dict(color="#22C55E", width=3, shape="spline", smoothing=0.65),
+            fill="tozeroy",
+            fillcolor="rgba(34, 197, 94, 0.10)",
+            marker=dict(color="#4ADE80", size=8, line=dict(color="#0A0F0D", width=1.5)),
+            customdata=s_df[["date", "match", "pick", "status"]].values,
+            hovertemplate=(
+                "<b>%{customdata[1]}</b><br>"
+                "Date: %{customdata[0]} · Pick: %{customdata[2]} (%{customdata[3]})<br>"
+                "Running Accuracy: <b>%{y:.1f}%</b><extra></extra>"
+            ),
+        )
+    )
+    fig.add_hline(y=60, line_dash="dash", line_color="#F59E0B", annotation_text="60% target")
+    fig.update_layout(
+        height=300,
+        title=f"Running Real Accuracy Over Time ({sel_range})",
+        xaxis_title="Settled Forward Pick #",
+        yaxis_title="Accuracy (%)",
+        yaxis=dict(range=[0, 105], gridcolor="#1F2D26", zerolinecolor="#1F2D26"),
+        xaxis=dict(gridcolor="#1F2D26", zerolinecolor="#1F2D26"),
+        hovermode="x unified",
+        paper_bgcolor="#111915",
+        plot_bgcolor="#111915",
+        font=dict(color="#F1F5F2", family="Inter, sans-serif"),
+        margin=dict(t=46, b=34, l=24, r=24),
+    )
+    return fig
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _cached_results_bt_fig(chart_rows_json: str):
+    chart_rows = json.loads(chart_rows_json)
+    fig_bt = px.bar(
+        pd.DataFrame(chart_rows),
+        x="Category",
+        y="Backtest Accuracy",
+        title="Out-of-Sample Backtest Accuracy by Qualified Market",
+        color_discrete_sequence=["#22C55E"],
+    )
+    fig_bt.add_hline(y=0.60, line_dash="dash", line_color="#EF4444", annotation_text="60% rule")
+    fig_bt.update_layout(
+        height=290,
+        yaxis_tickformat=".0%",
+        paper_bgcolor="#111915",
+        plot_bgcolor="#111915",
+        font=dict(color="#F1F5F2", family="Inter, sans-serif"),
+        xaxis=dict(gridcolor="#1F2D26"),
+        yaxis=dict(gridcolor="#1F2D26"),
+        margin=dict(t=46, b=34, l=24, r=24),
+    )
+    return fig_bt
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def _cached_token_usage_fig(usage_chart_json: str):
+    rows = json.loads(usage_chart_json)
+    df = pd.DataFrame(rows)
+    fig = go.Figure()
+    fig.add_bar(name="Tokens Granted", x=df["Date"], y=df["Granted"], marker_color="#22C55E")
+    fig.add_bar(name="Tokens Spent", x=df["Date"], y=df["Spent"], marker_color="#4ADE80", opacity=0.55)
+    fig.update_layout(
+        barmode="group",
+        height=250,
+        title="Token Grants vs. Usage",
+        paper_bgcolor="#111915",
+        plot_bgcolor="#111915",
+        font=dict(color="#F1F5F2", family="Inter, sans-serif"),
+        xaxis=dict(gridcolor="#1F2D26"),
+        yaxis=dict(gridcolor="#1F2D26", dtick=1),
+        margin=dict(t=42, b=28, l=24, r=24),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+    )
+    return fig
 
 
 _fav_b64 = _read_asset_b64(FAVICON_PNG_PATH)
@@ -209,7 +373,7 @@ st.markdown(
     }}
     .block-container {{
         max-width: 920px;
-        padding-top: 1.5rem;
+        padding-top: 3.6rem;
         padding-bottom: 2.5rem;
         padding-left: 1.25rem;
         padding-right: 1.25rem;
@@ -235,7 +399,6 @@ st.markdown(
         background: radial-gradient(ellipse at 24% 35%, rgba(34, 197, 94, 0.14), rgba(10, 15, 13, 0) 68%);
         pointer-events: none;
         z-index: 0;
-        animation: oddvaultGlowIn 450ms ease-out both;
     }}
     .brand-bar > * {{
         position: relative;
@@ -304,7 +467,7 @@ st.markdown(
         padding: 1rem 1.15rem;
         margin-bottom: 0.78rem;
         box-shadow: inset 0 1px 0 rgba(241, 245, 242, 0.05), 0 8px 22px rgba(0, 0, 0, 0.34);
-        transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease;
+        transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms cubic-bezier(0.22, 1, 0.36, 1);
     }}
     .card:hover {{
         transform: translateY(-2px);
@@ -598,17 +761,112 @@ st.markdown(
         font-weight: 700;
         color: #DCE8E1;
     }}
-    @keyframes oddvaultGlowIn {{
-        from {{ opacity: 0; transform: translateY(-4px); }}
-        to {{ opacity: 1; transform: translateY(0); }}
+    /* Fixed Top-Right Token Balance Pill & Skeleton Slot */
+    div[data-testid="stHorizontalBlock"]:has(.ov-fixed-pill-marker) {{
+        position: fixed !important;
+        top: 10px !important;
+        right: 16px !important;
+        z-index: 999995 !important;
+        width: auto !important;
+        max-width: calc(100vw - 24px) !important;
+        min-width: 152px !important;
+        min-height: 38px !important;
+        display: inline-flex !important;
+        flex-direction: row !important;
+        flex-wrap: nowrap !important;
+        align-items: center !important;
+        justify-content: flex-end !important;
+        gap: 0.35rem !important;
+        background: rgba(15, 23, 19, 0.94) !important;
+        backdrop-filter: blur(8px);
+        border: 1px solid #23382C !important;
+        border-radius: 999px !important;
+        padding: 0.18rem 0.35rem 0.18rem 0.32rem !important;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.52) !important;
+        transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+    }}
+    div[data-testid="stHorizontalBlock"]:has(.ov-fixed-pill-marker):has(.ov-pill-tone-low) {{
+        border-color: rgba(245, 158, 11, 0.65) !important;
+    }}
+    div[data-testid="stHorizontalBlock"]:has(.ov-fixed-pill-marker):has(.ov-pill-tone-empty) {{
+        border-color: rgba(239, 68, 68, 0.7) !important;
+    }}
+    div[data-testid="stHorizontalBlock"]:has(.ov-fixed-pill-marker) > [data-testid="stColumn"] {{
+        width: auto !important;
+        min-width: 0 !important;
+        flex: 0 0 auto !important;
+    }}
+    div[data-testid="stHorizontalBlock"]:has(.ov-fixed-pill-marker) [data-testid="stPopover"] > button {{
+        background: transparent !important;
+        border: none !important;
+        padding: 0.18rem 0.45rem !important;
+        min-height: 30px !important;
+        color: #F1F5F2 !important;
+        font-family: 'Sora', 'Inter', sans-serif !important;
+        font-size: 0.8rem !important;
+        font-weight: 700 !important;
+        white-space: nowrap !important;
+        box-shadow: none !important;
+        transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+    }}
+    div[data-testid="stHorizontalBlock"]:has(.ov-fixed-pill-marker) [data-testid="stPopover"] > button:active {{
+        transform: scale(0.97) !important;
+    }}
+    .ov-pill-left-icons {{
+        display: inline-flex;
+        align-items: center;
+        gap: 0.32rem;
+        line-height: 1;
+    }}
+    .token-pill-skeleton {{
+        display: inline-flex;
+        align-items: center;
+        gap: 0.35rem;
+        min-width: 146px;
+        height: 34px;
+        padding: 0 0.65rem;
+        border-radius: 999px;
+        background: #121A16;
+        border: 1px solid #223229;
+        position: relative;
+        overflow: hidden;
+    }}
+    .token-pill-skeleton .skel-dot {{
+        width: 16px;
+        height: 16px;
+        border-radius: 999px;
+        background: #1F2D26;
+    }}
+    .token-pill-skeleton .skel-pill-txt {{
+        width: 82px;
+        height: 11px;
+        border-radius: 999px;
+        background: #1F2D26;
+    }}
+    .token-pill-skeleton::after {{
+        content: "";
+        position: absolute;
+        inset: 0;
+        background: linear-gradient(90deg, rgba(31,45,38,0) 0%, rgba(74,222,128,0.16) 50%, rgba(31,45,38,0) 100%);
+        animation: skelSweep 300ms cubic-bezier(0.22, 1, 0.36, 1) infinite;
+    }}
+    .chart-slot {{
+        min-height: 300px;
+    }}
+    .kpi-card {{
+        min-height: 110px;
     }}
     @keyframes oddvaultEnter {{
-        from {{ opacity: 0; transform: translateY(8px); }}
+        from {{ opacity: 0; transform: translateY(6px); }}
         to {{ opacity: 1; transform: translateY(0); }}
     }}
     .oddvault-enter {{
-        animation: oddvaultEnter 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
-        animation-delay: calc(var(--stagger-i, 0) * 60ms);
+        animation: oddvaultEnter 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+        animation-delay: calc(min(var(--stagger-i, 0), 3) * 20ms);
+    }}
+    .oddvault-steady {{
+        opacity: 1;
+        transform: none;
     }}
     /* Confidence ring */
     .conf-ring-row {{
@@ -628,13 +886,11 @@ st.markdown(
     }}
     .conf-ring-svg {{
         display: block;
+        animation: oddvaultRingReveal 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
     }}
-    .conf-ring-arc {{
-        animation: oddvaultRingIn 440ms cubic-bezier(0.22, 1, 0.36, 1) both;
-    }}
-    @keyframes oddvaultRingIn {{
-        from {{ opacity: 0.35; stroke-dashoffset: var(--ring-circ, 113.10); }}
-        to {{ opacity: 1; stroke-dashoffset: var(--ring-target, 0); }}
+    @keyframes oddvaultRingReveal {{
+        from {{ opacity: 0.3; transform: scale(0.92) rotate(-18deg); }}
+        to {{ opacity: 1; transform: scale(1) rotate(0deg); }}
     }}
     .conf-ring-label {{
         position: absolute;
@@ -678,17 +934,17 @@ st.markdown(
         height: 10px;
         border-radius: 999px;
         border: 1.5px solid #4ADE80;
-        animation: livePulse 480ms ease-out infinite alternate;
+        animation: livePulse 280ms cubic-bezier(0.22, 1, 0.36, 1) infinite alternate;
     }}
     @keyframes livePulse {{
         from {{ opacity: 0.8; transform: scale(1); }}
-        to {{ opacity: 0.15; transform: scale(1.65); }}
+        to {{ opacity: 0.25; transform: scale(1.55); }}
     }}
     .score-flash {{
         display: inline-block;
         color: #4ADE80;
         font-weight: 800;
-        animation: scoreFlash 460ms ease-out both;
+        animation: scoreFlash 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
     }}
     @keyframes scoreFlash {{
         0% {{ opacity: 0.45; transform: scale(1.08); }}
@@ -709,7 +965,7 @@ st.markdown(
         height: 100%;
         background-color: #4ADE80;
         border-radius: 999px;
-        animation: sportSlide 280ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+        animation: sportSlide 240ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
     }}
     @keyframes sportSlide {{
         from {{ transform: translateX(var(--from-x, 0%)); }}
@@ -718,6 +974,7 @@ st.markdown(
     /* Skeleton shimmer cards (compositor transform-only) */
     .skeleton-card {{
         padding: 0.95rem 1.1rem;
+        min-height: 112px;
     }}
     .skel-bar {{
         position: relative;
@@ -738,7 +995,7 @@ st.markdown(
         position: absolute;
         inset: 0;
         background: linear-gradient(90deg, rgba(31,45,38,0) 0%, rgba(74,222,128,0.16) 50%, rgba(31,45,38,0) 100%);
-        animation: skelSweep 480ms ease-in-out infinite;
+        animation: skelSweep 300ms cubic-bezier(0.22, 1, 0.36, 1) infinite;
     }}
     @keyframes skelSweep {{
         from {{ transform: translateX(-100%); }}
@@ -851,7 +1108,7 @@ st.markdown(
     }}
     /* Primary & secondary buttons */
     button[kind="primary"], button[kind="secondary"] {{
-        transition: transform 120ms ease, opacity 120ms ease !important;
+        transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms cubic-bezier(0.22, 1, 0.36, 1) !important;
     }}
     button[kind="primary"]:active, button[kind="secondary"]:active {{
         transform: scale(0.97) !important;
@@ -1032,7 +1289,7 @@ st.markdown(
             overflow-x: hidden !important;
         }}
         .block-container, [data-testid="stMainBlockContainer"] {{
-            padding-top: 0.72rem !important;
+            padding-top: 3.6rem !important;
             padding-left: 0.65rem !important;
             padding-right: 0.65rem !important;
             overflow-x: hidden !important;
@@ -1060,11 +1317,11 @@ st.markdown(
             max-width: 100% !important;
             gap: 0.35rem !important;
         }}
-        [data-testid="stHorizontalBlock"]:has(button):not(:has(.card)):not(:has([data-baseweb="select"])) {{
+        [data-testid="stHorizontalBlock"]:has(button):not(:has(.card)):not(:has([data-baseweb="select"])):not(:has(.ov-fixed-pill-marker)) {{
             flex-direction: row !important;
             flex-wrap: wrap !important;
         }}
-        [data-testid="stHorizontalBlock"]:has(button):not(:has(.card)):not(:has([data-baseweb="select"])) > [data-testid="stColumn"] {{
+        [data-testid="stHorizontalBlock"]:has(button):not(:has(.card)):not(:has([data-baseweb="select"])):not(:has(.ov-fixed-pill-marker)) > [data-testid="stColumn"] {{
             width: calc(50% - 0.25rem) !important;
             min-width: 0 !important;
             max-width: calc(50% - 0.25rem) !important;
@@ -1082,12 +1339,26 @@ st.markdown(
             max-width: 100% !important;
             flex: 1 1 100% !important;
         }}
-        [data-testid="stHorizontalBlock"]:has(button):not(:has(.card)):not(:has([data-baseweb="select"])) button {{
+        [data-testid="stHorizontalBlock"]:has(button):not(:has(.card)):not(:has([data-baseweb="select"])):not(:has(.ov-fixed-pill-marker)) button {{
             padding: 0.36rem 0.4rem !important;
             font-size: 0.8rem !important;
             white-space: nowrap !important;
             overflow: hidden !important;
             text-overflow: ellipsis !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.ov-fixed-pill-marker) {{
+            top: 8px !important;
+            right: 10px !important;
+            width: auto !important;
+            min-width: 132px !important;
+            overflow: visible !important;
+        }}
+        div[data-testid="stHorizontalBlock"]:has(.ov-fixed-pill-marker) [data-testid="stColumn"] > div,
+        div[data-testid="stHorizontalBlock"]:has(.ov-fixed-pill-marker) [data-testid="stElementContainer"],
+        div[data-testid="stHorizontalBlock"]:has(.ov-fixed-pill-marker) [data-testid="stMarkdownContainer"] {{
+            width: auto !important;
+            max-width: fit-content !important;
+            overflow: visible !important;
         }}
         .brand-title {{
             font-size: 1.28rem;
@@ -1126,7 +1397,8 @@ st.markdown(
             animation: none !important;
             transition: none !important;
         }}
-        .card:hover, .card:active, button[kind="primary"]:active, button[kind="secondary"]:active {{
+        .card:hover, .card:active, button[kind="primary"]:active, button[kind="secondary"]:active,
+        div[data-testid="stHorizontalBlock"]:has(.ov-fixed-pill-marker) [data-testid="stPopover"] > button:active {{
             transform: none !important;
         }}
     }}
@@ -1135,7 +1407,7 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-PAGES = ["Picks", "Match", "Results", "Account", "About"]
+PAGES = ["Picks", "Match", "Results", "Dashboard", "Account", "About"]
 EXTRA_PAGES = {"legal": "Legal", "admin": "Admin"}
 SPORTS = ["Football", "Basketball", "American Football"]
 NLRC_HELP_URL = "https://www.nlrc.gov.ng/"
@@ -1189,6 +1461,64 @@ def _safe_start_login(health: dict):
         st.error(friendly_auth_error(exc, health=health))
 
 
+def _invalidate_user_plan_cache():
+    st.session_state.pop("_run_user_ctx", None)
+
+
+def _request_plans_popup():
+    st.session_state["_open_plans_requested"] = True
+
+
+def _nav_to(page_name: str, query_val: Optional[str] = None):
+    st.session_state["active_page"] = page_name
+    st.query_params["page"] = (query_val or page_name).lower()
+    st.session_state.pop("_last_painted_view", None)
+
+
+def _set_dev_plan(mode: str):
+    set_dev_test_user_plan(mode)
+    _invalidate_user_plan_cache()
+
+
+def _exit_dev_user():
+    st.session_state.pop("dev_test_user_active", None)
+    _invalidate_user_plan_cache()
+
+
+def _select_sport(key_prefix: str, new_sport: str):
+    cur = st.session_state.get(f"{key_prefix}_sport", "Football")
+    cur_idx = SPORTS.index(cur) if cur in SPORTS else 0
+    st.session_state[f"{key_prefix}_prev_idx"] = cur_idx
+    st.session_state[f"{key_prefix}_sport"] = new_sport
+    st.session_state[f"_just_switched_sport_{key_prefix}"] = (cur != new_sport)
+
+
+def _toggle_today_match(sport: str, match_id: int):
+    target = (sport, match_id)
+    if st.session_state.get("selected_today_match_id") == target:
+        st.session_state["selected_today_match_id"] = None
+    else:
+        st.session_state["selected_today_match_id"] = target
+
+
+def _select_results_range(r_lbl: str):
+    st.session_state["results_chart_range"] = r_lbl
+
+
+def _page_enter_class(view_tag: str) -> str:
+    """Animate entrance once per view switch; never re-trigger opacity 0->1 on same-page clicks."""
+    painted = st.session_state.get("_painted_views_once")
+    if not isinstance(painted, set):
+        painted = set()
+    active_view = st.session_state.get("_active_view_tag")
+    if active_view != view_tag:
+        st.session_state["_active_view_tag"] = view_tag
+        return "oddvault-enter"
+    if view_tag not in painted:
+        return "oddvault-enter"
+    return "oddvault-steady"
+
+
 def get_signed_in_email() -> str:
     """Safely read verified OIDC user email from st.user without crashing if unconfigured."""
     try:
@@ -1200,52 +1530,96 @@ def get_signed_in_email() -> str:
     return ""
 
 
+def _get_signed_in_name() -> Optional[str]:
+    try:
+        if bool(getattr(st.user, "is_logged_in", False)):
+            nm = getattr(st.user, "name", None)
+            return str(nm).strip()[:120] if nm else None
+    except Exception:
+        pass
+    return None
+
+
 def get_current_user_plan() -> dict:
-    """Resolve current user's effective tier, token balance, and capabilities strictly from DB state."""
+    """Resolve current user's effective tier, token balance, refill date, and capabilities strictly from DB state."""
+    cached = st.session_state.get("_run_user_ctx")
+    if isinstance(cached, dict) and cached.get("_memo_active"):
+        return cached
+
     email = get_signed_in_email()
-    is_dev_test = False
     if not email:
         if st.session_state.get("dev_test_user_active"):
             if is_dev_login_allowed():
                 user = get_or_create_dev_test_user()
                 eff = get_effective_plan(user)
                 caps = get_tier_capabilities(eff)
-                return {
+                bal = None if caps.get("unlimited") else int(user.token_balance or 0)
+                refill_lbl = user.token_refill_at.strftime("%b %d, %Y") if user.token_refill_at else "Monthly"
+                ctx = {
+                    "_memo_active": True,
                     "logged_in": True,
                     "is_dev_test": True,
                     "email": user.email,
+                    "display_name": user.display_name or "Developer Test User",
                     "plan": eff,
-                    "tokens_left": None if caps.get("unlimited") else int(user.token_balance or 0),
+                    "tokens_left": bal,
                     "unlimited": bool(caps.get("unlimited")),
+                    "low_tokens": (bal is not None) and (0 < bal <= LOW_TOKEN_WARNING_THRESHOLD),
+                    "out_of_tokens": (bal is not None) and (bal <= 0),
+                    "next_refill_label": refill_lbl,
                     "caps": caps,
                     "user": user,
                 }
+                st.session_state["_run_user_ctx"] = ctx
+                return ctx
             st.session_state.pop("dev_test_user_active", None)
-        return {
+        ctx = {
+            "_memo_active": True,
             "logged_in": False,
             "is_dev_test": False,
             "email": "",
+            "display_name": "Guest",
             "plan": "free",
-            "tokens_left": FREE_STARTER_TOKENS,
+            "tokens_left": FREE_MONTHLY_TOKENS,
             "unlimited": False,
+            "low_tokens": False,
+            "out_of_tokens": False,
+            "next_refill_label": "After sign-in",
             "caps": get_tier_capabilities("free"),
             "user": None,
         }
+        st.session_state["_run_user_ctx"] = ctx
+        return ctx
+
     user = sync_user_expiry(email)
     if user is None:
-        user = get_or_create_user(email, auth_provider="google", accept_terms=False)
+        user = get_or_create_user(
+            email,
+            auth_provider="google",
+            accept_terms=False,
+            display_name=_get_signed_in_name(),
+        )
     eff = get_effective_plan(user)
     caps = get_tier_capabilities(eff)
-    return {
+    bal = None if caps.get("unlimited") else int(user.token_balance or 0)
+    refill_lbl = user.token_refill_at.strftime("%b %d, %Y") if user.token_refill_at else "Monthly"
+    ctx = {
+        "_memo_active": True,
         "logged_in": True,
-        "is_dev_test": is_dev_test,
+        "is_dev_test": False,
         "email": email,
+        "display_name": user.display_name or email.split("@", 1)[0].replace(".", " ").title(),
         "plan": eff,
-        "tokens_left": None if caps.get("unlimited") else int(user.token_balance or 0),
+        "tokens_left": bal,
         "unlimited": bool(caps.get("unlimited")),
+        "low_tokens": (bal is not None) and (0 < bal <= LOW_TOKEN_WARNING_THRESHOLD),
+        "out_of_tokens": (bal is not None) and (bal <= 0),
+        "next_refill_label": refill_lbl,
         "caps": caps,
         "user": user,
     }
+    st.session_state["_run_user_ctx"] = ctx
+    return ctx
 
 
 def _trigger_terms_popup(tab_name: str = "Terms of Use"):
@@ -1398,6 +1772,7 @@ def open_plans_popup():
         if st.button("Continue as test user", use_container_width=True, key="plans_pop_dev_login_btn"):
             get_or_create_dev_test_user()
             st.session_state["dev_test_user_active"] = True
+            _invalidate_user_plan_cache()
             st.rerun()
 
     if st.session_state.get("popup_checkout_url") and not is_paid:
@@ -1408,9 +1783,57 @@ def open_plans_popup():
             use_container_width=True,
         )
 
-    st.caption(pdata["note"])
+    st.markdown("---")
+    st.markdown("#### Extra Token Packs (Test Mode Only)")
+    st.caption(
+        "Need extra analyses before your next monthly refill? Buy a one-off pack in TEST MODE ONLY. "
+        "Tokens unlock match analysis — they never promise or guarantee winnings."
+    )
+    pk_cols = st.columns(len(TOKEN_PACKS))
+    for p_col, p_key in zip(pk_cols, TOKEN_PACKS):
+        pack = TOKEN_PACKS[p_key]
+        p_price = format_tier_price(pack["price_usd"], sel_cur)
+        with p_col:
+            st.markdown(
+                f"""
+                <div class="card" style="padding:0.75rem 0.85rem;margin-bottom:0.45rem;">
+                    <div class="card-meta" style="color:#4ADE80;">{pack['badge']}</div>
+                    <div class="card-title">{pack['tokens']} Tokens</div>
+                    <div class="card-meta"><strong>{p_price}</strong> (${pack['price_usd']})</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+            pack_disabled = (not user_ctx["logged_in"]) or user_ctx.get("is_dev_test") or (not health["paystack_secret_ready"])
+            if st.button(
+                f"Buy {pack['tokens']} Tokens",
+                disabled=pack_disabled,
+                use_container_width=True,
+                key=f"plans_pop_pack_{p_key}",
+            ):
+                lim = RateLimiter(max_attempts=5, window_seconds=60)
+                if not lim.check_and_record(f"checkout_pack:{user_ctx['email']}"):
+                    st.warning("Too many checkout attempts. Please wait a minute and try again.")
+                else:
+                    p_res = create_token_pack_checkout(user_email=user_ctx["email"], pack_key=p_key)
+                    if p_res.get("ok"):
+                        st.session_state["popup_pack_checkout_url"] = p_res["authorization_url"]
+                        st.session_state["popup_pack_name"] = pack["name"]
+                    else:
+                        st.warning(p_res.get("error") or "Could not initialize token pack checkout.")
+
+    if st.session_state.get("popup_pack_checkout_url"):
+        st.link_button(
+            f"Open Paystack Checkout — {st.session_state.get('popup_pack_name', 'Token Pack')} (Test Mode)",
+            st.session_state["popup_pack_checkout_url"],
+            type="primary",
+            use_container_width=True,
+        )
+
+    st.caption(f"{pdata['note']} Tokens unlock analysis only and never promise winnings.")
     if st.button("Close", use_container_width=True, key="plans_popup_close"):
         st.session_state.pop("popup_checkout_url", None)
+        st.session_state.pop("popup_pack_checkout_url", None)
         st.rerun()
 
 
@@ -1502,38 +1925,77 @@ def _render_signin_gate_card(action_label: str = "unlock this prediction", key_s
         if st.button("Continue as test user", use_container_width=True, key=f"gate_dev_login_{key_suffix}"):
             get_or_create_dev_test_user()
             st.session_state["dev_test_user_active"] = True
+            _invalidate_user_plan_cache()
             st.rerun()
 
 
-def _unlock_match_access(match_key: str, action_label: str = "unlock this prediction", key_suffix: str = "m") -> dict:
-    """Enforce soft sign-in + fair 1-token unlock (0 tokens charged if already unlocked or Vault)."""
+def _unlock_match_access(
+    match_key: str,
+    action_label: str = "unlock this prediction",
+    key_suffix: str = "m",
+    match_meta: Optional[dict] = None,
+    cost_type: str = "match_analysis",
+) -> dict:
+    """Enforce soft sign-in + atomic server-side token check/spend (0 tokens if already unlocked or Vault)."""
     ctx = get_current_user_plan()
     if not ctx["logged_in"]:
         _render_signin_gate_card(action_label=action_label, key_suffix=key_suffix)
         return {"ok": False}
 
-    res = consume_prediction_token(ctx["email"], match_key=match_key)
+    res = consume_prediction_token(
+        ctx["email"],
+        match_key=match_key,
+        cost_type=cost_type,
+        match_meta=match_meta,
+    )
+    if res.get("charged"):
+        _invalidate_user_plan_cache()
+        st.session_state["_pending_pill_refresh"] = True
+
     if not res["allowed"]:
+        refill_dt = res.get("next_refill_at")
+        refill_lbl = refill_dt.strftime("%b %d, %Y") if refill_dt else ctx.get("next_refill_label", "Monthly")
         st.markdown(
-            f'<div class="caution-banner"><strong>Out of prediction tokens (0 left):</strong> {res["reason"]}</div>',
+            f'<div class="caution-banner"><strong>Out of prediction tokens (0 left):</strong> {res["reason"]}<br>'
+            f'<span>Tokens unlock analysis — they never promise winnings. Next monthly refill: <strong>{refill_lbl}</strong>.</span></div>',
             unsafe_allow_html=True,
         )
-        b1, b2 = st.columns(2)
+        b1, b2, b3 = st.columns(3)
         with b1:
-            if st.button("Compare Plans & Subscribe", type="primary", use_container_width=True, key=f"upg_btn_{key_suffix}"):
+            if st.button("Get More Tokens", type="primary", use_container_width=True, key=f"upg_btn_{key_suffix}"):
                 open_plans_popup()
         with b2:
+            st.button("Open Dashboard", use_container_width=True, key=f"upg_dash_btn_{key_suffix}", on_click=_nav_to, args=("Dashboard",))
+        with b3:
             if st.button("Terms & Refunds", use_container_width=True, key=f"upg_terms_btn_{key_suffix}"):
                 _trigger_terms_popup("Refund and Cancellation")
         return {"ok": False}
 
+    rem = res.get("remaining_tokens")
     if res.get("unlimited"):
-        note = "Vault Unlimited — no token used"
+        note = "Vault Unlimited — 0 tokens used"
     elif res.get("already_unlocked"):
-        note = f"Already unlocked — 0 tokens charged ({res['remaining_tokens']} left)"
+        note = f"Already unlocked — 0 extra tokens charged ({rem} left)"
     else:
-        note = f"1 token used · {res['remaining_tokens']} token(s) left"
-    return {"ok": True, "plan": res["plan"], "caps": get_tier_capabilities(res["plan"]), "token_note": note}
+        note = f"{TOKEN_COSTS.get(cost_type, 1)} token used · {rem} token(s) left"
+
+    low_warning = None
+    if (not res.get("unlimited")) and (rem is not None) and (0 < rem <= LOW_TOKEN_WARNING_THRESHOLD):
+        low_warning = (
+            f"Low token balance: only {rem} token(s) left before your next refill "
+            f"({ctx.get('next_refill_label', 'Monthly')})."
+        )
+
+    return {
+        "ok": True,
+        "plan": res["plan"],
+        "caps": get_tier_capabilities(res["plan"]),
+        "token_note": note,
+        "charged": bool(res.get("charged")),
+        "spend_ledger_id": res.get("spend_ledger_id"),
+        "low_warning": low_warning,
+        "user_email": ctx["email"],
+    }
 
 
 def is_online_readonly() -> bool:
@@ -1588,10 +2050,69 @@ def render_footer():
         if st.button("Terms, Privacy & Refunds", use_container_width=True, key="footer_terms_btn"):
             _trigger_terms_popup("Terms of Use")
     with f3:
-        if st.button("Admin", use_container_width=True, key="footer_admin_btn"):
-            st.session_state["active_page"] = "Admin"
-            st.query_params["page"] = "admin"
-            st.rerun()
+        st.button("Admin", use_container_width=True, key="footer_admin_btn", on_click=_nav_to, args=("Admin", "admin"))
+
+
+def _render_floating_token_pill(user_ctx: dict) -> None:
+    """Fixed top-right token balance pill + profile circle (always visible when signed in)."""
+    if not user_ctx.get("logged_in"):
+        return
+
+    email = user_ctx["email"]
+    u_initials = email_initials(email)
+    u_avatar = render_initials_circle_html(u_initials, variant="user", size=28)
+
+    if user_ctx["unlimited"]:
+        tone = "ok"
+        pill_label = "∞ Unlimited"
+        bal_line = "Unlimited analysis tokens"
+    else:
+        bal = int(user_ctx.get("tokens_left") or 0)
+        tone = "empty" if bal <= 0 else ("low" if bal <= LOW_TOKEN_WARNING_THRESHOLD else "ok")
+        pill_label = f"{bal} token" if bal == 1 else f"{bal} tokens"
+        bal_line = f"{bal} token(s) remaining"
+
+    tone_marker = (
+        '<span class="ov-pill-tone-empty"></span>'
+        if tone == "empty"
+        else ('<span class="ov-pill-tone-low"></span>' if tone == "low" else "")
+    )
+    coin_svg = render_token_coin_svg(size=16, tone=tone)
+    refill_lbl = user_ctx.get("next_refill_label") or "Monthly"
+    plan_lbl = user_ctx["caps"]["name"]
+
+    c_ico, c_pop = st.columns([0.42, 1.35])
+    with c_ico:
+        st.markdown(
+            f'<div class="ov-fixed-pill-marker ov-pill-left-icons">{tone_marker}{u_avatar}{coin_svg}</div>',
+            unsafe_allow_html=True,
+        )
+    with c_pop:
+        with st.popover(pill_label):
+            st.markdown(f"**{bal_line}**")
+            st.caption(f"Plan: **{plan_lbl}** · Next refill: **{refill_lbl}**")
+            if user_ctx.get("out_of_tokens"):
+                st.warning("Out of tokens. Wait for your monthly refill or get more tokens.")
+            elif user_ctx.get("low_tokens"):
+                st.caption("Low balance warning: 2 or fewer tokens left.")
+            st.caption("Tokens unlock match analysis only and never promise winnings.")
+            p_b1, p_b2 = st.columns(2)
+            with p_b1:
+                st.button(
+                    "Get more tokens",
+                    type="primary",
+                    use_container_width=True,
+                    key="pill_get_tokens_btn",
+                    on_click=_request_plans_popup,
+                )
+            with p_b2:
+                st.button(
+                    "Dashboard",
+                    use_container_width=True,
+                    key="pill_open_dash_btn",
+                    on_click=_nav_to,
+                    args=("Dashboard", "dashboard"),
+                )
 
 
 def render_top_nav() -> str:
@@ -1604,6 +2125,9 @@ def render_top_nav() -> str:
         "results": "Results",
         "accuracy": "Results",
         "log": "Results",
+        "dashboard": "Dashboard",
+        "tokens": "Dashboard",
+        "profile": "Dashboard",
         "account": "Account",
         "billing": "Account",
         "subscribe": "Account",
@@ -1624,6 +2148,17 @@ def render_top_nav() -> str:
         st.session_state["active_page"] = alias[str(qp).strip().lower()]
 
     user_ctx = get_current_user_plan()
+    if st.session_state.pop("_open_plans_requested", False):
+        open_plans_popup()
+
+    pill_slot = st.empty()
+    with pill_slot.container():
+        if user_ctx.get("logged_in"):
+            _render_floating_token_pill(user_ctx)
+        else:
+            # Reserve lightweight guest pill without claiming signed-in token state
+            pass
+
     greeting = time_greeting_wat()
     if not user_ctx["logged_in"]:
         plan_pill = f"Free Preview · {FREE_STARTER_TOKENS} free tokens"
@@ -1631,12 +2166,12 @@ def render_top_nav() -> str:
         u_initials = "OV"
     elif user_ctx["unlimited"]:
         plan_pill = f"{user_ctx['caps']['name']} (Unlimited)"
-        handle = user_ctx["user"].email.split("@", 1)[0]
+        handle = user_ctx.get("display_name") or user_ctx["user"].email.split("@", 1)[0]
         greet_label = f"{greeting}, {handle}"
         u_initials = email_initials(user_ctx["user"].email)
     else:
         plan_pill = f"{user_ctx['caps']['name']} ({user_ctx['tokens_left']} tokens left)"
-        handle = user_ctx["user"].email.split("@", 1)[0]
+        handle = user_ctx.get("display_name") or user_ctx["user"].email.split("@", 1)[0]
         greet_label = f"{greeting}, {handle}"
         u_initials = email_initials(user_ctx["user"].email)
     u_avatar = render_initials_circle_html(u_initials, variant="user", size=28)
@@ -1661,23 +2196,22 @@ def render_top_nav() -> str:
         unsafe_allow_html=True,
     )
 
-    cols = st.columns([1, 1, 1, 1, 1, 0.9, 0.9])
-    for col, page_name in zip(cols[:5], PAGES):
+    cols = st.columns([0.95, 0.95, 1.0, 1.3, 1.05, 0.95, 0.85, 0.85])
+    for col, page_name in zip(cols[:6], PAGES):
         is_active = st.session_state["active_page"] == page_name
         with col:
-            if st.button(
+            st.button(
                 page_name,
                 key=f"nav_{page_name}",
                 type="primary" if is_active else "secondary",
                 use_container_width=True,
-            ):
-                st.session_state["active_page"] = page_name
-                st.query_params["page"] = page_name.lower()
-                st.rerun()
-    with cols[5]:
+                on_click=_nav_to,
+                args=(page_name,),
+            )
+    with cols[6]:
         if st.button("Plans", key="nav_open_plans", use_container_width=True):
             open_plans_popup()
-    with cols[6]:
+    with cols[7]:
         if st.button("Terms", key="nav_open_terms", use_container_width=True):
             _trigger_terms_popup("Terms of Use")
 
@@ -1695,28 +2229,31 @@ def render_top_nav() -> str:
         )
         tb1, tb2, tb3 = st.columns(3)
         with tb1:
-            if st.button(
+            st.button(
                 "Switch to Free",
                 disabled=(user_ctx["plan"] == "free"),
                 use_container_width=True,
                 key="dev_banner_free_btn",
-            ):
-                set_dev_test_user_plan("free")
-                st.rerun()
+                on_click=_set_dev_plan,
+                args=("free",),
+            )
         with tb2:
-            if st.button(
+            st.button(
                 "Switch to Premium",
                 type="primary",
                 disabled=(user_ctx["plan"] != "free"),
                 use_container_width=True,
                 key="dev_banner_prem_btn",
-            ):
-                set_dev_test_user_plan("premium")
-                st.rerun()
+                on_click=_set_dev_plan,
+                args=("premium",),
+            )
         with tb3:
-            if st.button("Exit Test User", use_container_width=True, key="dev_banner_exit_btn"):
-                st.session_state.pop("dev_test_user_active", None)
-                st.rerun()
+            st.button(
+                "Exit Test User",
+                use_container_width=True,
+                key="dev_banner_exit_btn",
+                on_click=_exit_dev_user,
+            )
 
     return st.session_state["active_page"]
 
@@ -1733,18 +2270,17 @@ def render_sport_tabs(key_prefix: str) -> str:
     prev_idx = st.session_state.get(f"{key_prefix}_prev_idx", cur_idx)
 
     cols = st.columns(3)
-    for idx, (col, sp) in enumerate(zip(cols, SPORTS)):
+    for col, sp in zip(cols, SPORTS):
         active = cur_sport == sp
         with col:
-            if st.button(
+            st.button(
                 icons[sp],
                 key=f"{key_prefix}_tab_{sp}",
                 type="primary" if active else "secondary",
                 use_container_width=True,
-            ):
-                st.session_state[f"{key_prefix}_prev_idx"] = cur_idx
-                st.session_state[f"{key_prefix}_sport"] = sp
-                st.rerun()
+                on_click=_select_sport,
+                args=(key_prefix, sp),
+            )
 
     st.markdown(render_sport_slider_html(cur_idx, prev_idx), unsafe_allow_html=True)
     if prev_idx != cur_idx:
@@ -1752,6 +2288,7 @@ def render_sport_tabs(key_prefix: str) -> str:
     return st.session_state[f"{key_prefix}_sport"]
 
 
+@st.cache_data(ttl=600, show_spinner=False)
 def _get_sport_market_chips(sport: str, league: str = "") -> list:
     """Return compact tested-accuracy chips for key markets in the given sport."""
     short_labels = {
@@ -1837,18 +2374,39 @@ def _render_match_detail_panel(card: dict, user_plan: str = "free"):
         st.warning(f"Not enough data: {card['not_enough_data_reason']}")
         return
 
+    best_p = card.get("best_pick") or (card["predictions"][0] if card.get("predictions") else {})
+    match_key = f"today:{card.get('sport', 'sport')}:{card['match_id']}:{card['date']}"
     unlock = _unlock_match_access(
-        match_key=f"today:{card.get('sport', 'sport')}:{card['match_id']}:{card['date']}",
+        match_key=match_key,
         action_label="view this match prediction",
         key_suffix=f"td_{card['match_id']}",
+        match_meta={
+            "sport": card.get("sport", "Football"),
+            "league": card.get("league", ""),
+            "match_label": f"{card['home_team']} vs {card['away_team']}",
+            "bet_type": best_p.get("bet_type", ""),
+            "pick_label": best_p.get("plain_pick", ""),
+            "match_date": card.get("date", ""),
+        },
+        cost_type="match_analysis",
     )
     if not unlock["ok"]:
         return
 
-    st.caption(unlock["token_note"])
-    allow_val = bool(unlock["caps"].get("allow_value_edges"))
+    if unlock.get("low_warning"):
+        st.markdown(f'<div class="caution-banner"><strong>Low tokens:</strong> {unlock["low_warning"]}</div>', unsafe_allow_html=True)
 
-    for p_idx, pred in enumerate(card["predictions"]):
+    st.caption(f"{unlock['token_note']} · Tokens unlock analysis only (no outcome guaranteed).")
+    allow_val = bool(unlock["caps"].get("allow_value_edges"))
+    preds_list = card.get("predictions") or []
+    if not preds_list and unlock.get("charged") and unlock.get("spend_ledger_id"):
+        refund_prediction_token(unlock["user_email"], spend_ledger_id=unlock["spend_ledger_id"], match_key=match_key)
+        _invalidate_user_plan_cache()
+        st.warning("No predictions were available for this match; your token was automatically refunded.")
+        return
+
+    enter_cls = _page_enter_class(f"picks_detail_{card['match_id']}")
+    for p_idx, pred in enumerate(preds_list):
         status_badge = _badge_html("Reliable", "reliable") if pred["qualified"] else _badge_html("Not reliable yet", "neutral")
         val_badge = _badge_html("Top value", "value") if (allow_val and pred["qualified"] and pred.get("is_value")) else ""
         odds_txt = f"Odds: <strong>{count_up_span(pred['odds'], decimals=2)}</strong>" if pred.get("odds") else "Odds: N/A"
@@ -1861,7 +2419,7 @@ def _render_match_detail_panel(card: dict, user_plan: str = "free"):
 
         st.markdown(
             f"""
-            <div class="card oddvault-enter" style="--stagger-i:{min(p_idx, 5)};">
+            <div class="card {enter_cls}" style="--stagger-i:{min(p_idx, 3)};">
                 <div class="card-meta">{pred['bet_type_label']}</div>
                 <div class="pick-line">{pred['plain_pick']} {status_badge}{val_badge}</div>
                 <div class="card-meta">Confidence: <strong>{pred['confidence_label']}</strong> · {odds_txt}</div>
@@ -1893,6 +2451,23 @@ def _render_match_detail_panel(card: dict, user_plan: str = "free"):
                 if card.get("away_form"):
                     st.markdown(f"- {card['away_team']}: {card['away_form']}")
 
+    if unlock.get("charged"):
+        st.rerun(scope="app")
+
+
+def _filter_today_view_by_league(view: dict, chosen_league: Optional[str]) -> dict:
+    """Filter cached All-Leagues today view in memory (0 extra SQL queries)."""
+    if not chosen_league or chosen_league == "All Leagues":
+        return view
+    rec = [c for c in view["recommended"] if c.get("league") == chosen_league]
+    oth = [c for c in view["other"] if c.get("league") == chosen_league]
+    return {
+        **view,
+        "recommended": rec,
+        "other": oth,
+        "all_cards": rec + oth,
+    }
+
 
 def _render_today_section(db_path: str, sport: str, user_plan: str = "free"):
     today_wat = now_wat().date()
@@ -1907,33 +2482,23 @@ def _render_today_section(db_path: str, sport: str, user_plan: str = "free"):
         chosen_day_lbl = st.selectbox("Day", list(day_options.keys()), key="picks_day_sel")
     target_dt = day_options[chosen_day_lbl]
 
-    skel = st.empty()
-    skel.markdown(render_skeleton_cards_html(3), unsafe_allow_html=True)
-
-    # Preview available leagues for selected sport/date
-    pre_view = build_today_matches_view(
+    db_sig = _db_mtime_sig(db_path)
+    full_view = _cached_today_view(
         db_path=db_path,
         sport=sport,
-        target_date=target_dt,
-        league_filter=None,
-        allow_log=False,
+        target_date_iso=target_dt.isoformat(),
+        allow_log=not is_online_readonly(),
+        db_sig=db_sig,
     )
-    league_choices = ["All Leagues"] + pre_view["leagues"]
+    league_choices = ["All Leagues"] + full_view["leagues"]
     with c_league:
         chosen_league = st.selectbox("League", league_choices, key=f"picks_league_{sport}")
 
-    view = build_today_matches_view(
-        db_path=db_path,
-        sport=sport,
-        target_date=target_dt,
-        league_filter=chosen_league,
-        allow_log=not is_online_readonly(),
-    )
-    skel.empty()
+    view = _filter_today_view_by_league(full_view, chosen_league)
 
     st.subheader("Today's Matches")
-    page_status = get_picks_page_status(db_path=db_path, sport=sport, days_ahead=7)
     if not view["all_cards"]:
+        page_status = _cached_picks_status(db_path=db_path, sport=sport, days_ahead=7, db_sig=db_sig)
         qual_str = ", ".join(page_status["qualified_labels"]) if page_status["qualified_labels"] else "None yet"
         next_str = (
             ", ".join(d.strftime("%a %d %b") for d in view["next_dates"][:3])
@@ -1957,22 +2522,35 @@ def _render_today_section(db_path: str, sport: str, user_plan: str = "free"):
         )
         act_cols = st.columns([1.2, 1.2, 2])
         with act_cols[0]:
-            if sport != "Football" and st.button("See Football matches", type="primary", key=f"empty_sw_fb_{sport}"):
-                st.session_state["picks_sport"] = "Football"
-                st.rerun()
-            elif st.button("Open Match Predictor", type="primary", key=f"empty_go_match_{sport}"):
-                st.session_state["active_page"] = "Match"
-                st.query_params["page"] = "match"
-                st.rerun()
+            if sport != "Football":
+                st.button(
+                    "See Football matches",
+                    type="primary",
+                    key=f"empty_sw_fb_{sport}",
+                    on_click=_select_sport,
+                    args=("picks", "Football"),
+                )
+            else:
+                st.button(
+                    "Open Match Predictor",
+                    type="primary",
+                    key=f"empty_go_match_{sport}",
+                    on_click=_nav_to,
+                    args=("Match", "match"),
+                )
         with act_cols[1]:
-            if sport != "Football" and st.button("Open Match Predictor", key=f"empty_go_match2_{sport}"):
-                st.session_state["active_page"] = "Match"
-                st.query_params["page"] = "match"
-                st.rerun()
+            if sport != "Football":
+                st.button(
+                    "Open Match Predictor",
+                    key=f"empty_go_match2_{sport}",
+                    on_click=_nav_to,
+                    args=("Match", "match"),
+                )
         return
 
     selected_id = st.session_state.get("selected_today_match_id")
     prev_scores = st.session_state.setdefault("prev_match_scores", {})
+    enter_cls = _page_enter_class(f"picks_{sport}_{target_dt.isoformat()}_{chosen_league}")
 
     def _draw_match_group(title: str, group_cards: list, base_idx: int = 0):
         if not group_cards:
@@ -2042,7 +2620,7 @@ def _render_today_section(db_path: str, sport: str, user_plan: str = "free"):
             with col_info:
                 st.markdown(
                     f"""
-                    <div class="card {featured_cls} oddvault-enter" style="--stagger-i:{min(base_idx + g_idx, 5)};">
+                    <div class="card {featured_cls} {enter_cls}" style="--stagger-i:{min(base_idx + g_idx, 3)};">
                         <div class="card-meta">{c['league']} · {c['date']}</div>
                         <div class="match-row-head">
                             <div class="match-team-side">{h_avatar}<span class="match-team-name">{c['home_team']}</span></div>
@@ -2060,9 +2638,13 @@ def _render_today_section(db_path: str, sport: str, user_plan: str = "free"):
             with col_btn:
                 is_open = selected_id == (sport, c["match_id"])
                 lbl = "Hide" if is_open else "Open"
-                if st.button(lbl, key=f"open_{sport}_{c['match_id']}", use_container_width=True):
-                    st.session_state["selected_today_match_id"] = None if is_open else (sport, c["match_id"])
-                    st.rerun()
+                st.button(
+                    lbl,
+                    key=f"open_{sport}_{c['match_id']}",
+                    use_container_width=True,
+                    on_click=_toggle_today_match,
+                    args=(sport, c["match_id"]),
+                )
 
             if selected_id == (sport, c["match_id"]):
                 _render_match_detail_panel(c, user_plan=user_plan)
@@ -2075,16 +2657,15 @@ def _render_top5_cards(db_path: str, sport: str, user_plan: str = "free"):
     st.markdown("---")
     st.subheader("Top Qualified Picks (Next 7 Days)")
     allow_log = not is_online_readonly()
+    db_sig = _db_mtime_sig(db_path)
 
-    skel = st.empty()
-    skel.markdown(render_skeleton_cards_html(2), unsafe_allow_html=True)
-    if sport == "Football":
-        raw_picks = find_top_picks(db_path, days_ahead=7, log_predictions=allow_log)
-    elif sport == "Basketball":
-        raw_picks = find_top_basketball_picks(db_path, days_ahead=7, log_predictions=allow_log)
-    else:
-        raw_picks = find_top_nfl_picks(db_path, days_ahead=7, log_predictions=allow_log)
-    skel.empty()
+    raw_picks = _cached_top5(
+        db_path=db_path,
+        sport=sport,
+        days_ahead=7,
+        log_predictions=allow_log,
+        db_sig=db_sig,
+    )
 
     gated = gate_picks_for_plan(raw_picks, plan=user_plan)
     picks = gated["visible_picks"]
@@ -2100,11 +2681,11 @@ def _render_top5_cards(db_path: str, sport: str, user_plan: str = "free"):
         )
         st.caption(
             f"{tier_lbl} Plan includes up to {lim} qualified picks per day.{extra_note} "
-            "Upgrade to Pro ($15) or Vault ($25) in Test Mode on Account to unlock all picks and Top value edges."
+            "Upgrade to Pro ($15) or Vault ($25) in Test Mode on Dashboard to unlock all picks and Top value edges."
         )
 
     if not picks:
-        st_info = get_picks_page_status(db_path=db_path, sport=sport, days_ahead=7)
+        st_info = _cached_picks_status(db_path=db_path, sport=sport, days_ahead=7, db_sig=db_sig)
         qual_str = ", ".join(st_info["qualified_labels"]) if st_info["qualified_labels"] else "None yet"
         details_html = (
             f"<strong>Upcoming matches (next 7 days):</strong> {st_info['upcoming_count']} · "
@@ -2123,18 +2704,26 @@ def _render_top5_cards(db_path: str, sport: str, user_plan: str = "free"):
         cta_cols = st.columns([1.4, 2])
         with cta_cols[0]:
             if sport != "Football" and st_info["upcoming_count"] == 0:
-                if st.button("See today's matches", type="primary", key=f"top_empty_btn_{sport}"):
-                    st.session_state["picks_sport"] = "Football"
-                    st.rerun()
+                st.button(
+                    "See today's matches",
+                    type="primary",
+                    key=f"top_empty_btn_{sport}",
+                    on_click=_select_sport,
+                    args=("picks", "Football"),
+                )
             else:
-                if st.button("See today's matches", type="primary", key=f"top_empty_btn_{sport}"):
-                    st.session_state["active_page"] = "Match"
-                    st.query_params["page"] = "match"
-                    st.rerun()
+                st.button(
+                    "See today's matches",
+                    type="primary",
+                    key=f"top_empty_btn_{sport}",
+                    on_click=_nav_to,
+                    args=("Match", "match"),
+                )
         return
 
     sport_chips = _get_sport_market_chips(sport)
     chips_html = render_market_chips_html(sport_chips)
+    enter_cls = _page_enter_class(f"top5_{sport}")
 
     for idx, pick in enumerate(picks, 1):
         teams = pick["match"].split(" vs ", 1)
@@ -2159,7 +2748,7 @@ def _render_top5_cards(db_path: str, sport: str, user_plan: str = "free"):
 
         st.markdown(
             f"""
-            <div class="card {feat_cls} oddvault-enter" style="--stagger-i:{min(idx - 1, 5)};">
+            <div class="card {feat_cls} {enter_cls}" style="--stagger-i:{min(idx - 1, 3)};">
                 <div class="card-meta">{idx}. {pick.get('league', sport)} · {pick['date']} {pick.get('time') or ''}</div>
                 <div class="card-title" style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">{h_av}<span>{home_t} vs {away_t}</span>{a_av}</div>
                 <div class="pick-line">{plain_pick} {rel_badge}{val_badge}</div>
@@ -2186,32 +2775,33 @@ def _render_top5_cards(db_path: str, sport: str, user_plan: str = "free"):
                 st.markdown(f"- {r}")
 
 
-def render_picks_page():
+@st.fragment
+def _picks_workspace_fragment():
     sport = render_sport_tabs("picks")
     db_path = get_db_path()
     eff_plan = get_current_user_plan()["plan"]
     _render_today_section(db_path, sport, user_plan=eff_plan)
     _render_top5_cards(db_path, sport, user_plan=eff_plan)
+    painted = st.session_state.setdefault("_painted_views_once", set())
+    if isinstance(painted, set):
+        painted.add(st.session_state.get("_active_view_tag", "picks"))
+
+
+def render_picks_page():
+    _picks_workspace_fragment()
 
 
 # ============================================================
 # PAGE 2: MATCH PREDICTOR
 # ============================================================
-def render_match_page():
+@st.fragment
+def _match_predictor_fragment():
     sport = render_sport_tabs("match")
     db_path = get_db_path()
-    session = get_session(db_path)
+    db_sig = _db_mtime_sig(db_path)
 
-    if sport == "Football":
-        model_cls = Match
-    elif sport == "Basketball":
-        model_cls = BasketballMatch
-    else:
-        model_cls = AmericanFootballMatch
-
-    league_names = sorted({r[0] for r in session.query(model_cls.league).distinct().all() if r[0]})
+    league_names, _ = _cached_match_leagues_and_teams(db_path, sport, None, db_sig)
     if not league_names:
-        session.close()
         st.info(f"No {sport} matches saved yet.")
         return
 
@@ -2219,9 +2809,7 @@ def render_match_page():
     with c_lg:
         selected_league = st.selectbox("League", league_names, key=f"mp_league_{sport}")
 
-    h_teams = {r[0] for r in session.query(model_cls.home_team).filter(model_cls.league == selected_league).distinct().all()}
-    a_teams = {r[0] for r in session.query(model_cls.away_team).filter(model_cls.league == selected_league).distinct().all()}
-    team_names = sorted(h_teams | a_teams)
+    _, team_names = _cached_match_leagues_and_teams(db_path, sport, selected_league, db_sig)
 
     with c_home:
         home_team = st.selectbox("Home team", team_names, key=f"mp_home_{sport}_{selected_league}")
@@ -2231,8 +2819,6 @@ def render_match_page():
     with c_go:
         st.markdown("<div style='height:1.75rem'></div>", unsafe_allow_html=True)
         run_btn = st.button("Predict", type="primary", use_container_width=True, key="mp_predict_btn")
-
-    session.close()
 
     state_key = f"mp_active_{sport}_{selected_league}_{home_team}_{away_team}"
     if run_btn:
@@ -2255,9 +2841,11 @@ def render_match_page():
         _render_nfl_match_detail(db_path, selected_league, home_team, away_team)
 
 
+def render_match_page():
+    _match_predictor_fragment()
+
+
 def _render_football_match_detail(db_path: str, league: str, home_team: str, away_team: str):
-    skel = st.empty()
-    skel.markdown(render_skeleton_cards_html(2), unsafe_allow_html=True)
     session = get_session(db_path)
     upcoming = session.query(Match).filter(
         Match.home_team == home_team,
@@ -2285,35 +2873,55 @@ def _render_football_match_detail(db_path: str, league: str, home_team: str, awa
     session.close()
 
     if not hs or not as_ or hs.has_enough_data_l5 != 1 or as_.has_enough_data_l5 != 1:
-        skel.empty()
         st.warning(
             f"Not enough data yet ({home_team}: {hs.prior_matches_count if hs else 0} prior matches, "
             f"{away_team}: {as_.prior_matches_count if as_ else 0} prior matches; need 5+ across all competitions)."
         )
         return
 
-    skel.empty()
+    m_key = f"mp:football:{league}:{home_team}:{away_team}:{ref_date.isoformat()}"
     unlock = _unlock_match_access(
-        match_key=f"mp:football:{league}:{home_team}:{away_team}:{ref_date.isoformat()}",
+        match_key=m_key,
         action_label="generate this Football prediction",
         key_suffix=f"fb_{league}_{home_team}_{away_team}",
+        match_meta={
+            "sport": "Football",
+            "league": league,
+            "match_label": f"{home_team} vs {away_team}",
+            "bet_type": "match_analysis",
+            "pick_label": f"{home_team} vs {away_team} analysis",
+            "match_date": ref_date.isoformat(),
+        },
+        cost_type="match_analysis",
     )
     if not unlock["ok"]:
         return
 
+    if unlock.get("low_warning"):
+        st.markdown(f'<div class="caution-banner"><strong>Low tokens:</strong> {unlock["low_warning"]}</div>', unsafe_allow_html=True)
+
     allow_val = bool(unlock["caps"].get("allow_value_edges"))
-    st.caption(unlock["token_note"])
+    st.caption(f"{unlock['token_note']} · Tokens unlock analysis only (no outcome guaranteed).")
 
-    is_ucl = (league == "Champions League")
-    bt_data = (load_ucl_backtest_results() if is_ucl else load_backtest_results()) or {}
-    results = bt_data.get("results", {})
-    baselines = bt_data.get("baselines", {})
-    cal = bt_data.get("calibration", {})
+    try:
+        is_ucl = (league == "Champions League")
+        bt_data = (load_ucl_backtest_results() if is_ucl else load_backtest_results()) or {}
+        results = bt_data.get("results", {})
+        baselines = bt_data.get("baselines", {})
+        cal = bt_data.get("calibration", {})
 
-    engine = BacktestEngine(db_path)
-    ctx = engine.predictor.get_match_context(upcoming or probe, hs, as_)
-    preds = engine.predictor.make_all_predictions(hs, as_, match_context=ctx)
-    engine.close()
+        engine = BacktestEngine(db_path)
+        ctx = engine.predictor.get_match_context(upcoming or probe, hs, as_)
+        preds = engine.predictor.make_all_predictions(hs, as_, match_context=ctx)
+        engine.close()
+    except Exception as exc:
+        if unlock.get("charged") and unlock.get("spend_ledger_id"):
+            refund_prediction_token(unlock["user_email"], spend_ledger_id=unlock["spend_ledger_id"], match_key=m_key)
+            _invalidate_user_plan_cache()
+            st.error(f"Could not compute Football analysis ({exc}). Your token was automatically refunded.")
+        else:
+            st.error(f"Could not compute Football analysis ({exc}).")
+        return
 
     enriched = []
     for p in preds:
@@ -2357,9 +2965,10 @@ def _render_football_match_detail(db_path: str, league: str, home_team: str, awa
     a_av = render_initials_circle_html(team_initials(away_team), variant="team", size=34)
     mp_chips = render_market_chips_html(_get_sport_market_chips("Football", league))
     feat_cls = "card-featured" if headline["qualified"] else ""
+    enter_cls = _page_enter_class(f"mp_fb_{m_key}")
     st.markdown(
         f"""
-        <div class="card {feat_cls} oddvault-enter" style="--stagger-i:0;">
+        <div class="card {feat_cls} {enter_cls}" style="--stagger-i:0;">
             <div class="card-meta">{league} · Quick Summary</div>
             <div class="match-row-head" style="margin-bottom:0.4rem;">
                 <div class="match-team-side">{h_av}<span class="match-team-name">{home_team}</span></div>
@@ -2417,6 +3026,9 @@ def _render_football_match_detail(db_path: str, league: str, home_team: str, awa
         else:
             st.write("No previous head-to-head matches in the database.")
 
+    if unlock.get("charged"):
+        st.rerun(scope="app")
+
 
 def _render_basketball_match_detail(db_path: str, league: str, home_team: str, away_team: str):
     session = get_session(db_path)
@@ -2447,14 +3059,26 @@ def _render_basketball_match_detail(db_path: str, league: str, home_team: str, a
         st.warning("Not enough data yet (need at least 5 prior games for both teams).")
         return
 
+    m_key = f"mp:basketball:{league}:{home_team}:{away_team}:{date.today().isoformat()}"
     unlock = _unlock_match_access(
-        match_key=f"mp:basketball:{league}:{home_team}:{away_team}:{date.today().isoformat()}",
+        match_key=m_key,
         action_label="generate this Basketball prediction",
         key_suffix=f"bb_{league}_{home_team}_{away_team}",
+        match_meta={
+            "sport": "Basketball",
+            "league": league,
+            "match_label": f"{home_team} vs {away_team}",
+            "bet_type": "game_winner",
+            "pick_label": f"{home_team} vs {away_team} analysis",
+            "match_date": date.today().isoformat(),
+        },
+        cost_type="match_analysis",
     )
     if not unlock["ok"]:
         return
-    st.caption(unlock["token_note"])
+    if unlock.get("low_warning"):
+        st.markdown(f'<div class="caution-banner"><strong>Low tokens:</strong> {unlock["low_warning"]}</div>', unsafe_allow_html=True)
+    st.caption(f"{unlock['token_note']} · Tokens unlock analysis only (no outcome guaranteed).")
 
     bt_data = load_basketball_backtest_results() or {}
     results = bt_data.get("results", {})
@@ -2509,6 +3133,10 @@ def _render_basketball_match_detail(db_path: str, league: str, home_team: str, a
             st.write(f"FG%: {(as_.l5_fg_pct or 0):.1%} | 3P%: {(as_.l5_3p_pct or 0):.1%}")
 
 
+    if unlock.get("charged"):
+        st.rerun(scope="app")
+
+
 def _render_nfl_match_detail(db_path: str, league: str, home_team: str, away_team: str):
     session = get_session(db_path)
     hl = session.query(AmericanFootballMatch).filter(
@@ -2538,14 +3166,26 @@ def _render_nfl_match_detail(db_path: str, league: str, home_team: str, away_tea
         st.warning("Not enough data yet (need at least 3 earlier games in the same season).")
         return
 
+    m_key = f"mp:nfl:{league}:{home_team}:{away_team}:{date.today().isoformat()}"
     unlock = _unlock_match_access(
-        match_key=f"mp:nfl:{league}:{home_team}:{away_team}:{date.today().isoformat()}",
+        match_key=m_key,
         action_label="generate this NFL prediction",
         key_suffix=f"nfl_{league}_{home_team}_{away_team}",
+        match_meta={
+            "sport": "American Football",
+            "league": league,
+            "match_label": f"{home_team} vs {away_team}",
+            "bet_type": "game_winner",
+            "pick_label": f"{home_team} vs {away_team} analysis",
+            "match_date": date.today().isoformat(),
+        },
+        cost_type="match_analysis",
     )
     if not unlock["ok"]:
         return
-    st.caption(unlock["token_note"])
+    if unlock.get("low_warning"):
+        st.markdown(f'<div class="caution-banner"><strong>Low tokens:</strong> {unlock["low_warning"]}</div>', unsafe_allow_html=True)
+    st.caption(f"{unlock['token_note']} · Tokens unlock analysis only (no outcome guaranteed).")
 
     bt_data = load_nfl_backtest_results() or {}
     results = bt_data.get("results", {})
@@ -2596,11 +3236,15 @@ def _render_nfl_match_detail(db_path: str, league: str, home_team: str, away_tea
             st.write(f"Season: {as_.season_wins}W-{as_.season_losses}L | L3 PTS: {as_.l3_pts_for or 0:.1f} for / {as_.l3_pts_against or 0:.1f} against")
             st.write(f"L5 Total Yards: {as_.l5_total_yards or 0:.0f}")
 
+    if unlock.get("charged"):
+        st.rerun(scope="app")
+
 
 # ============================================================
 # PAGE 3: RESULTS (REAL FORWARD PREDICTIONS + BACKTEST COMPARISON)
 # ============================================================
-def render_results_page():
+@st.fragment
+def _results_dashboard_fragment():
     st.subheader("Real Prediction Results")
     st.caption("Only picks saved before kickoff are counted here, compared side-by-side with historical backtest results.")
 
@@ -2625,7 +3269,6 @@ def render_results_page():
         if last_run.get("ucl_progress"):
             st.info(f"Champions League progress: {last_run['ucl_progress']}")
 
-    # Range tabs for smooth accuracy-over-time chart + KPI view: 1W, 1M, 3M, All
     if "results_chart_range" not in st.session_state:
         st.session_state["results_chart_range"] = "All"
     range_map = {"1W": 7, "1M": 30, "3M": 90, "All": None}
@@ -2633,28 +3276,25 @@ def render_results_page():
     for col, r_lbl in zip(r_cols, ("1W", "1M", "3M", "All")):
         is_active = st.session_state["results_chart_range"] == r_lbl
         with col:
-            if st.button(
+            st.button(
                 r_lbl,
                 key=f"res_range_{r_lbl}",
                 type="primary" if is_active else "secondary",
                 use_container_width=True,
-            ):
-                st.session_state["results_chart_range"] = r_lbl
-                st.rerun()
+                on_click=_select_results_range,
+                args=(r_lbl,),
+            )
 
     sel_range = st.session_state["results_chart_range"]
     days_back = range_map[sel_range]
 
     db_path = get_db_path()
-    skel = st.empty()
-    skel.markdown(render_skeleton_cards_html(2), unsafe_allow_html=True)
-    report = build_weekly_report(db_path=db_path, days_back=days_back)
-    skel.empty()
+    db_sig = _db_mtime_sig(db_path)
+    report = _cached_weekly_report(db_path=db_path, days_back=days_back, db_sig=db_sig)
     ov = report["overall"]
     vp = report["value_pnl"]
     vlm = report.get("vs_last_month", {})
 
-    # 3 Layered KPI cards with vs-last-month delta chips + dimmed-decimal Units card
     if vlm.get("accuracy_delta") is not None:
         ad = vlm["accuracy_delta"]
         acc_delta = f"{'▲' if ad >= 0 else '▼'} {ad:+.1f}% vs last mo"
@@ -2718,44 +3358,12 @@ def render_results_page():
             unsafe_allow_html=True,
         )
 
-    # Smooth running accuracy-over-time line chart
     acc_series = report.get("accuracy_series", [])
     if acc_series:
-        s_df = pd.DataFrame(acc_series)
-        fig = go.Figure()
-        fig.add_trace(
-            go.Scatter(
-                x=s_df["bet_number"],
-                y=s_df["running_accuracy"],
-                mode="lines+markers",
-                name="Real Accuracy (%)",
-                line=dict(color="#22C55E", width=3, shape="spline", smoothing=0.65),
-                fill="tozeroy",
-                fillcolor="rgba(34, 197, 94, 0.10)",
-                marker=dict(color="#4ADE80", size=8, line=dict(color="#0A0F0D", width=1.5)),
-                customdata=s_df[["date", "match", "pick", "status"]].values,
-                hovertemplate=(
-                    "<b>%{customdata[1]}</b><br>"
-                    "Date: %{customdata[0]} · Pick: %{customdata[2]} (%{customdata[3]})<br>"
-                    "Running Accuracy: <b>%{y:.1f}%</b><extra></extra>"
-                ),
-            )
-        )
-        fig.add_hline(y=60, line_dash="dash", line_color="#F59E0B", annotation_text="60% target")
-        fig.update_layout(
-            height=300,
-            title=f"Running Real Accuracy Over Time ({sel_range})",
-            xaxis_title="Settled Forward Pick #",
-            yaxis_title="Accuracy (%)",
-            yaxis=dict(range=[0, 105], gridcolor="#1F2D26", zerolinecolor="#1F2D26"),
-            xaxis=dict(gridcolor="#1F2D26", zerolinecolor="#1F2D26"),
-            hovermode="x unified",
-            paper_bgcolor="#111915",
-            plot_bgcolor="#111915",
-            font=dict(color="#F1F5F2", family="Inter, sans-serif"),
-            margin=dict(t=46, b=34, l=24, r=24),
-        )
+        st.markdown('<div class="chart-slot">', unsafe_allow_html=True)
+        fig = _cached_results_accuracy_fig(json.dumps(acc_series), sel_range)
         st.plotly_chart(fig, use_container_width=True)
+        st.markdown('</div>', unsafe_allow_html=True)
     else:
         st.markdown(
             render_empty_state_html(
@@ -2766,12 +3374,14 @@ def render_results_page():
             ),
             unsafe_allow_html=True,
         )
-        if st.button("See today's picks", type="primary", key="res_empty_picks_btn"):
-            st.session_state["active_page"] = "Picks"
-            st.query_params["page"] = "picks"
-            st.rerun()
+        st.button(
+            "See today's picks",
+            type="primary",
+            key="res_empty_picks_btn",
+            on_click=_nav_to,
+            args=("Picks", "picks"),
+        )
 
-    # Compact Pick History list (Profit/Loss dimmed decimals + Won / Lost / Pending chips)
     st.markdown("**Compact Pick History**")
     history_rows = report.get("history", [])
     if history_rows:
@@ -2830,12 +3440,8 @@ def render_results_page():
             ),
             unsafe_allow_html=True,
         )
-        if st.button("Go to Picks", key="hist_empty_picks_btn"):
-            st.session_state["active_page"] = "Picks"
-            st.query_params["page"] = "picks"
-            st.rerun()
+        st.button("Go to Picks", key="hist_empty_picks_btn", on_click=_nav_to, args=("Picks", "picks"))
 
-    # Historical Backtest Reference Chart inside expander (keeps Results focused on real picks)
     chart_rows = []
     for item in report["by_sport_bet"]:
         if item["backtest_accuracy"] is not None:
@@ -2845,27 +3451,9 @@ def render_results_page():
             })
     if chart_rows:
         with st.expander("Historical Backtest Reference Chart"):
-            fig_bt = px.bar(
-                pd.DataFrame(chart_rows),
-                x="Category",
-                y="Backtest Accuracy",
-                title="Out-of-Sample Backtest Accuracy by Qualified Market",
-                color_discrete_sequence=["#22C55E"],
-            )
-            fig_bt.add_hline(y=0.60, line_dash="dash", line_color="#EF4444", annotation_text="60% rule")
-            fig_bt.update_layout(
-                height=290,
-                yaxis_tickformat=".0%",
-                paper_bgcolor="#111915",
-                plot_bgcolor="#111915",
-                font=dict(color="#F1F5F2", family="Inter, sans-serif"),
-                xaxis=dict(gridcolor="#1F2D26"),
-                yaxis=dict(gridcolor="#1F2D26"),
-                margin=dict(t=46, b=34, l=24, r=24),
-            )
+            fig_bt = _cached_results_bt_fig(json.dumps(chart_rows))
             st.plotly_chart(fig_bt, use_container_width=True)
 
-    # Details table underneath (Real vs Backtest side-by-side)
     st.markdown("**Details: Real Accuracy vs. Backtest Accuracy**")
     rows = []
     for item in report["by_sport_bet"]:
@@ -2941,15 +3529,16 @@ def render_results_page():
                     if not item["allowed_in_top5"]:
                         if st.button("Turn On", key=f"on_{item['sport']}_{item['bet_type']}"):
                             set_bet_type_override(item["sport"], item["bet_type"], "force_on")
-                            st.rerun()
                     else:
                         if st.button("Pause", key=f"off_{item['sport']}_{item['bet_type']}"):
                             set_bet_type_override(item["sport"], item["bet_type"], "force_off")
-                            st.rerun()
                 with c_b2:
                     if item["override"] != "auto" and st.button("Auto", key=f"auto_{item['sport']}_{item['bet_type']}"):
                         set_bet_type_override(item["sport"], item["bet_type"], "auto")
-                        st.rerun()
+
+
+def render_results_page():
+    _results_dashboard_fragment()
 
 
 # ============================================================
@@ -3012,7 +3601,286 @@ def render_about_page():
 
 
 # ============================================================
-# PAGE 5: ACCOUNT & TEST-MODE BILLING
+# PAGE 5: USER DASHBOARD (PROFILE, PLAN, TOKENS, HISTORY, PICKS)
+# ============================================================
+@st.cache_data(ttl=120, show_spinner=False)
+def _resolve_saved_pick_results(db_path: str, unlocked_picks_json: str, db_sig: str) -> list:
+    """Enrich unlocked/saved user picks with latest score and forward log result from matches.db."""
+    picks = json.loads(unlocked_picks_json or "[]")
+    if not picks:
+        return []
+    session = get_session(db_path)
+    out = []
+    try:
+        for p in picks:
+            mk = str(p.get("match_key") or "")
+            sport = str(p.get("sport") or "Football")
+            score_txt = "Upcoming"
+            status_lbl = "Unlocked"
+            tone = "neutral"
+
+            match_id = None
+            if mk.startswith("today:"):
+                parts = mk.split(":")
+                if len(parts) >= 3 and parts[2].isdigit():
+                    match_id = int(parts[2])
+
+            m_cls = Match if sport == "Football" else (BasketballMatch if sport == "Basketball" else AmericanFootballMatch)
+            l_cls = PredictionLog if sport == "Football" else (BasketballPredictionLog if sport == "Basketball" else AmericanFootballPredictionLog)
+            m_obj = None
+            if match_id is not None:
+                m_obj = session.query(m_cls).filter(m_cls.id == match_id).first()
+            elif p.get("match_label") and " vs " in p["match_label"]:
+                ht, at = [x.strip() for x in p["match_label"].split(" vs ", 1)]
+                m_obj = (
+                    session.query(m_cls)
+                    .filter(m_cls.home_team == ht, m_cls.away_team == at)
+                    .order_by(m_cls.match_date.desc())
+                    .first()
+                )
+
+            if m_obj is not None:
+                if m_obj.home_score is not None and m_obj.away_score is not None:
+                    score_txt = f"{m_obj.home_score} - {m_obj.away_score}"
+                    log_row = (
+                        session.query(l_cls)
+                        .filter(l_cls.match_id == m_obj.id)
+                        .order_by(l_cls.id.desc())
+                        .first()
+                    )
+                    if log_row and log_row.status == "correct":
+                        status_lbl, tone = "Won", "reliable"
+                    elif log_row and log_row.status == "incorrect":
+                        status_lbl, tone = "Lost", "loss"
+                    else:
+                        status_lbl, tone = "Finished", "finished"
+                else:
+                    log_row = session.query(l_cls).filter(l_cls.match_id == m_obj.id).first()
+                    if log_row:
+                        status_lbl, tone = "Pending", "neutral"
+
+            out.append({
+                **p,
+                "score_txt": score_txt,
+                "result_label": status_lbl,
+                "result_tone": tone,
+            })
+        return out
+    finally:
+        session.close()
+
+
+@st.fragment
+def _dashboard_workspace_fragment():
+    user_ctx = get_current_user_plan()
+    if not user_ctx["logged_in"]:
+        st.subheader("Your Dashboard")
+        _render_signin_gate_card(action_label="open your personal Dashboard & Token Ledger", key_suffix="dash")
+        return
+
+    dash = get_user_dashboard_data(user_ctx["email"])
+    if not dash:
+        st.warning("Could not load dashboard profile right now.")
+        return
+
+    prof = dash["profile"]
+    u_init = email_initials(prof["email"])
+    av_lg = render_initials_circle_html(u_init, variant="user", size=48)
+    plan_badge = _badge_html(dash["plan_name"], "value" if dash["plan"] in ("pro", "vault", "premium") else "reliable")
+    tok_num_txt = "∞ Unlimited" if dash["unlimited"] else f"{dash['token_balance']} tokens"
+    coin_svg = render_token_coin_svg(size=18, tone="empty" if dash["out_of_tokens"] else ("low" if dash["low_tokens"] else "ok"))
+
+    st.markdown(
+        f"""
+        <div class="card card-featured { _page_enter_class('dashboard') }" style="--stagger-i:0;">
+            <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0.9rem;">
+                <div style="display:flex;align-items:center;gap:0.9rem;">
+                    {av_lg}
+                    <div>
+                        <div class="card-meta" style="margin-bottom:0.1rem;">Member since {prof['member_since']} · {prof['auth_provider']}</div>
+                        <div class="card-title" style="margin-bottom:0.12rem;">{prof['display_name']}</div>
+                        <div class="card-meta" style="margin-bottom:0;">{prof['email']} {plan_badge}</div>
+                    </div>
+                </div>
+                <div style="display:inline-flex;align-items:center;gap:0.45rem;background:#0F1713;border:1px solid #223229;border-radius:999px;padding:0.4rem 0.8rem;">
+                    {coin_svg}
+                    <strong style="font-family:'Sora','Inter',sans-serif;font-size:1rem;">{tok_num_txt}</strong>
+                </div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    if dash["out_of_tokens"]:
+        st.markdown(
+            f'<div class="caution-banner"><strong>0 tokens remaining:</strong> '
+            f'Your monthly refill arrives on <strong>{dash["next_refill_label"]}</strong>, or you can buy a Test Mode token pack / upgrade right now. '
+            f'Tokens unlock analysis only — they never promise winnings.</div>',
+            unsafe_allow_html=True,
+        )
+        c_emp1, c_emp2 = st.columns(2)
+        with c_emp1:
+            if st.button("Get More Tokens", type="primary", use_container_width=True, key="dash_zero_get_btn"):
+                open_plans_popup()
+        with c_emp2:
+            st.caption(f"Next automatic monthly refill: **{dash['next_refill_label']}**")
+    elif dash["low_tokens"]:
+        st.markdown(
+            f'<div class="caution-banner"><strong>Gentle low-balance warning:</strong> '
+            f'You only have <strong>{dash["token_balance"]} token(s)</strong> left before your {dash["next_refill_label"]} refill. '
+            f'Tokens unlock analysis only — they never promise winnings.</div>',
+            unsafe_allow_html=True,
+        )
+
+    renewal_txt = dash["period_end_label"] or f"Monthly Free refill on {dash['next_refill_label']}"
+    d1, d2, d3 = st.columns(3)
+    with d1:
+        st.markdown(
+            render_kpi_card_html(
+                "Current Plan",
+                dash["plan_name"],
+                delta_text=str(dash["status"]).replace("_", " ").title(),
+                delta_tone="up" if dash["status"] == "active" else "neutral",
+                subtext=f"Renewal / Expiry: {renewal_txt}",
+                stagger_idx=0,
+            ),
+            unsafe_allow_html=True,
+        )
+    with d2:
+        bal_val = "Unlimited" if dash["unlimited"] else count_up_span(float(dash["token_balance"]), decimals=0)
+        st.markdown(
+            render_kpi_card_html(
+                "Token Balance",
+                bal_val,
+                delta_text="Monthly refill",
+                delta_tone="neutral",
+                subtext=f"Next refill: {dash['next_refill_label']}",
+                stagger_idx=1,
+            ),
+            unsafe_allow_html=True,
+        )
+    with d3:
+        st.markdown(
+            render_kpi_card_html(
+                "Tokens Spent",
+                count_up_span(float(dash["tokens_used_total"]), decimals=0),
+                delta_text="Append-only ledger",
+                delta_tone="neutral",
+                subtext=f"{len(dash['unlocked_picks'])} match(es) unlocked",
+                stagger_idx=2,
+            ),
+            unsafe_allow_html=True,
+        )
+
+    dm1, dm2, dm3 = st.columns(3)
+    with dm1:
+        if st.button("Manage Plan / Buy Tokens", type="primary", use_container_width=True, key="dash_manage_btn"):
+            open_plans_popup()
+    with dm2:
+        st.button("Billing Details", use_container_width=True, key="dash_go_acct_btn", on_click=_nav_to, args=("Account", "account"))
+    with dm3:
+        st.button("Today's Picks", use_container_width=True, key="dash_go_picks_btn", on_click=_nav_to, args=("Picks", "picks"))
+
+    st.markdown("#### Token Balance & Usage")
+    if dash["usage_chart"]:
+        st.markdown('<div class="chart-slot" style="min-height:250px;">', unsafe_allow_html=True)
+        st.plotly_chart(_cached_token_usage_fig(json.dumps(dash["usage_chart"])), use_container_width=True)
+        st.markdown('</div>', unsafe_allow_html=True)
+    else:
+        st.markdown(
+            render_empty_state_html("history", "No token activity yet", "Your starter tokens, monthly refills, and match unlocks plot here automatically."),
+            unsafe_allow_html=True,
+        )
+
+    st.markdown("#### Token History (Append-Only Ledger)")
+    if dash["ledger_history"]:
+        hist_df = pd.DataFrame([
+            {
+                "Date (UTC)": h["date"],
+                "Activity": h["reason"],
+                "Amount": f"{h['amount']:+d}",
+                "Balance After": h["balance_after"],
+            }
+            for h in dash["ledger_history"][:25]
+        ])
+        st.dataframe(hist_df, use_container_width=True, hide_index=True)
+    else:
+        st.caption("No token ledger rows recorded yet.")
+
+    st.markdown("#### My Saved & Unlocked Picks")
+    db_path = get_db_path()
+    resolved_picks = _resolve_saved_pick_results(db_path, json.dumps(dash["unlocked_picks"]), _db_mtime_sig(db_path))
+    if resolved_picks:
+        for rp in resolved_picks[:15]:
+            r_badge = _badge_html(rp["result_label"], rp["result_tone"])
+            cost_lbl = f"{rp['tokens_spent']} token" if rp["tokens_spent"] else "0 tokens"
+            pick_sub = f"{rp['pick_label']} · " if rp.get("pick_label") else ""
+            st.markdown(
+                f"""
+                <div class="history-row">
+                    <div class="history-main">
+                        <div class="history-match">{rp['match_label']}</div>
+                        <div class="history-sub">{rp.get('match_date', '')} · {rp['sport']} · {pick_sub}Spent: {cost_lbl}</div>
+                    </div>
+                    <div class="history-right">
+                        <span class="history-odds">{rp['score_txt']}</span>
+                        {r_badge}
+                    </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+    else:
+        st.markdown(
+            render_empty_state_html(
+                "picks",
+                "No unlocked predictions yet",
+                "When you unlock a match on Picks or Match Predictor, it is saved here permanently (0 extra tokens to view again).",
+            ),
+            unsafe_allow_html=True,
+        )
+
+    with st.expander("Notification Settings", expanded=False):
+        tg_state = load_telegram_state()
+        cur_enabled = bool(tg_state.get("enabled", True))
+        c_n1, c_n2, c_n3 = st.columns(3)
+        with c_n1:
+            daily_picks_on = st.toggle("Daily Top Picks (08:00 WAT)", value=cur_enabled, key="dash_notif_morning")
+        with c_n2:
+            evening_recap_on = st.toggle("Evening Results Recap (22:30 WAT)", value=cur_enabled, key="dash_notif_evening")
+        with c_n3:
+            live_alerts_on = st.toggle("Live Score Alerts", value=st.session_state.get("notif_live_pref", False), key="dash_notif_live")
+            st.session_state["notif_live_pref"] = live_alerts_on
+        if not is_online_readonly() and (daily_picks_on != cur_enabled or evening_recap_on != cur_enabled):
+            if st.button("Save Notification Settings", type="primary", key="dash_save_notif_btn"):
+                set_telegram_enabled(bool(daily_picks_on or evening_recap_on))
+                st.success("Notification preferences saved cleanly.")
+
+    with st.expander("Delete My Account & Data (Privacy / NDPA)"):
+        st.caption("Permanently erases your profile, token ledger, and saved picks from OddVault.")
+        confirm_dash_del = st.text_input("Type DELETE to confirm", key="dash_delete_confirm_input")
+        if st.button("Delete My Account Permanently", key="dash_delete_acct_btn"):
+            if confirm_dash_del.strip() == "DELETE":
+                delete_user_account(prof["email"])
+                _invalidate_user_plan_cache()
+                if user_ctx.get("is_dev_test"):
+                    st.session_state.pop("dev_test_user_active", None)
+                st.success("Your OddVault account, token ledger, and saved picks have been permanently deleted.")
+                if not user_ctx.get("is_dev_test"):
+                    st.logout()
+                else:
+                    st.rerun(scope="app")
+            else:
+                st.warning("Please type DELETE exactly to confirm.")
+
+
+def render_dashboard_page():
+    _dashboard_workspace_fragment()
+
+
+# ============================================================
+# PAGE 6: ACCOUNT & TEST-MODE BILLING
 # ============================================================
 def render_account_page():
     user_ctx = get_current_user_plan()
@@ -3049,15 +3917,9 @@ def render_account_page():
     # Quick actions row
     qa1, qa2, qa3 = st.columns(3)
     with qa1:
-        if st.button("Today's Picks", use_container_width=True, key="qa_picks"):
-            st.session_state["active_page"] = "Picks"
-            st.query_params["page"] = "picks"
-            st.rerun()
+        st.button("Open Dashboard", use_container_width=True, key="qa_dash", on_click=_nav_to, args=("Dashboard", "dashboard"))
     with qa2:
-        if st.button("Match Predictor", use_container_width=True, key="qa_match"):
-            st.session_state["active_page"] = "Match"
-            st.query_params["page"] = "match"
-            st.rerun()
+        st.button("Match Predictor", use_container_width=True, key="qa_match", on_click=_nav_to, args=("Match", "match"))
     with qa3:
         if st.button("Manage Subscription", type="primary", use_container_width=True, key="qa_manage_sub"):
             open_plans_popup()
@@ -3140,6 +4002,7 @@ def render_account_page():
             if st.button("Continue as test user", use_container_width=True, key="acct_dev_test_login_btn"):
                 get_or_create_dev_test_user()
                 st.session_state["dev_test_user_active"] = True
+                _invalidate_user_plan_cache()
                 st.rerun()
     else:
         user = user_ctx["user"]
@@ -3167,13 +4030,24 @@ def render_account_page():
             )
             dt1, dt2 = st.columns(2)
             with dt1:
-                if st.button("Use Free Plan", disabled=(eff_plan == "free"), use_container_width=True, key="acct_dev_free_btn"):
-                    set_dev_test_user_plan("free")
-                    st.rerun()
+                st.button(
+                    "Use Free Plan",
+                    disabled=(eff_plan == "free"),
+                    use_container_width=True,
+                    key="acct_dev_free_btn",
+                    on_click=_set_dev_plan,
+                    args=("free",),
+                )
             with dt2:
-                if st.button("Use Premium Plan", type="primary", disabled=(eff_plan != "free"), use_container_width=True, key="acct_dev_prem_btn"):
-                    set_dev_test_user_plan("premium")
-                    st.rerun()
+                st.button(
+                    "Use Premium Plan",
+                    type="primary",
+                    disabled=(eff_plan != "free"),
+                    use_container_width=True,
+                    key="acct_dev_prem_btn",
+                    on_click=_set_dev_plan,
+                    args=("premium",),
+                )
 
         if user.status == "past_due" and user.grace_until:
             st.markdown(
@@ -3261,6 +4135,7 @@ def render_account_page():
                     st.warning(c_res.get("error") or "Could not cancel subscription.")
 
         if st.button("Log out", key="logout_btn"):
+            _invalidate_user_plan_cache()
             if user_ctx.get("is_dev_test"):
                 st.session_state.pop("dev_test_user_active", None)
                 st.rerun()
@@ -3273,8 +4148,13 @@ def render_account_page():
             if st.button("Delete My Account Permanently", key="delete_acct_btn"):
                 if confirm_del.strip() == "DELETE":
                     delete_user_account(user.email)
+                    _invalidate_user_plan_cache()
                     st.success("Your OddVault account data has been deleted.")
-                    st.logout()
+                    if user_ctx.get("is_dev_test"):
+                        st.session_state.pop("dev_test_user_active", None)
+                        st.rerun()
+                    else:
+                        st.logout()
                 else:
                     st.warning("Please type DELETE exactly to confirm.")
 
@@ -3351,8 +4231,9 @@ def render_admin_page():
 # MAIN
 # ============================================================
 def main():
+    _invalidate_user_plan_cache()
     db_path = get_db_path()
-    init_db(db_path)
+    _ensure_app_db_initialized(db_path)
 
     page = render_top_nav()
     if page == "Picks":
@@ -3361,6 +4242,8 @@ def main():
         render_match_page()
     elif page == "Results":
         render_results_page()
+    elif page == "Dashboard":
+        render_dashboard_page()
     elif page == "Account":
         render_account_page()
     elif page == "Legal":

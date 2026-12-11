@@ -10,7 +10,44 @@ BILLING_TEST_MODE: bool = True
 
 # Token and daily limit settings
 FREE_STARTER_TOKENS: int = 5
+FREE_MONTHLY_TOKENS: int = FREE_STARTER_TOKENS
+TOKEN_REFILL_INTERVAL_DAYS: int = 30
+LOW_TOKEN_WARNING_THRESHOLD: int = 2
 FREE_DAILY_PICK_LIMIT: int = 3
+
+# Token costs (server-enforced; already-unlocked items always cost 0)
+TOKEN_COSTS: Dict[str, int] = {
+    "match_analysis": 1,
+    "premium_pick": 1,
+}
+
+# One-off extra token packs (TEST MODE ONLY via Paystack)
+TOKEN_PACKS: Dict[str, Dict] = {
+    "pack_20": {
+        "key": "pack_20",
+        "name": "20 Token Pack",
+        "tokens": 20,
+        "price_usd": 4,
+        "badge": "Quick Top-Up",
+        "description": "20 extra analysis tokens (never expire on monthly refill)",
+    },
+    "pack_60": {
+        "key": "pack_60",
+        "name": "60 Token Pack",
+        "tokens": 60,
+        "price_usd": 10,
+        "badge": "Best Value Pack",
+        "description": "60 extra analysis tokens for busy matchweeks",
+    },
+    "pack_150": {
+        "key": "pack_150",
+        "name": "150 Token Pack",
+        "tokens": 150,
+        "price_usd": 20,
+        "badge": "Power Pack",
+        "description": "150 extra analysis tokens across Football, NBA & NFL",
+    },
+}
 
 # Base USD prices (converted cleanly to NGN for Paystack Nigeria Test Checkout)
 PREMIUM_PRICE_NGN: int = 9600
@@ -24,6 +61,8 @@ LOGIN_MAX_ATTEMPTS: int = 5
 LOGIN_WINDOW_SECONDS: int = 300
 ACTION_MAX_ATTEMPTS: int = 10
 ACTION_WINDOW_SECONDS: int = 60
+TOKEN_ACTION_MAX_ATTEMPTS: int = 25
+TOKEN_ACTION_WINDOW_SECONDS: int = 60
 
 # Configurable display / checkout currency conversion rates relative to USD
 CURRENCY_RATES: Dict[str, Dict] = {

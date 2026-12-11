@@ -1,20 +1,21 @@
-"""Minimal SQLAlchemy models for OddVault user accounts and Paystack webhook idempotency.
+"""Minimal SQLAlchemy models for OddVault user accounts, append-only token ledger, and Paystack webhooks.
 
 Stored separately from sports data (data/matches.db and data/snapshot.db) so personal data
 never leaks into the public read-only snapshot.
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import os
 from typing import Optional
 
-from sqlalchemy import Column, DateTime, Integer, String, Text, create_engine, inspect, text
+from sqlalchemy import Column, DateTime, Integer, String, Text, UniqueConstraint, create_engine, inspect, text
 from sqlalchemy.orm import declarative_base, sessionmaker
 
-from src.core.billing_config import FREE_STARTER_TOKENS
+from src.core.billing_config import FREE_STARTER_TOKENS, TOKEN_REFILL_INTERVAL_DAYS
 from src.core.settings import reload_settings
 
 BillingBase = declarative_base()
+_ENSURED_BILLING_PATHS = {}
 
 
 def utcnow_naive() -> datetime:
@@ -29,11 +30,13 @@ class UserAccount(BillingBase):
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     email = Column(String(255), nullable=False, unique=True, index=True)
+    display_name = Column(String(120))
     auth_provider = Column(String(30), nullable=False, default="google")
     plan = Column(String(20), nullable=False, default="free")       # free | starter | pro | vault | premium
     status = Column(String(30), nullable=False, default="free")     # free | active | past_due | cancelled
     token_balance = Column(Integer, nullable=False, default=FREE_STARTER_TOKENS)
     tokens_used_total = Column(Integer, nullable=False, default=0)
+    token_refill_at = Column(DateTime)
     unlocked_matches_json = Column(Text, default="[]")
     terms_accepted_at = Column(DateTime)
     current_period_start = Column(DateTime)
@@ -45,6 +48,44 @@ class UserAccount(BillingBase):
     last_tx_reference = Column(String(120))
     created_at = Column(DateTime, default=utcnow_naive)
     updated_at = Column(DateTime, default=utcnow_naive, onupdate=utcnow_naive)
+
+
+class TokenLedger(BillingBase):
+    """Append-only token ledger: every grant, monthly refill, pack purchase, spend, and refund is a row."""
+
+    __tablename__ = "token_ledger"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_email = Column(String(255), nullable=False, index=True)
+    entry_type = Column(String(40), nullable=False)  # grant_starter | monthly_refill | plan_upgrade | pack_purchase | spend | refund | plan_expiry
+    amount = Column(Integer, nullable=False)          # +credits or -debits
+    balance_after = Column(Integer, nullable=False)   # snapshot after applying row (never < 0)
+    reason = Column(String(255), nullable=False)
+    match_key = Column(String(200), index=True)
+    idempotency_key = Column(String(220), unique=True, index=True)
+    created_at = Column(DateTime, default=utcnow_naive, index=True)
+
+
+class UnlockedPick(BillingBase):
+    """Server record of analyses/picks unlocked by a user so re-viewing never charges twice."""
+
+    __tablename__ = "unlocked_picks"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_email = Column(String(255), nullable=False, index=True)
+    match_key = Column(String(200), nullable=False)
+    sport = Column(String(40), nullable=False, default="Football")
+    league = Column(String(80), default="")
+    match_label = Column(String(200), nullable=False, default="")
+    bet_type = Column(String(60), default="")
+    pick_label = Column(String(160), default="")
+    match_date = Column(String(20), default="")
+    tokens_spent = Column(Integer, nullable=False, default=1)
+    unlocked_at = Column(DateTime, default=utcnow_naive)
+
+    __table_args__ = (
+        UniqueConstraint("user_email", "match_key", name="uq_user_unlocked_match"),
+    )
 
 
 class WebhookEventLog(BillingBase):
@@ -75,16 +116,48 @@ def _normalize_db_url(db_url_or_path: Optional[str] = None) -> str:
     return url
 
 
+def _sqlite_fs_path(url: str) -> Optional[str]:
+    if url.startswith("sqlite:///"):
+        return os.path.abspath(url[len("sqlite:///"):])
+    return None
+
+
 def get_billing_engine(db_url_or_path: Optional[str] = None):
     url = _normalize_db_url(db_url_or_path)
     connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
     return create_engine(url, echo=False, connect_args=connect_args)
 
 
+def _needs_billing_schema_check(url: str) -> bool:
+    fs_p = _sqlite_fs_path(url)
+    if not fs_p or not os.path.exists(fs_p):
+        if fs_p:
+            _ENSURED_BILLING_PATHS.pop(fs_p, None)
+        return True
+    try:
+        st_info = os.stat(fs_p)
+    except OSError:
+        return True
+    if st_info.st_size == 0:
+        _ENSURED_BILLING_PATHS.pop(fs_p, None)
+        return True
+    return _ENSURED_BILLING_PATHS.get(fs_p) != st_info.st_ino
+
+
+def _mark_billing_schema_ensured(url: str):
+    fs_p = _sqlite_fs_path(url)
+    if fs_p and os.path.exists(fs_p):
+        try:
+            _ENSURED_BILLING_PATHS[fs_p] = os.stat(fs_p).st_ino
+        except OSError:
+            pass
+
+
 def init_billing_db(db_url_or_path: Optional[str] = None):
+    url = _normalize_db_url(db_url_or_path)
     engine = get_billing_engine(db_url_or_path)
     BillingBase.metadata.create_all(engine)
-    # Safe column migration for existing local billing.db files
+    # Safe column & ledger backfill migration for existing local billing.db files
     insp = inspect(engine)
     if insp.has_table("users"):
         existing_cols = {c["name"] for c in insp.get_columns("users")}
@@ -95,14 +168,52 @@ def init_billing_db(db_url_or_path: Optional[str] = None):
             alters.append("ALTER TABLE users ADD COLUMN tokens_used_total INTEGER NOT NULL DEFAULT 0")
         if "unlocked_matches_json" not in existing_cols:
             alters.append("ALTER TABLE users ADD COLUMN unlocked_matches_json TEXT DEFAULT '[]'")
+        if "display_name" not in existing_cols:
+            alters.append("ALTER TABLE users ADD COLUMN display_name VARCHAR(120)")
+        if "token_refill_at" not in existing_cols:
+            alters.append("ALTER TABLE users ADD COLUMN token_refill_at DATETIME")
         if alters:
             with engine.begin() as conn:
                 for sql in alters:
                     conn.execute(text(sql))
+
+    # Backfill initial ledger row for any pre-existing user that has no ledger entries yet
+    Session = sessionmaker(bind=engine)
+    sess = Session()
+    try:
+        users = sess.query(UserAccount).all()
+        now = utcnow_naive()
+        changed = False
+        for u in users:
+            if u.token_refill_at is None:
+                u.token_refill_at = now + timedelta(days=TOKEN_REFILL_INTERVAL_DAYS)
+                changed = True
+            has_ledger = sess.query(TokenLedger.id).filter(TokenLedger.user_email == u.email).first()
+            if not has_ledger:
+                bal = max(0, int(u.token_balance or 0))
+                sess.add(TokenLedger(
+                    user_email=u.email,
+                    entry_type="grant_starter",
+                    amount=bal,
+                    balance_after=bal,
+                    reason="Account starter token balance",
+                    idempotency_key=f"starter:{u.email}",
+                    created_at=u.created_at or now,
+                ))
+                changed = True
+        if changed:
+            sess.commit()
+    finally:
+        sess.close()
+
+    _mark_billing_schema_ensured(url)
     return engine
 
 
 def get_billing_session(db_url_or_path: Optional[str] = None):
+    url = _normalize_db_url(db_url_or_path)
+    if _needs_billing_schema_check(url):
+        init_billing_db(db_url_or_path)
     engine = get_billing_engine(db_url_or_path)
     Session = sessionmaker(bind=engine)
     return Session()

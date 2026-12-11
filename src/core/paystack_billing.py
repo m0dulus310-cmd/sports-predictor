@@ -9,26 +9,37 @@ from datetime import datetime, timedelta
 import hashlib
 import hmac
 import json
+import os
 import secrets
 from typing import Callable, Dict, List, Optional
 
 import requests
+from sqlalchemy import func
 
 from src.core.billing_config import (
     BILLING_PERIOD_DAYS,
     BILLING_TEST_MODE,
     FREE_DAILY_PICK_LIMIT,
+    FREE_MONTHLY_TOKENS,
     FREE_STARTER_TOKENS,
     GRACE_PERIOD_DAYS,
+    LOW_TOKEN_WARNING_THRESHOLD,
     PAID_TIERS,
     PREMIUM_CURRENCY,
     TIER_CONFIGS,
+    TOKEN_ACTION_MAX_ATTEMPTS,
+    TOKEN_ACTION_WINDOW_SECONDS,
+    TOKEN_COSTS,
+    TOKEN_PACKS,
+    TOKEN_REFILL_INTERVAL_DAYS,
     usd_to_ngn_kobo,
 )
 from src.core.daily_log import sanitize_secrets
-from src.core.security import assert_test_mode_key, validate_email, validate_url_https
+from src.core.security import RateLimiter, assert_test_mode_key, validate_email, validate_url_https
 from src.core.settings import reload_settings
 from src.db.billing_models import (
+    TokenLedger,
+    UnlockedPick,
     UserAccount,
     WebhookEventLog,
     get_billing_session,
@@ -39,6 +50,130 @@ from src.db.billing_models import (
 PAYSTACK_API_BASE = "https://api.paystack.co"
 DEV_TEST_USER_EMAIL = "dev-test-user@localhost.local"
 DEV_TEST_AUTH_PROVIDER = "dev_test_local"
+_DEFAULT_LIMITER_MEM: Dict[str, RateLimiter] = {}
+
+
+def _token_rate_limiter(db_url: Optional[str] = None) -> RateLimiter:
+    """Keep test temp DB rate limits isolated from workspace data/rate_limits.json."""
+    key = db_url or "__default__"
+    if db_url:
+        lim = _DEFAULT_LIMITER_MEM.get(key)
+        if lim is None:
+            lim = RateLimiter(
+                max_attempts=TOKEN_ACTION_MAX_ATTEMPTS,
+                window_seconds=TOKEN_ACTION_WINDOW_SECONDS,
+                state_file=None,
+            )
+            _DEFAULT_LIMITER_MEM[key] = lim
+        return lim
+    return RateLimiter(
+        max_attempts=TOKEN_ACTION_MAX_ATTEMPTS,
+        window_seconds=TOKEN_ACTION_WINDOW_SECONDS,
+    )
+
+
+def _begin_immediate(session) -> None:
+    """Acquire an atomic SQLite write lock before checking balance and writing ledger rows."""
+    try:
+        bind = session.get_bind()
+        if bind is not None and getattr(bind.dialect, "name", "") == "sqlite":
+            session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    except Exception:
+        pass
+
+
+def get_ledger_balance(session, clean_email: str) -> int:
+    """Authoritative server-side token balance computed by summing append-only TokenLedger rows."""
+    total = (
+        session.query(func.coalesce(func.sum(TokenLedger.amount), 0))
+        .filter(TokenLedger.user_email == clean_email)
+        .scalar()
+    )
+    return max(0, int(total or 0))
+
+
+def _append_ledger_entry(
+    session,
+    user: UserAccount,
+    entry_type: str,
+    amount: int,
+    reason: str,
+    match_key: Optional[str] = None,
+    idempotency_key: Optional[str] = None,
+    now: Optional[datetime] = None,
+):
+    """Append an immutable ledger entry inside the active transaction and sync cached balance."""
+    if idempotency_key:
+        existing = (
+            session.query(TokenLedger)
+            .filter(TokenLedger.idempotency_key == idempotency_key)
+            .first()
+        )
+        if existing:
+            return existing, False
+
+    cur_bal = get_ledger_balance(session, user.email)
+    new_bal = cur_bal + int(amount)
+    if new_bal < 0:
+        raise ValueError("Insufficient tokens: token balance cannot go below 0.")
+
+    row = TokenLedger(
+        user_email=user.email,
+        entry_type=entry_type,
+        amount=int(amount),
+        balance_after=new_bal,
+        reason=str(reason)[:255],
+        match_key=match_key,
+        idempotency_key=idempotency_key,
+        created_at=now or utcnow_naive(),
+    )
+    session.add(row)
+    user.token_balance = new_bal
+    session.flush()
+    return row, True
+
+
+def _apply_monthly_refill_in_session(session, user: UserAccount, now: datetime) -> int:
+    """Refill monthly token allowance once per 30-day cycle without wiping purchased token packs."""
+    if user.token_refill_at is None:
+        user.token_refill_at = now + timedelta(days=TOKEN_REFILL_INTERVAL_DAYS)
+        return 0
+    if now < user.token_refill_at:
+        return 0
+
+    eff = get_effective_plan(user, now=now)
+    caps = get_tier_capabilities(eff)
+    # Advance cycle anchor forward cleanly past now
+    refill_at = user.token_refill_at
+    while refill_at <= now:
+        refill_at = refill_at + timedelta(days=TOKEN_REFILL_INTERVAL_DAYS)
+    user.token_refill_at = refill_at
+
+    if caps.get("unlimited"):
+        return 0
+
+    monthly_allowance = int(caps.get("tokens") or FREE_MONTHLY_TOKENS)
+    cur_bal = get_ledger_balance(session, user.email)
+    pack_credits = int(
+        session.query(func.coalesce(func.sum(TokenLedger.amount), 0))
+        .filter(TokenLedger.user_email == user.email, TokenLedger.entry_type == "pack_purchase")
+        .scalar()
+        or 0
+    )
+    est_plan_remaining = max(0, cur_bal - max(0, pack_credits))
+    grant = max(0, monthly_allowance - est_plan_remaining)
+    if grant > 0:
+        cycle_tag = refill_at.strftime("%Y%m%d")
+        _append_ledger_entry(
+            session,
+            user,
+            entry_type="monthly_refill",
+            amount=grant,
+            reason=f"{caps['name']} monthly token refill ({monthly_allowance} allowance)",
+            idempotency_key=f"refill:{user.email}:{cycle_tag}",
+            now=now,
+        )
+    return grant
 
 
 def get_or_create_dev_test_user(db_url: Optional[str] = None) -> UserAccount:
@@ -51,19 +186,34 @@ def get_or_create_dev_test_user(db_url: Optional[str] = None) -> UserAccount:
         if not user:
             user = UserAccount(
                 email=DEV_TEST_USER_EMAIL,
+                display_name="Developer Test User",
                 auth_provider=DEV_TEST_AUTH_PROVIDER,
                 plan="free",
                 status="free",
-                token_balance=FREE_STARTER_TOKENS,
+                token_balance=FREE_MONTHLY_TOKENS,
                 tokens_used_total=0,
+                token_refill_at=now + timedelta(days=TOKEN_REFILL_INTERVAL_DAYS),
                 unlocked_matches_json="[]",
                 terms_accepted_at=now,
             )
             session.add(user)
+            session.flush()
+            _append_ledger_entry(
+                session,
+                user,
+                entry_type="grant_starter",
+                amount=FREE_MONTHLY_TOKENS,
+                reason="Free starter tokens (local developer test user)",
+                idempotency_key=f"starter:{DEV_TEST_USER_EMAIL}",
+                now=now,
+            )
             session.commit()
             session.refresh(user)
-        elif user.auth_provider != DEV_TEST_AUTH_PROVIDER:
+        elif user.auth_provider != DEV_TEST_AUTH_PROVIDER or user.token_refill_at is None:
             user.auth_provider = DEV_TEST_AUTH_PROVIDER
+            user.display_name = user.display_name or "Developer Test User"
+            if user.token_refill_at is None:
+                user.token_refill_at = now + timedelta(days=TOKEN_REFILL_INTERVAL_DAYS)
             session.commit()
             session.refresh(user)
         session.expunge(user)
@@ -80,30 +230,65 @@ def set_dev_test_user_plan(mode: str = "free", db_url: Optional[str] = None) -> 
     init_billing_db(db_url)
     session = get_billing_session(db_url)
     try:
+        _begin_immediate(session)
         user = session.query(UserAccount).filter(UserAccount.email == DEV_TEST_USER_EMAIL).first()
         now = utcnow_naive()
         if not user:
             user = UserAccount(
                 email=DEV_TEST_USER_EMAIL,
+                display_name="Developer Test User",
                 auth_provider=DEV_TEST_AUTH_PROVIDER,
+                token_balance=FREE_MONTHLY_TOKENS,
+                token_refill_at=now + timedelta(days=TOKEN_REFILL_INTERVAL_DAYS),
                 unlocked_matches_json="[]",
                 tokens_used_total=0,
                 terms_accepted_at=now,
             )
             session.add(user)
+            session.flush()
+            _append_ledger_entry(
+                session,
+                user,
+                entry_type="grant_starter",
+                amount=FREE_MONTHLY_TOKENS,
+                reason="Free starter tokens (local developer test user)",
+                idempotency_key=f"starter:{DEV_TEST_USER_EMAIL}",
+                now=now,
+            )
         user.auth_provider = DEV_TEST_AUTH_PROVIDER
+        user.display_name = user.display_name or "Developer Test User"
+        if user.token_refill_at is None:
+            user.token_refill_at = now + timedelta(days=TOKEN_REFILL_INTERVAL_DAYS)
+        cur_bal = get_ledger_balance(session, DEV_TEST_USER_EMAIL)
         if target == "premium":
             user.plan = "vault"
             user.status = "active"
             user.current_period_start = now
             user.current_period_end = now + timedelta(days=BILLING_PERIOD_DAYS)
             user.grace_until = None
+            _append_ledger_entry(
+                session,
+                user,
+                entry_type="plan_upgrade",
+                amount=0,
+                reason="Local dev toggle: Vault Unlimited view enabled",
+                now=now,
+            )
         else:
             user.plan = "free"
             user.status = "free"
-            user.token_balance = FREE_STARTER_TOKENS
             user.current_period_end = None
             user.grace_until = None
+            delta = FREE_MONTHLY_TOKENS - cur_bal
+            if delta != 0:
+                _append_ledger_entry(
+                    session,
+                    user,
+                    entry_type="monthly_refill" if delta > 0 else "plan_expiry",
+                    amount=delta,
+                    reason="Local dev toggle: reset to Free monthly allowance",
+                    now=now,
+                )
         session.commit()
         session.refresh(user)
         session.expunge(user)
@@ -139,6 +324,7 @@ def get_or_create_user(
     email: str,
     auth_provider: str = "google",
     accept_terms: bool = False,
+    display_name: Optional[str] = None,
     db_url: Optional[str] = None,
 ) -> UserAccount:
     """Fetch existing user by email or create a minimal account record with 5 free starter tokens."""
@@ -148,24 +334,48 @@ def get_or_create_user(
     try:
         user = session.query(UserAccount).filter(UserAccount.email == clean_email).first()
         now = utcnow_naive()
+        fallback_name = clean_email.split("@", 1)[0].replace(".", " ").title()[:80]
+        clean_name = (str(display_name).strip()[:120] if display_name else None)
         if not user:
             user = UserAccount(
                 email=clean_email,
+                display_name=clean_name or fallback_name,
                 auth_provider=auth_provider,
                 plan="free",
                 status="free",
-                token_balance=FREE_STARTER_TOKENS,
+                token_balance=FREE_MONTHLY_TOKENS,
                 tokens_used_total=0,
+                token_refill_at=now + timedelta(days=TOKEN_REFILL_INTERVAL_DAYS),
                 unlocked_matches_json="[]",
                 terms_accepted_at=now if accept_terms else None,
             )
             session.add(user)
+            session.flush()
+            _append_ledger_entry(
+                session,
+                user,
+                entry_type="grant_starter",
+                amount=FREE_MONTHLY_TOKENS,
+                reason=f"Free monthly starter allowance ({FREE_MONTHLY_TOKENS} tokens)",
+                idempotency_key=f"starter:{clean_email}",
+                now=now,
+            )
             session.commit()
             session.refresh(user)
-        elif accept_terms and user.terms_accepted_at is None:
-            user.terms_accepted_at = now
-            session.commit()
-            session.refresh(user)
+        else:
+            dirty = False
+            if accept_terms and user.terms_accepted_at is None:
+                user.terms_accepted_at = now
+                dirty = True
+            if clean_name and not user.display_name:
+                user.display_name = clean_name
+                dirty = True
+            if user.token_refill_at is None:
+                user.token_refill_at = now + timedelta(days=TOKEN_REFILL_INTERVAL_DAYS)
+                dirty = True
+            if dirty:
+                session.commit()
+                session.refresh(user)
         session.expunge(user)
         return user
     finally:
@@ -177,7 +387,7 @@ def accept_user_terms(email: str, db_url: Optional[str] = None) -> UserAccount:
 
 
 def delete_user_account(email: str, db_url: Optional[str] = None) -> bool:
-    """Delete a user's personal account data cleanly (Nigeria NDPA right to erasure)."""
+    """Delete a user's personal account, unlocked picks, and token ledger (Nigeria NDPA right to erasure)."""
     clean_email = validate_email(email)
     init_billing_db(db_url)
     session = get_billing_session(db_url)
@@ -185,6 +395,8 @@ def delete_user_account(email: str, db_url: Optional[str] = None) -> bool:
         user = session.query(UserAccount).filter(UserAccount.email == clean_email).first()
         if not user:
             return False
+        session.query(UnlockedPick).filter(UnlockedPick.user_email == clean_email).delete(synchronize_session=False)
+        session.query(TokenLedger).filter(TokenLedger.user_email == clean_email).delete(synchronize_session=False)
         session.delete(user)
         session.commit()
         return True
@@ -219,20 +431,41 @@ def get_effective_plan(user: Optional[UserAccount], now: Optional[datetime] = No
 
 
 def sync_user_expiry(email: str, db_url: Optional[str] = None, now: Optional[datetime] = None) -> Optional[UserAccount]:
-    """Downgrade an expired or grace-lapsed paid user to 'free' in the database."""
+    """Downgrade expired paid accounts, apply due monthly token refills, and sync ledger balance."""
     clean_email = validate_email(email)
     init_billing_db(db_url)
     session = get_billing_session(db_url)
+    now = now or utcnow_naive()
     try:
+        _begin_immediate(session)
         user = session.query(UserAccount).filter(UserAccount.email == clean_email).first()
         if not user:
             return None
+        dirty = False
         eff = get_effective_plan(user, now=now)
         if user.plan in PAID_AND_LEGACY_TIERS and eff == "free":
             user.plan = "free"
-            user.token_balance = min(int(user.token_balance or 0), 0)
             if user.status in ("active", "past_due"):
                 user.status = "free"
+            cur_bal = get_ledger_balance(session, clean_email)
+            if cur_bal > 0:
+                _append_ledger_entry(
+                    session,
+                    user,
+                    entry_type="plan_expiry",
+                    amount=-cur_bal,
+                    reason="Paid period expired — expired plan tokens cleared",
+                    idempotency_key=f"expiry:{clean_email}:{(user.current_period_end or now).strftime('%Y%m%d%H%M')}",
+                    now=now,
+                )
+            dirty = True
+
+        granted = _apply_monthly_refill_in_session(session, user, now)
+        ledger_bal = get_ledger_balance(session, clean_email)
+        if not get_tier_capabilities(eff).get("unlimited") and int(user.token_balance or 0) != ledger_bal:
+            user.token_balance = ledger_bal
+            dirty = True
+        if granted or dirty or session.dirty:
             session.commit()
             session.refresh(user)
         session.expunge(user)
@@ -258,22 +491,37 @@ def is_match_unlocked(user: Optional[UserAccount], match_key: str) -> bool:
 def consume_prediction_token(
     email: str,
     match_key: str,
+    cost_type: str = "match_analysis",
+    idempotency_key: Optional[str] = None,
+    match_meta: Optional[Dict] = None,
+    enforce_rate_limit: bool = True,
+    limiter: Optional[RateLimiter] = None,
     db_url: Optional[str] = None,
     now: Optional[datetime] = None,
 ) -> Dict:
-    """Spend 1 prediction token the first time a user unlocks a valid match prediction.
+    """Atomically verify & spend server-configured tokens using the append-only TokenLedger.
 
-    - Never double-charges if the user already unlocked `match_key`.
+    - Server computes cost strictly from TOKEN_COSTS[cost_type] (never trusts browser values).
+    - Uses SQLite BEGIN IMMEDIATE so concurrent clicks cannot spend below zero or double-spend.
+    - Idempotent across repeat match_key unlocks or duplicate idempotency_key clicks/refreshes.
     - Never charges Vault / Unlimited accounts.
-    - Returns allowed=False cleanly when token_balance <= 0.
     """
     clean_email = validate_email(email)
+    spend_cost = int(TOKEN_COSTS.get(cost_type, 1))
+    if spend_cost <= 0:
+        spend_cost = 1
+
     init_billing_db(db_url)
     session = get_billing_session(db_url)
     now = now or utcnow_naive()
+    meta = match_meta or {}
+    dedup_key = idempotency_key or f"unlock:{clean_email}:{match_key}"
+
     try:
+        _begin_immediate(session)
         user = session.query(UserAccount).filter(UserAccount.email == clean_email).first()
         if not user:
+            session.rollback()
             return {
                 "allowed": False,
                 "charged": False,
@@ -281,35 +529,111 @@ def consume_prediction_token(
                 "unlimited": False,
                 "remaining_tokens": 0,
                 "plan": "free",
-                "reason": "Please sign in first to get 5 free prediction tokens.",
+                "spend_ledger_id": None,
+                "reason": f"Please sign in first to get {FREE_MONTHLY_TOKENS} free monthly prediction tokens.",
             }
 
         eff = get_effective_plan(user, now=now)
         if user.plan in PAID_AND_LEGACY_TIERS and eff == "free":
             user.plan = "free"
-            user.token_balance = 0
             if user.status in ("active", "past_due"):
                 user.status = "free"
+            cur_bal = get_ledger_balance(session, clean_email)
+            if cur_bal > 0:
+                _append_ledger_entry(
+                    session,
+                    user,
+                    entry_type="plan_expiry",
+                    amount=-cur_bal,
+                    reason="Paid period expired",
+                    idempotency_key=f"expiry:{clean_email}:{(user.current_period_end or now).strftime('%Y%m%d%H%M')}",
+                    now=now,
+                )
 
+        _apply_monthly_refill_in_session(session, user, now)
         caps = get_tier_capabilities(eff)
         is_unlimited = bool(caps.get("unlimited"))
         unlocked = _parse_unlocked_keys(user.unlocked_matches_json)
 
-        if match_key in unlocked:
+        existing_pick = (
+            session.query(UnlockedPick)
+            .filter(UnlockedPick.user_email == clean_email, UnlockedPick.match_key == match_key)
+            .first()
+        )
+        existing_ledger = (
+            session.query(TokenLedger)
+            .filter(TokenLedger.idempotency_key == dedup_key)
+            .first()
+        )
+
+        # Idempotent re-view or duplicate click -> 0 extra tokens charged
+        if existing_pick is not None or existing_ledger is not None or match_key in unlocked:
+            cur_bal = get_ledger_balance(session, clean_email)
+            if existing_pick is None:
+                session.add(
+                    UnlockedPick(
+                        user_email=clean_email,
+                        match_key=match_key,
+                        sport=str(meta.get("sport") or "Football")[:40],
+                        league=str(meta.get("league") or "")[:80],
+                        match_label=str(meta.get("match_label") or match_key)[:200],
+                        bet_type=str(meta.get("bet_type") or "")[:60],
+                        pick_label=str(meta.get("pick_label") or "")[:160],
+                        match_date=str(meta.get("match_date") or "")[:20],
+                        tokens_spent=0,
+                        unlocked_at=now,
+                    )
+                )
             session.commit()
             return {
                 "allowed": True,
                 "charged": False,
                 "already_unlocked": True,
                 "unlimited": is_unlimited,
-                "remaining_tokens": None if is_unlimited else int(user.token_balance or 0),
+                "remaining_tokens": None if is_unlimited else cur_bal,
                 "plan": eff,
+                "next_refill_at": user.token_refill_at,
+                "spend_ledger_id": existing_ledger.id if existing_ledger else None,
                 "reason": None,
             }
+
+        # Apply server-side rate limiting on net-new unlocks
+        if enforce_rate_limit:
+            lim = limiter or _token_rate_limiter(db_url)
+            if not lim.check_and_record(f"token_spend:{clean_email}"):
+                wait_s = lim.remaining_seconds(f"token_spend:{clean_email}")
+                cur_bal = get_ledger_balance(session, clean_email)
+                session.commit()
+                return {
+                    "allowed": False,
+                    "charged": False,
+                    "already_unlocked": False,
+                    "unlimited": is_unlimited,
+                    "rate_limited": True,
+                    "remaining_tokens": None if is_unlimited else cur_bal,
+                    "plan": eff,
+                    "next_refill_at": user.token_refill_at,
+                    "spend_ledger_id": None,
+                    "reason": f"Too many token unlock requests. Please wait {wait_s} second(s) and try again.",
+                }
 
         if is_unlimited:
             unlocked.append(match_key)
             user.unlocked_matches_json = json.dumps(unlocked[-250:])
+            session.add(
+                UnlockedPick(
+                    user_email=clean_email,
+                    match_key=match_key,
+                    sport=str(meta.get("sport") or "Football")[:40],
+                    league=str(meta.get("league") or "")[:80],
+                    match_label=str(meta.get("match_label") or match_key)[:200],
+                    bet_type=str(meta.get("bet_type") or "")[:60],
+                    pick_label=str(meta.get("pick_label") or "")[:160],
+                    match_date=str(meta.get("match_date") or "")[:20],
+                    tokens_spent=0,
+                    unlocked_at=now,
+                )
+            )
             session.commit()
             return {
                 "allowed": True,
@@ -318,30 +642,62 @@ def consume_prediction_token(
                 "unlimited": True,
                 "remaining_tokens": None,
                 "plan": eff,
+                "next_refill_at": user.token_refill_at,
+                "spend_ledger_id": None,
                 "reason": None,
             }
 
-        bal = int(user.token_balance or 0)
-        if bal <= 0:
+        bal = get_ledger_balance(session, clean_email)
+        if bal < spend_cost:
             session.commit()
+            refill_txt = (
+                user.token_refill_at.strftime("%b %d, %Y")
+                if user.token_refill_at
+                else "next monthly cycle"
+            )
             return {
                 "allowed": False,
                 "charged": False,
                 "already_unlocked": False,
                 "unlimited": False,
-                "remaining_tokens": 0,
+                "remaining_tokens": bal,
                 "plan": eff,
+                "next_refill_at": user.token_refill_at,
+                "spend_ledger_id": None,
                 "reason": (
-                    "You have used all tokens on your current plan. "
-                    "Upgrade to Starter ($6 · 40 tokens), Pro ($15 · 120 tokens + Top value), "
-                    "or Vault ($25 · Unlimited) on the Account page (Test Mode)."
+                    f"You have {bal} token(s) left (next refill: {refill_txt}). "
+                    "Buy a Token Pack ($4+) or upgrade to Starter ($6), Pro ($15), or Vault ($25) in Test Mode."
                 ),
             }
 
-        user.token_balance = bal - 1
-        user.tokens_used_total = int(user.tokens_used_total or 0) + 1
+        label_desc = str(meta.get("match_label") or match_key)
+        spend_row, _ = _append_ledger_entry(
+            session,
+            user,
+            entry_type="spend",
+            amount=-spend_cost,
+            reason=f"Unlock analysis: {label_desc}"[:255],
+            match_key=match_key,
+            idempotency_key=dedup_key,
+            now=now,
+        )
+        user.tokens_used_total = int(user.tokens_used_total or 0) + spend_cost
         unlocked.append(match_key)
         user.unlocked_matches_json = json.dumps(unlocked[-250:])
+        session.add(
+            UnlockedPick(
+                user_email=clean_email,
+                match_key=match_key,
+                sport=str(meta.get("sport") or "Football")[:40],
+                league=str(meta.get("league") or "")[:80],
+                match_label=label_desc[:200],
+                bet_type=str(meta.get("bet_type") or "")[:60],
+                pick_label=str(meta.get("pick_label") or "")[:160],
+                match_date=str(meta.get("match_date") or "")[:20],
+                tokens_spent=spend_cost,
+                unlocked_at=now,
+            )
+        )
         session.commit()
         return {
             "allowed": True,
@@ -350,10 +706,158 @@ def consume_prediction_token(
             "unlimited": False,
             "remaining_tokens": int(user.token_balance),
             "plan": eff,
+            "next_refill_at": user.token_refill_at,
+            "spend_ledger_id": spend_row.id,
             "reason": None,
+        }
+    except Exception as exc:
+        session.rollback()
+        return {
+            "allowed": False,
+            "charged": False,
+            "already_unlocked": False,
+            "unlimited": False,
+            "remaining_tokens": 0,
+            "plan": "free",
+            "spend_ledger_id": None,
+            "reason": f"Could not verify token balance safely: {exc}",
         }
     finally:
         session.close()
+
+
+def refund_prediction_token(
+    email: str,
+    spend_ledger_id: Optional[int] = None,
+    match_key: Optional[str] = None,
+    reason: str = "Automatic refund: analysis unlock failed",
+    db_url: Optional[str] = None,
+    now: Optional[datetime] = None,
+) -> Dict:
+    """Idempotently refund a failed token unlock back to the user's ledger."""
+    clean_email = validate_email(email)
+    init_billing_db(db_url)
+    session = get_billing_session(db_url)
+    now = now or utcnow_naive()
+    try:
+        _begin_immediate(session)
+        user = session.query(UserAccount).filter(UserAccount.email == clean_email).first()
+        if not user:
+            return {"ok": False, "refunded": False, "remaining_tokens": 0}
+
+        spend_row = None
+        if spend_ledger_id is not None:
+            spend_row = (
+                session.query(TokenLedger)
+                .filter(
+                    TokenLedger.id == int(spend_ledger_id),
+                    TokenLedger.user_email == clean_email,
+                    TokenLedger.entry_type == "spend",
+                )
+                .first()
+            )
+        elif match_key:
+            spend_row = (
+                session.query(TokenLedger)
+                .filter(
+                    TokenLedger.user_email == clean_email,
+                    TokenLedger.match_key == match_key,
+                    TokenLedger.entry_type == "spend",
+                )
+                .order_by(TokenLedger.id.desc())
+                .first()
+            )
+
+        if spend_row is None or int(spend_row.amount) >= 0:
+            bal = get_ledger_balance(session, clean_email)
+            session.commit()
+            return {"ok": True, "refunded": False, "remaining_tokens": bal}
+
+        refund_amt = abs(int(spend_row.amount))
+        refund_key = f"refund:{spend_row.id}"
+        _, inserted = _append_ledger_entry(
+            session,
+            user,
+            entry_type="refund",
+            amount=refund_amt,
+            reason=reason,
+            match_key=spend_row.match_key or match_key,
+            idempotency_key=refund_key,
+            now=now,
+        )
+        if inserted:
+            user.tokens_used_total = max(0, int(user.tokens_used_total or 0) - refund_amt)
+            target_mk = spend_row.match_key or match_key
+            if target_mk:
+                session.query(UnlockedPick).filter(
+                    UnlockedPick.user_email == clean_email,
+                    UnlockedPick.match_key == target_mk,
+                ).delete(synchronize_session=False)
+                unlocked = [k for k in _parse_unlocked_keys(user.unlocked_matches_json) if k != target_mk]
+                user.unlocked_matches_json = json.dumps(unlocked[-250:])
+
+        bal = get_ledger_balance(session, clean_email)
+        session.commit()
+        return {"ok": True, "refunded": bool(inserted), "remaining_tokens": bal}
+    finally:
+        session.close()
+
+
+def unlock_with_atomic_spend(
+    email: str,
+    match_key: str,
+    unlock_fn: Callable,
+    cost_type: str = "match_analysis",
+    idempotency_key: Optional[str] = None,
+    match_meta: Optional[Dict] = None,
+    enforce_rate_limit: bool = True,
+    limiter: Optional[RateLimiter] = None,
+    db_url: Optional[str] = None,
+) -> Dict:
+    """Spend tokens atomically, run unlock_fn(), and auto-refund if unlock_fn() fails or raises."""
+    res = consume_prediction_token(
+        email=email,
+        match_key=match_key,
+        cost_type=cost_type,
+        idempotency_key=idempotency_key,
+        match_meta=match_meta,
+        enforce_rate_limit=enforce_rate_limit,
+        limiter=limiter,
+        db_url=db_url,
+    )
+    if not res.get("allowed"):
+        return res
+
+    try:
+        payload = unlock_fn()
+        if payload is False or (isinstance(payload, dict) and payload.get("ok") is False):
+            raise RuntimeError(
+                payload.get("error") if isinstance(payload, dict) and payload.get("error") else "Unlock operation failed"
+            )
+        return {**res, "payload": payload, "refunded": False}
+    except Exception as exc:
+        refunded = False
+        bal = res.get("remaining_tokens")
+        if res.get("charged") and res.get("spend_ledger_id") is not None:
+            ref = refund_prediction_token(
+                email=email,
+                spend_ledger_id=res["spend_ledger_id"],
+                match_key=match_key,
+                reason=f"Auto-refund: {str(exc)[:180]}",
+                db_url=db_url,
+            )
+            refunded = bool(ref.get("refunded"))
+            bal = ref.get("remaining_tokens", bal)
+        return {
+            "allowed": False,
+            "charged": False,
+            "already_unlocked": False,
+            "unlimited": res.get("unlimited", False),
+            "remaining_tokens": bal,
+            "plan": res.get("plan", "free"),
+            "refunded": refunded,
+            "reason": f"Could not unlock analysis ({exc}). Your token was automatically refunded." if refunded else str(exc),
+        }
 
 
 def gate_picks_for_plan(
@@ -500,6 +1004,103 @@ def create_checkout_session(
         }
 
 
+def create_token_pack_checkout(
+    user_email: str,
+    pack_key: str = "pack_20",
+    callback_url: Optional[str] = None,
+    db_url: Optional[str] = None,
+    secret_key: Optional[str] = None,
+    http_post: Optional[Callable] = None,
+) -> Dict:
+    """Create a Paystack Hosted Checkout link in TEST MODE ONLY for a one-off extra Token Pack."""
+    if not BILLING_TEST_MODE:
+        return {"ok": False, "error": "Checkout is locked until live compliance checks are completed."}
+
+    p_key = str(pack_key or "").strip().lower()
+    pack = TOKEN_PACKS.get(p_key)
+    if not pack:
+        return {"ok": False, "error": f"Unknown token pack: {pack_key}"}
+
+    try:
+        clean_email = validate_email(user_email)
+        if clean_email == DEV_TEST_USER_EMAIL:
+            return {
+                "ok": False,
+                "error": (
+                    "Developer test user cannot create Paystack payment records. "
+                    "Sign in with a normal test account to test Token Pack checkout."
+                ),
+            }
+        settings = reload_settings()
+        sk = assert_test_mode_key(secret_key or settings.get_paystack_secret_key())
+        cb_url = validate_url_https(callback_url or settings.BILLING_CALLBACK_URL, allow_localhost=True)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+
+    init_billing_db(db_url)
+    session = get_billing_session(db_url)
+    try:
+        user = session.query(UserAccount).filter(UserAccount.email == clean_email).first()
+        if not user or user.terms_accepted_at is None:
+            return {
+                "ok": False,
+                "error": "Please accept the Terms of Service, Privacy Policy, and 18+ confirmation first.",
+            }
+    finally:
+        session.close()
+
+    reference = f"oddvault_pack_{p_key}_{secrets.token_hex(8)}"
+    payload: Dict = {
+        "email": clean_email,
+        "amount": usd_to_ngn_kobo(pack["price_usd"]),
+        "currency": PREMIUM_CURRENCY,
+        "reference": reference,
+        "callback_url": cb_url,
+        "metadata": {
+            "app": "OddVault",
+            "test_mode": True,
+            "purchase_type": "token_pack",
+            "pack_key": p_key,
+            "price_usd": pack["price_usd"],
+            "cancel_action": cb_url,
+        },
+    }
+
+    poster = http_post or requests.post
+    try:
+        resp = poster(
+            f"{PAYSTACK_API_BASE}/transaction/initialize",
+            headers={
+                "Authorization": f"Bearer {sk}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=15,
+        )
+        resp.raise_for_status()
+        body = resp.json()
+        if not body.get("status"):
+            return {
+                "ok": False,
+                "error": sanitize_secrets(str(body.get("message") or "Checkout initialization failed"), [sk, clean_email]),
+            }
+        data = body.get("data") or {}
+        auth_url = validate_url_https(data.get("authorization_url", ""), allow_localhost=False)
+        return {
+            "ok": True,
+            "authorization_url": auth_url,
+            "reference": data.get("reference") or reference,
+            "pack_key": p_key,
+            "tokens": int(pack["tokens"]),
+            "error": None,
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "error": sanitize_secrets(f"Paystack token pack checkout unavailable: {exc}", [sk, clean_email]),
+        }
+
+
 def _resolve_webhook_target_tier(data: Dict, settings) -> str:
     """Resolve Starter/Pro/Vault tier from webhook metadata or plan code; defaults to 'premium' for legacy payloads."""
     meta = data.get("metadata") or {}
@@ -555,6 +1156,7 @@ def process_paystack_webhook(
     session = get_billing_session(db_url)
     now = now or utcnow_naive()
     try:
+        _begin_immediate(session)
         existing = session.query(WebhookEventLog).filter(WebhookEventLog.event_key == event_key).first()
         if existing:
             return {"ok": True, "status_code": 200, "duplicate": True, "action": "ignored"}
@@ -574,15 +1176,27 @@ def process_paystack_webhook(
             if not user and event_type in ("charge.success", "subscription.create"):
                 user = UserAccount(
                     email=clean_email,
+                    display_name=clean_email.split("@", 1)[0].replace(".", " ").title()[:80],
                     auth_provider="google",
                     plan="free",
                     status="free",
-                    token_balance=FREE_STARTER_TOKENS,
+                    token_balance=FREE_MONTHLY_TOKENS,
                     tokens_used_total=0,
+                    token_refill_at=now + timedelta(days=TOKEN_REFILL_INTERVAL_DAYS),
                     unlocked_matches_json="[]",
                     terms_accepted_at=now,
                 )
                 session.add(user)
+                session.flush()
+                _append_ledger_entry(
+                    session,
+                    user,
+                    entry_type="grant_starter",
+                    amount=FREE_MONTHLY_TOKENS,
+                    reason="Free starter allowance",
+                    idempotency_key=f"starter:{clean_email}",
+                    now=now,
+                )
         elif data.get("subscription_code"):
             user = (
                 session.query(UserAccount)
@@ -601,18 +1215,66 @@ def process_paystack_webhook(
             if data.get("reference"):
                 user.last_tx_reference = str(data["reference"])
 
-            if event_type in ("charge.success", "subscription.create"):
+            meta = data.get("metadata") or {}
+            purchase_type = str(meta.get("purchase_type") or "").strip().lower() if isinstance(meta, dict) else ""
+
+            if event_type == "charge.success" and purchase_type == "token_pack":
+                p_key = str(meta.get("pack_key") or "").strip().lower()
+                pack = TOKEN_PACKS.get(p_key)
+                if not pack:
+                    session.rollback()
+                    return {"ok": False, "status_code": 400, "error": f"Unknown token pack: {p_key}"}
+                pack_tokens = int(pack["tokens"])
+                _append_ledger_entry(
+                    session,
+                    user,
+                    entry_type="pack_purchase",
+                    amount=pack_tokens,
+                    reason=f"Purchased {pack['name']} (Paystack Test Mode)",
+                    idempotency_key=f"webhook:{event_key}",
+                    now=now,
+                )
+                action = f"credited_pack_{p_key}"
+            elif event_type in ("charge.success", "subscription.create"):
                 target_tier = _resolve_webhook_target_tier(data, settings)
                 tier_cfg = get_tier_capabilities(target_tier)
                 user.plan = target_tier
                 user.status = "active"
-                if tier_cfg.get("unlimited"):
-                    user.token_balance = 999999
-                else:
-                    user.token_balance = int(tier_cfg.get("tokens") or FREE_STARTER_TOKENS)
                 user.current_period_start = now
                 user.current_period_end = now + timedelta(days=BILLING_PERIOD_DAYS)
+                user.token_refill_at = now + timedelta(days=TOKEN_REFILL_INTERVAL_DAYS)
                 user.grace_until = None
+                if tier_cfg.get("unlimited"):
+                    _append_ledger_entry(
+                        session,
+                        user,
+                        entry_type="plan_upgrade",
+                        amount=0,
+                        reason=f"Activated {tier_cfg['name']} plan (Unlimited)",
+                        idempotency_key=f"webhook:{event_key}",
+                        now=now,
+                    )
+                    user.token_balance = 999999
+                else:
+                    target_tokens = int(tier_cfg.get("tokens") or FREE_STARTER_TOKENS)
+                    cur_bal = get_ledger_balance(session, user.email)
+                    pack_credits = int(
+                        session.query(func.coalesce(func.sum(TokenLedger.amount), 0))
+                        .filter(TokenLedger.user_email == user.email, TokenLedger.entry_type == "pack_purchase")
+                        .scalar()
+                        or 0
+                    )
+                    est_plan_bal = max(0, cur_bal - max(0, pack_credits))
+                    delta = target_tokens - est_plan_bal
+                    _append_ledger_entry(
+                        session,
+                        user,
+                        entry_type="plan_upgrade",
+                        amount=delta,
+                        reason=f"Activated {tier_cfg['name']} monthly allowance ({target_tokens} tokens)",
+                        idempotency_key=f"webhook:{event_key}",
+                        now=now,
+                    )
                 action = "upgraded_premium" if target_tier == "premium" else f"upgraded_{target_tier}"
             elif event_type == "invoice.payment_failed":
                 if user.plan in PAID_AND_LEGACY_TIERS:
@@ -623,8 +1285,18 @@ def process_paystack_webhook(
                 user.status = "cancelled"
                 if user.current_period_end is None or now >= user.current_period_end:
                     user.plan = "free"
-                    user.token_balance = 0
                     user.grace_until = None
+                    cur_bal = get_ledger_balance(session, user.email)
+                    if cur_bal > 0:
+                        _append_ledger_entry(
+                            session,
+                            user,
+                            entry_type="plan_expiry",
+                            amount=-cur_bal,
+                            reason="Subscription ended — reverted to Free plan",
+                            idempotency_key=f"webhook:{event_key}",
+                            now=now,
+                        )
                     action = "downgraded_free"
                 else:
                     action = "cancelled_until_period_end"
@@ -660,6 +1332,7 @@ def cancel_user_subscription(
     session = get_billing_session(db_url)
     now = now or utcnow_naive()
     try:
+        _begin_immediate(session)
         user = session.query(UserAccount).filter(UserAccount.email == clean_email).first()
         if not user:
             return {"ok": False, "error": "Account not found."}
@@ -675,15 +1348,24 @@ def cancel_user_subscription(
                     timeout=15,
                 )
             except Exception:
-                # Even if remote sandbox disable call fails, honor user cancellation locally
                 pass
 
         user.status = "cancelled"
         if immediate or user.current_period_end is None or now >= user.current_period_end:
             user.plan = "free"
-            user.token_balance = 0
             user.current_period_end = now
             user.grace_until = None
+            cur_bal = get_ledger_balance(session, clean_email)
+            if cur_bal > 0:
+                _append_ledger_entry(
+                    session,
+                    user,
+                    entry_type="plan_expiry",
+                    amount=-cur_bal,
+                    reason="Subscription cancelled — reverted to Free plan",
+                    idempotency_key=f"cancel:{clean_email}:{now.strftime('%Y%m%d%H%M%S')}",
+                    now=now,
+                )
         session.commit()
         session.refresh(user)
         eff = get_effective_plan(user, now=now)
@@ -692,6 +1374,108 @@ def cancel_user_subscription(
             "plan": eff,
             "status": user.status,
             "message": "Subscription cancelled. Account reverted to Free plan." if eff == "free" else "Auto-renewal cancelled; access stays active until end of billing period.",
+        }
+    finally:
+        session.close()
+
+
+def get_user_dashboard_data(
+    email: str,
+    db_url: Optional[str] = None,
+    now: Optional[datetime] = None,
+) -> Optional[Dict]:
+    """Return profile, effective plan, token balance, monthly refill date, ledger history, and unlocked picks."""
+    clean_email = validate_email(email)
+    now = now or utcnow_naive()
+    user = sync_user_expiry(clean_email, db_url=db_url, now=now)
+    if not user:
+        return None
+
+    session = get_billing_session(db_url)
+    try:
+        ledger_rows = (
+            session.query(TokenLedger)
+            .filter(TokenLedger.user_email == clean_email)
+            .order_by(TokenLedger.id.desc())
+            .limit(100)
+            .all()
+        )
+        unlocked_rows = (
+            session.query(UnlockedPick)
+            .filter(UnlockedPick.user_email == clean_email)
+            .order_by(UnlockedPick.unlocked_at.desc(), UnlockedPick.id.desc())
+            .limit(100)
+            .all()
+        )
+        eff = get_effective_plan(user, now=now)
+        caps = get_tier_capabilities(eff)
+        is_unlimited = bool(caps.get("unlimited"))
+        bal = get_ledger_balance(session, clean_email)
+
+        history = [
+            {
+                "id": r.id,
+                "date": r.created_at.strftime("%Y-%m-%d %H:%M") if r.created_at else "",
+                "day": r.created_at.strftime("%Y-%m-%d") if r.created_at else "",
+                "entry_type": r.entry_type,
+                "reason": r.reason,
+                "amount": int(r.amount),
+                "balance_after": int(r.balance_after),
+                "match_key": r.match_key,
+            }
+            for r in ledger_rows
+        ]
+
+        # Build chronological daily chart series (Granted vs Spent)
+        daily_map: Dict[str, Dict] = {}
+        for item in reversed(history):
+            d = item["day"] or "Unknown"
+            slot = daily_map.setdefault(d, {"Date": d, "Granted": 0, "Spent": 0})
+            if item["amount"] > 0:
+                slot["Granted"] += item["amount"]
+            elif item["amount"] < 0 and item["entry_type"] == "spend":
+                slot["Spent"] += abs(item["amount"])
+        usage_chart = list(daily_map.values())
+
+        picks = [
+            {
+                "id": p.id,
+                "match_key": p.match_key,
+                "sport": p.sport,
+                "league": p.league,
+                "match_label": p.match_label,
+                "bet_type": p.bet_type,
+                "pick_label": p.pick_label,
+                "match_date": p.match_date,
+                "tokens_spent": int(p.tokens_spent or 0),
+                "unlocked_at": p.unlocked_at.strftime("%Y-%m-%d %H:%M") if p.unlocked_at else "",
+            }
+            for p in unlocked_rows
+        ]
+
+        return {
+            "profile": {
+                "email": user.email,
+                "display_name": user.display_name or user.email.split("@", 1)[0].replace(".", " ").title(),
+                "auth_provider": user.auth_provider,
+                "member_since": user.created_at.strftime("%b %d, %Y") if user.created_at else "Today",
+            },
+            "plan": eff,
+            "plan_name": caps["name"],
+            "status": user.status,
+            "unlimited": is_unlimited,
+            "token_balance": None if is_unlimited else bal,
+            "tokens_used_total": int(user.tokens_used_total or 0),
+            "low_tokens": (not is_unlimited) and (0 < bal <= LOW_TOKEN_WARNING_THRESHOLD),
+            "out_of_tokens": (not is_unlimited) and (bal <= 0),
+            "next_refill_at": user.token_refill_at,
+            "next_refill_label": user.token_refill_at.strftime("%b %d, %Y") if user.token_refill_at else "Monthly",
+            "period_end": user.current_period_end,
+            "period_end_label": user.current_period_end.strftime("%b %d, %Y") if user.current_period_end else None,
+            "grace_until_label": user.grace_until.strftime("%b %d, %Y") if user.grace_until else None,
+            "ledger_history": history,
+            "usage_chart": usage_chart,
+            "unlocked_picks": picks,
         }
     finally:
         session.close()

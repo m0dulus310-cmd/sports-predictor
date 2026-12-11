@@ -2261,6 +2261,194 @@ def test_billing_security_and_legal():
     print("  [OK] Billing (test mode), auth health checks, Free/Premium/signed-out plan selection, dev test lock & popups verified")
 
 
+def test_token_ledger_security_and_dashboard_ui():
+    """Verify append-only ledger, atomic non-negative spend, double-click/webhook idempotency, auto-refund, refills, and Dashboard UI."""
+    print("\nTesting append-only token ledger, atomic concurrency, refunds, refills & Dashboard UI...")
+    import hashlib
+    import hmac
+    import json
+    import tempfile
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import timedelta
+    from streamlit.testing.v1 import AppTest
+
+    from src.core.billing_config import FREE_MONTHLY_TOKENS, TOKEN_PACKS, TOKEN_REFILL_INTERVAL_DAYS
+    from src.core.paystack_billing import (
+        DEV_TEST_USER_EMAIL,
+        consume_prediction_token,
+        delete_user_account,
+        get_ledger_balance,
+        get_or_create_user,
+        get_user_dashboard_data,
+        process_paystack_webhook,
+        refund_prediction_token,
+        sync_user_expiry,
+        unlock_with_atomic_spend,
+    )
+    from src.core.security import RateLimiter
+    from src.db.billing_models import TokenLedger, UnlockedPick, get_billing_session, init_billing_db, utcnow_naive
+
+    fake_sk = "sk_test_1234567890abcdef1234567890abcdef"
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+        db_url = f"sqlite:///{os.path.join(tmpdir, 'ledger_test.db')}"
+        init_billing_db(db_url)
+
+        # 1. Starter allowance & monthly refill test
+        u_em = "ledger_user@example.com"
+        get_or_create_user(u_em, accept_terms=True, db_url=db_url)
+        d0 = get_user_dashboard_data(u_em, db_url=db_url)
+        assert d0["token_balance"] == FREE_MONTHLY_TOKENS == 5
+
+        # Double-click on same match_key + idempotency_key spends strictly once
+        r_a = consume_prediction_token(
+            u_em, "today:Football:101:2026-12-11", idempotency_key="click_once_1", db_url=db_url,
+            match_meta={"sport": "Football", "league": "Premier League", "match_label": "Arsenal vs Everton"},
+        )
+        r_b = consume_prediction_token(
+            u_em, "today:Football:101:2026-12-11", idempotency_key="click_once_1", db_url=db_url,
+        )
+        assert r_a["allowed"] is True and r_a["charged"] is True and r_a["remaining_tokens"] == 4
+        assert r_b["allowed"] is True and r_b["charged"] is False and r_b["already_unlocked"] is True and r_b["remaining_tokens"] == 4
+
+        # Failed unlock triggers automatic refund and cleans up UnlockedPick
+        def broken_unlock():
+            raise RuntimeError("Simulated prediction failure")
+
+        r_fail = unlock_with_atomic_spend(
+            u_em, "today:Football:102:2026-12-11", broken_unlock, db_url=db_url,
+            match_meta={"sport": "Football", "match_label": "Chelsea vs Wolves"},
+        )
+        assert r_fail["allowed"] is False and r_fail["refunded"] is True and r_fail["remaining_tokens"] == 4
+        s_chk = get_billing_session(db_url)
+        assert get_ledger_balance(s_chk, u_em) == 4
+        assert s_chk.query(TokenLedger).filter_by(user_email=u_em, entry_type="refund").count() == 1
+        assert s_chk.query(UnlockedPick).filter_by(user_email=u_em, match_key="today:Football:102:2026-12-11").first() is None
+        s_chk.close()
+
+        # Spend 3 more -> balance hits 1 token
+        for i in range(3):
+            res_i = consume_prediction_token(u_em, f"mp:fill_{i}", db_url=db_url)
+            assert res_i["allowed"] is True and res_i["remaining_tokens"] == 3 - i
+
+        # Concurrent race at 1 token left: balance NEVER goes negative!
+        def race_call(idx: int):
+            return consume_prediction_token(u_em, f"mp:race_{idx}", enforce_rate_limit=False, db_url=db_url)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            race_res = list(pool.map(race_call, [1, 2]))
+        assert sum(1 for r in race_res if r["allowed"] and r["charged"]) == 1
+        assert sum(1 for r in race_res if not r["allowed"]) == 1
+        s_chk = get_billing_session(db_url)
+        assert get_ledger_balance(s_chk, u_em) == 0
+        assert min(row.balance_after for row in s_chk.query(TokenLedger).filter_by(user_email=u_em).all()) >= 0
+        s_chk.close()
+
+        # 2. Fake webhook adds 0; valid pack webhook adds tokens once; duplicate adds nothing
+        pack_payload = json.dumps({
+            "event": "charge.success",
+            "data": {
+                "id": 91001,
+                "domain": "test",
+                "reference": "pack_ref_91001",
+                "customer": {"email": u_em},
+                "metadata": {"purchase_type": "token_pack", "pack_key": "pack_20", "tokens": 99999},
+            },
+        }).encode("utf-8")
+        fake_w = process_paystack_webhook(pack_payload, "deadbeef_invalid", db_url=db_url, secret_key=fake_sk)
+        assert fake_w["ok"] is False and fake_w["status_code"] == 401
+        assert get_user_dashboard_data(u_em, db_url=db_url)["token_balance"] == 0
+
+        good_sig = hmac.new(fake_sk.encode("utf-8"), pack_payload, hashlib.sha512).hexdigest()
+        good_w = process_paystack_webhook(pack_payload, good_sig, db_url=db_url, secret_key=fake_sk)
+        assert good_w["ok"] is True and good_w["action"] == "credited_pack_pack_20"
+        dup_w = process_paystack_webhook(pack_payload, good_sig, db_url=db_url, secret_key=fake_sk)
+        assert dup_w["ok"] is True and dup_w["duplicate"] is True
+        # Must credit server TOKEN_PACKS['pack_20']['tokens'] (20), NEVER client-tampered 99999!
+        assert get_user_dashboard_data(u_em, db_url=db_url)["token_balance"] == TOKEN_PACKS["pack_20"]["tokens"] == 20
+
+        # 3. Monthly refill after +31 days still grants Free 5 tokens without erasing unspent pack credits
+        future_now = utcnow_naive() + timedelta(days=TOKEN_REFILL_INTERVAL_DAYS + 1)
+        u_refilled = sync_user_expiry(u_em, db_url=db_url, now=future_now)
+        assert int(u_refilled.token_balance) == 25  # 20 pack + 5 monthly Free refill
+
+        # 4. Rate limiter blocks rapid burst
+        tight_lim = RateLimiter(max_attempts=2, window_seconds=60, state_file=None)
+        assert consume_prediction_token(u_em, "mp:rl_1", limiter=tight_lim, db_url=db_url)["allowed"] is True
+        assert consume_prediction_token(u_em, "mp:rl_2", limiter=tight_lim, db_url=db_url)["allowed"] is True
+        rl_blocked = consume_prediction_token(u_em, "mp:rl_3", limiter=tight_lim, db_url=db_url)
+        assert rl_blocked["allowed"] is False and rl_blocked.get("rate_limited") is True
+
+        # 5. Dashboard UI & Fixed Token Balance Pill verification via local developer test login
+        app_path = os.path.join(project_root, "src", "streamlit_app.py")
+        prev_dtl = os.environ.get("DEV_TEST_LOGIN")
+        prev_cld = os.environ.get("STREAMLIT_CLOUD")
+        prev_burl = os.environ.get("BILLING_DATABASE_URL")
+        try:
+            os.environ["DEV_TEST_LOGIN"] = "true"
+            os.environ.pop("STREAMLIT_CLOUD", None)
+            os.environ["BILLING_DATABASE_URL"] = db_url
+
+            at = AppTest.from_file(app_path, default_timeout=30)
+            at.run()
+            [b for b in at.button if b.label == "Dashboard"][0].click().run()
+            assert not at.exception
+            [b for b in at.button if b.label == "Continue as test user"][0].click().run()
+            assert not at.exception
+            dash_md = "\n".join(m.value for m in at.markdown)
+            assert DEV_TEST_USER_EMAIL in dash_md
+            assert "ov-fixed-pill-marker" in dash_md
+            assert "5 tokens" in dash_md or "Token Balance" in dash_md
+            assert "Append-Only Ledger" in dash_md
+
+            # Spend dev test user tokens down to 2 -> low-token gentle warning appears
+            for idx in range(3):
+                consume_prediction_token(
+                    DEV_TEST_USER_EMAIL,
+                    f"mp:dev_{idx}",
+                    enforce_rate_limit=False,
+                    db_url=db_url,
+                    match_meta={"sport": "Football", "match_label": f"TeamA{idx} vs TeamB{idx}"},
+                )
+            at_low = AppTest.from_file(app_path, default_timeout=30)
+            at_low.session_state["dev_test_user_active"] = True
+            at_low.session_state["active_page"] = "Dashboard"
+            at_low.run()
+            low_md = "\n".join(m.value for m in at_low.markdown)
+            assert "2 token(s)" in low_md and "low-balance warning" in low_md.lower()
+
+            # Spend remaining 2 -> 0 tokens empty state & refill date + honest wording appear
+            for idx in range(3, 5):
+                consume_prediction_token(DEV_TEST_USER_EMAIL, f"mp:dev_{idx}", enforce_rate_limit=False, db_url=db_url)
+            at_zero = AppTest.from_file(app_path, default_timeout=30)
+            at_zero.session_state["dev_test_user_active"] = True
+            at_zero.session_state["active_page"] = "Dashboard"
+            at_zero.run()
+            zero_md = "\n".join(m.value for m in at_zero.markdown)
+            assert "0 tokens remaining" in zero_md
+            assert "never promise winnings" in zero_md.lower()
+            assert "18+" in zero_md
+        finally:
+            if prev_dtl is None:
+                os.environ.pop("DEV_TEST_LOGIN", None)
+            else:
+                os.environ["DEV_TEST_LOGIN"] = prev_dtl
+            if prev_cld is not None:
+                os.environ["STREAMLIT_CLOUD"] = prev_cld
+            if prev_burl is None:
+                os.environ.pop("BILLING_DATABASE_URL", None)
+            else:
+                os.environ["BILLING_DATABASE_URL"] = prev_burl
+
+        # Account deletion erases ledger & unlocked picks too
+        assert delete_user_account(u_em, db_url=db_url) is True
+        s_after = get_billing_session(db_url)
+        assert s_after.query(TokenLedger).filter_by(user_email=u_em).count() == 0
+        assert s_after.query(UnlockedPick).filter_by(user_email=u_em).count() == 0
+        s_after.close()
+
+    print("  [OK] Append-only ledger, atomic non-negative concurrency, refunds, pack webhooks, refills & Dashboard verified")
+
+
 def main():
     """Run all tests."""
     print("="*60)
@@ -2298,6 +2486,7 @@ def main():
         ("Today's Matches & Simplified UI", test_today_matches_and_simplified_ui),
         ("Telegram Notifications & Dedup", test_telegram_notifications_and_dedup),
         ("Billing Security & Legal", test_billing_security_and_legal),
+        ("Token Ledger & Dashboard UI", test_token_ledger_security_and_dashboard_ui),
     ]
     
     passed = 0
