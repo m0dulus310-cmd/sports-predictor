@@ -618,6 +618,10 @@ def export_user_data(email: str, db_url: Optional[str] = None) -> Dict:
                 "tokens_used_total": int(user.tokens_used_total or 0),
                 "terms_accepted_at": user.terms_accepted_at.isoformat() if user.terms_accepted_at else None,
                 "marketing_consent_at": user.marketing_consent_at.isoformat() if user.marketing_consent_at else None,
+                "email_notifications": bool(getattr(user, "email_notifications", 0)),
+                "reduce_motion_pref": bool(getattr(user, "reduce_motion_pref", 0)),
+                "large_text_pref": bool(getattr(user, "large_text_pref", 0)),
+                "high_contrast_pref": bool(getattr(user, "high_contrast_pref", 0)),
                 "created_at": user.created_at.isoformat() if user.created_at else None,
                 "current_period_end": user.current_period_end.isoformat() if user.current_period_end else None,
             },
@@ -665,6 +669,82 @@ def export_user_data(email: str, db_url: Optional[str] = None) -> Dict:
                 for i in inquiries
             ],
         }
+    finally:
+        session.close()
+
+
+def update_user_account_settings(
+    email: str,
+    display_name: Optional[str] = None,
+    new_email: Optional[str] = None,
+    email_notifications: Optional[bool] = None,
+    reduce_motion: Optional[bool] = None,
+    large_text: Optional[bool] = None,
+    high_contrast: Optional[bool] = None,
+    db_url: Optional[str] = None,
+) -> Dict:
+    """Validate and save account profile & appearance settings atomically on the server."""
+    clean_email = validate_email(email)
+    init_billing_db(db_url)
+    session = get_billing_session(db_url)
+    now = utcnow_naive()
+    try:
+        user = session.query(UserAccount).filter(UserAccount.email == clean_email).first()
+        if not user:
+            return {"ok": False, "error": "Account not found. Please sign in first."}
+
+        target_email = clean_email
+        if new_email is not None and str(new_email).strip():
+            candidate = validate_email(new_email)
+            if candidate != clean_email:
+                if clean_email == DEV_TEST_USER_EMAIL or user.auth_provider == DEV_TEST_AUTH_PROVIDER:
+                    return {"ok": False, "error": "The local developer test user email cannot be changed."}
+                taken = session.query(UserAccount).filter(UserAccount.email == candidate).first()
+                if taken:
+                    return {"ok": False, "error": "That email address is already registered to another account."}
+                session.query(UnlockedPick).filter(UnlockedPick.user_email == clean_email).update(
+                    {UnlockedPick.user_email: candidate}, synchronize_session=False
+                )
+                session.query(TokenLedger).filter(TokenLedger.user_email == clean_email).update(
+                    {TokenLedger.user_email: candidate}, synchronize_session=False
+                )
+                session.query(ConsentRecord).filter(ConsentRecord.user_email == clean_email).update(
+                    {ConsentRecord.user_email: candidate}, synchronize_session=False
+                )
+                session.query(SupportFeedback).filter(SupportFeedback.user_email == clean_email).update(
+                    {SupportFeedback.user_email: candidate}, synchronize_session=False
+                )
+                user.email = candidate
+                target_email = candidate
+
+        if display_name is not None:
+            clean_name = str(display_name).strip()
+            if len(clean_name) < 2 or len(clean_name) > 120:
+                return {"ok": False, "error": "Display name must be between 2 and 120 characters."}
+            user.display_name = clean_name
+
+        if email_notifications is not None:
+            user.email_notifications = 1 if email_notifications else 0
+        if reduce_motion is not None:
+            user.reduce_motion_pref = 1 if reduce_motion else 0
+        if large_text is not None:
+            user.large_text_pref = 1 if large_text else 0
+        if high_contrast is not None:
+            user.high_contrast_pref = 1 if high_contrast else 0
+
+        user.updated_at = now
+        session.commit()
+        session.refresh(user)
+        session.expunge(user)
+        return {
+            "ok": True,
+            "email": target_email,
+            "user": user,
+            "message": "Settings checked and saved on the server.",
+        }
+    except ValueError as exc:
+        session.rollback()
+        return {"ok": False, "error": str(exc)}
     finally:
         session.close()
 

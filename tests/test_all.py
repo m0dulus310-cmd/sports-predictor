@@ -2830,6 +2830,92 @@ def test_compliance_privacy_consent_and_accessibility():
     print("  [OK] Legal docs, placeholders, non-bundled consents, export/delete & WCAG 2.2 AA contrast verified")
 
 
+def test_sidebar_navigation_lucide_and_settings_popup():
+    """Verify hover-expanding rail, Lucide ISC icons, THIRD_PARTY_LICENSES, mobile bottom bar & Settings popup."""
+    print("\nTesting Lucide sidebar rail, signed-in/out footer, mobile bottom bar & Settings popup...")
+    import pathlib
+    import tempfile
+    from streamlit.testing.v1 import AppTest
+    from src.core.lucide_icons import LUCIDE_VERSION, lucide_svg
+    from src.core.nav_sidebar import SIDEBAR_NAV_CSS, render_sidebar_and_mobile_nav_html
+    from src.core.paystack_billing import get_or_create_user, get_tier_capabilities, update_user_account_settings
+
+    # 1. THIRD_PARTY_LICENSES & inline Lucide ISC icons
+    lic_txt = pathlib.Path(project_root, "THIRD_PARTY_LICENSES").read_text(encoding="utf-8")
+    assert "Lucide Icons" in lic_txt and LUCIDE_VERSION in lic_txt
+    assert "ISC License" in lic_txt and "Permission to use, copy, modify" in lic_txt
+    ico_dec = lucide_svg("settings", size=20)
+    assert 'aria-hidden="true"' in ico_dec and "https://" not in ico_dec and "href=" not in ico_dec
+    ico_lbl = lucide_svg("trophy", size=20, aria_label="Sports")
+    assert 'role="img"' in ico_lbl and 'aria-label="Sports"' in ico_lbl
+
+    # 2. Signed-out & signed-in sidebar + mobile bottom bar HTML order & accessibility
+    signed_out_ctx = {"logged_in": False, "caps": get_tier_capabilities("free")}
+    html_out = render_sidebar_and_mobile_nav_html("Picks", "Football", signed_out_ctx)
+    order_labels = ["Today", "Picks", "Match Predictor", "Results", "Dashboard", "Plans", "Sports", "Learn &amp; About", "Legal"]
+    positions = [html_out.find(lbl) for lbl in order_labels]
+    assert all(p >= 0 for p in positions) and positions == sorted(positions), "Sidebar item order mismatch"
+    assert "Sign in" in html_out and "Create account" in html_out and "Settings" in html_out
+    assert "ov-bottom-bar" in html_out and "ov-more-backdrop" in html_out
+    assert 'aria-current="page"' in html_out
+    assert "72px" in SIDEBAR_NAV_CSS and "240px" in SIDEBAR_NAV_CSS and "max-width: 767px" in SIDEBAR_NAV_CSS
+
+    signed_in_ctx = {
+        "logged_in": True,
+        "email": "ada.obi@example.com",
+        "display_name": "Ada Obi",
+        "unlimited": False,
+        "tokens_left": 18,
+        "caps": get_tier_capabilities("pro"),
+    }
+    html_in = render_sidebar_and_mobile_nav_html("Results", "Basketball", signed_in_ctx, sports_expanded=True, more_drawer_open=True)
+    assert "Ada Obi" in html_in and "AO" in html_in and "18 tokens" in html_in and "Sign out" in html_in and "Settings" in html_in
+
+    # 3. Server-side validation on Settings updates (name, email, preferences, duplicate check)
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+        db_url = f"sqlite:///{os.path.join(tmpdir, 'set_test.db').replace(os.sep, '/')}"
+        get_or_create_user("alice.set@example.com", accept_terms=True, db_url=db_url)
+        get_or_create_user("bob.set@example.com", accept_terms=True, db_url=db_url)
+        bad_dup = update_user_account_settings("alice.set@example.com", new_email="bob.set@example.com", db_url=db_url)
+        assert bad_dup["ok"] is False
+        ok_upd = update_user_account_settings(
+            "alice.set@example.com",
+            display_name="Alice Okafor",
+            new_email="alice.new@example.com",
+            email_notifications=True,
+            reduce_motion=True,
+            large_text=True,
+            high_contrast=True,
+            db_url=db_url,
+        )
+        assert ok_upd["ok"] is True and ok_upd["email"] == "alice.new@example.com"
+        assert ok_upd["user"].display_name == "Alice Okafor"
+        assert ok_upd["user"].reduce_motion_pref == 1 and ok_upd["user"].large_text_pref == 1 and ok_upd["user"].high_contrast_pref == 1
+
+    # 4. Streamlit AppTest: signed-out and signed-in nav + Settings popup
+    app_path = os.path.join(project_root, "src", "streamlit_app.py")
+    at = AppTest.from_file(app_path, default_timeout=45)
+    at.run()
+    assert not at.exception
+    md_out = "\n".join(str(m.value) for m in at.markdown)
+    assert 'id="ov-sidebar-rail"' in md_out and "Create account" in md_out
+
+    [b for b in at.button if b.key == "nav_bridge_Today"][0].click().run()
+    assert not at.exception and at.session_state["active_page"] == "Today"
+    [b for b in at.button if b.key == "nav_bridge_Sport_Basketball"][0].click().run()
+    assert not at.exception and at.session_state["active_sport"] == "Basketball"
+    [b for b in at.button if b.key == "nav_bridge_Settings"][0].click().run()
+    assert not at.exception
+    set_radio = [r for r in at.radio if r.key == "settings_popup_tab"][0]
+    set_radio.set_value("Appearance").run()
+    assert not at.exception
+    [b for b in at.button if b.key == "set_save_app_btn"][0].click().run()
+    assert at.session_state["pref_reduce_motion"] is False
+    [b for b in at.button if b.key == "settings_popup_close"][0].click().run()
+
+    print("  [OK] Hover rail, Lucide icons, THIRD_PARTY_LICENSES, mobile bar & Settings verified")
+
+
 def main():
     """Run all tests."""
     print("="*60)
@@ -2870,6 +2956,7 @@ def main():
         ("Token Ledger & Dashboard UI", test_token_ledger_security_and_dashboard_ui),
         ("Basketball Today & 36h WAT Window", test_basketball_today_matches_and_wat_window),
         ("Compliance, Consent & Accessibility", test_compliance_privacy_consent_and_accessibility),
+        ("Sidebar Nav, Lucide & Settings", test_sidebar_navigation_lucide_and_settings_popup),
     ]
     
     passed = 0

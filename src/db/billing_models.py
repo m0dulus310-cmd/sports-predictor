@@ -41,6 +41,10 @@ class UserAccount(BillingBase):
     terms_accepted_at = Column(DateTime)
     policy_version = Column(String(40))
     marketing_consent_at = Column(DateTime)
+    email_notifications = Column(Integer, nullable=False, default=0)
+    reduce_motion_pref = Column(Integer, nullable=False, default=0)
+    large_text_pref = Column(Integer, nullable=False, default=0)
+    high_contrast_pref = Column(Integer, nullable=False, default=0)
     current_period_start = Column(DateTime)
     current_period_end = Column(DateTime)
     grace_until = Column(DateTime)
@@ -207,6 +211,14 @@ def init_billing_db(db_url_or_path: Optional[str] = None):
             alters.append("ALTER TABLE users ADD COLUMN policy_version VARCHAR(40)")
         if "marketing_consent_at" not in existing_cols:
             alters.append("ALTER TABLE users ADD COLUMN marketing_consent_at DATETIME")
+        if "email_notifications" not in existing_cols:
+            alters.append("ALTER TABLE users ADD COLUMN email_notifications INTEGER NOT NULL DEFAULT 0")
+        if "reduce_motion_pref" not in existing_cols:
+            alters.append("ALTER TABLE users ADD COLUMN reduce_motion_pref INTEGER NOT NULL DEFAULT 0")
+        if "large_text_pref" not in existing_cols:
+            alters.append("ALTER TABLE users ADD COLUMN large_text_pref INTEGER NOT NULL DEFAULT 0")
+        if "high_contrast_pref" not in existing_cols:
+            alters.append("ALTER TABLE users ADD COLUMN high_contrast_pref INTEGER NOT NULL DEFAULT 0")
         if alters:
             with engine.begin() as conn:
                 for sql in alters:

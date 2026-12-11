@@ -58,6 +58,12 @@ from src.core.legal_texts import (
     REFUND_POLICY_MD,
     TERMS_OF_SERVICE_MD,
 )
+from src.core.lucide_icons import lucide_svg
+from src.core.nav_sidebar import (
+    NAV_KEYBOARD_JS_HTML,
+    SIDEBAR_NAV_CSS,
+    render_sidebar_and_mobile_nav_html,
+)
 from src.core.paystack_billing import (
     DEV_TEST_AUTH_PROVIDER,
     DEV_TEST_USER_EMAIL,
@@ -73,6 +79,7 @@ from src.core.paystack_billing import (
     get_user_consents,
     record_consent,
     save_support_feedback,
+    update_user_account_settings,
     get_or_create_dev_test_user,
     get_or_create_user,
     get_tier_capabilities,
@@ -1312,7 +1319,7 @@ st.markdown(
         color: #E6EFEA;
         line-height: 1.45;
     }}
-    @media (max-width: 640px) {{
+    @media (max-width: 767px) {{
         [data-testid="stDialog"] [role="dialog"],
         [data-baseweb="modal"] [role="dialog"] {{
             width: calc(100vw - 20px) !important;
@@ -1363,29 +1370,31 @@ st.markdown(
             max-width: 100% !important;
             gap: 0.35rem !important;
         }}
-        [data-testid="stHorizontalBlock"]:has(button):not(:has(.card)):not(:has([data-baseweb="select"])):not(:has(.ov-fixed-pill-marker)) {{
+        [data-testid="stHorizontalBlock"]:has(button):not(:has(.card)):not(:has([data-baseweb="select"])):not(:has([data-testid="stSelectbox"])):not(:has(.ov-fixed-pill-marker)) {{
             flex-direction: row !important;
             flex-wrap: wrap !important;
         }}
-        [data-testid="stHorizontalBlock"]:has(button):not(:has(.card)):not(:has([data-baseweb="select"])):not(:has(.ov-fixed-pill-marker)) > [data-testid="stColumn"] {{
-            width: calc(50% - 0.25rem) !important;
+        [data-testid="stHorizontalBlock"]:has(button):not(:has(.card)):not(:has([data-baseweb="select"])):not(:has([data-testid="stSelectbox"])):not(:has(.ov-fixed-pill-marker)) > [data-testid="stColumn"] {{
+            width: calc(50% - 0.35rem) !important;
             min-width: 0 !important;
-            max-width: calc(50% - 0.25rem) !important;
-            flex: 0 0 calc(50% - 0.25rem) !important;
+            max-width: calc(50% - 0.35rem) !important;
+            flex: 0 0 calc(50% - 0.35rem) !important;
         }}
         [data-testid="stHorizontalBlock"]:has([data-baseweb="select"]),
+        [data-testid="stHorizontalBlock"]:has([data-testid="stSelectbox"]),
         [data-testid="stHorizontalBlock"]:has(.kpi-card),
         [data-testid="stHorizontalBlock"]:has(.card) {{
             flex-direction: column !important;
         }}
         [data-testid="stHorizontalBlock"]:has([data-baseweb="select"]) > [data-testid="stColumn"],
+        [data-testid="stHorizontalBlock"]:has([data-testid="stSelectbox"]) > [data-testid="stColumn"],
         [data-testid="stHorizontalBlock"]:has(.kpi-card) > [data-testid="stColumn"],
         [data-testid="stHorizontalBlock"]:has(.card) > [data-testid="stColumn"] {{
             width: 100% !important;
             max-width: 100% !important;
             flex: 1 1 100% !important;
         }}
-        [data-testid="stHorizontalBlock"]:has(button):not(:has(.card)):not(:has([data-baseweb="select"])):not(:has(.ov-fixed-pill-marker)) button {{
+        [data-testid="stHorizontalBlock"]:has(button):not(:has(.card)):not(:has([data-baseweb="select"])):not(:has([data-testid="stSelectbox"])):not(:has(.ov-fixed-pill-marker)) button {{
             padding: 0.36rem 0.4rem !important;
             font-size: 0.8rem !important;
             white-space: nowrap !important;
@@ -1448,12 +1457,13 @@ st.markdown(
             transform: none !important;
         }}
     }}
+    {SIDEBAR_NAV_CSS}
 </style>
 """,
     unsafe_allow_html=True,
 )
 
-PAGES = ["Picks", "Match", "Results", "Dashboard", "Account", "About"]
+PAGES = ["Today", "Picks", "Match", "Results", "Dashboard", "Account", "About"]
 EXTRA_PAGES = {"legal": "Legal", "admin": "Admin"}
 SPORTS = ["Football", "Basketball", "American Football"]
 NLRC_HELP_URL = "https://www.nlrc.gov.ng/"
@@ -1515,9 +1525,38 @@ def _request_plans_popup():
     st.session_state["_open_plans_requested"] = True
 
 
+def _request_settings_popup(tab_name: str = "Account"):
+    st.session_state["settings_popup_tab"] = tab_name
+    st.session_state["_open_settings_requested"] = True
+
+
+def _toggle_sports_nav():
+    st.session_state["nav_sports_expanded"] = not bool(st.session_state.get("nav_sports_expanded", False))
+
+
+def _toggle_more_drawer(open_state: Optional[bool] = None):
+    if open_state is None:
+        st.session_state["nav_more_drawer_open"] = not bool(st.session_state.get("nav_more_drawer_open", False))
+    else:
+        st.session_state["nav_more_drawer_open"] = bool(open_state)
+
+
+def _select_global_sport(new_sport: str):
+    if new_sport not in SPORTS:
+        return
+    st.session_state["active_sport"] = new_sport
+    _select_sport("picks", new_sport)
+    _select_sport("match", new_sport)
+    if st.session_state.get("active_page") not in ("Today", "Picks", "Match"):
+        st.session_state["active_page"] = "Today"
+        st.query_params["page"] = "today"
+    st.session_state["nav_more_drawer_open"] = False
+
+
 def _nav_to(page_name: str, query_val: Optional[str] = None):
     st.session_state["active_page"] = page_name
     st.query_params["page"] = (query_val or page_name).lower()
+    st.session_state["nav_more_drawer_open"] = False
     st.session_state.pop("_last_painted_view", None)
 
 
@@ -1985,6 +2024,237 @@ def open_terms_popup():
         st.rerun()
 
 
+@st.dialog("Settings", width="large", dismissible=True)
+def open_settings_popup():
+    """Focused 6-section Settings popup (Account, Plan & Billing, Notifications, Appearance, Privacy, Help)."""
+    user_ctx = get_current_user_plan()
+    tabs = ["Account", "Plan & Billing", "Notifications", "Appearance", "Privacy", "Help"]
+    if st.session_state.get("settings_popup_tab") not in tabs:
+        st.session_state["settings_popup_tab"] = "Account"
+
+    chosen_tab = st.radio(
+        "Settings Section",
+        tabs,
+        horizontal=True,
+        key="settings_popup_tab",
+    )
+
+    sec_icon_map = {
+        "Account": "user",
+        "Plan & Billing": "credit-card",
+        "Notifications": "bell",
+        "Appearance": "eye",
+        "Privacy": "lock",
+        "Help": "circle-question-mark",
+    }
+    sec_ico = lucide_svg(sec_icon_map.get(chosen_tab, "settings"), size=18, stroke="#4ADE80")
+    st.markdown(
+        f'<div style="display:flex;align-items:center;gap:0.5rem;margin:0.35rem 0 0.65rem 0;">'
+        f'{sec_ico}<strong style="font-size:1.05rem;">{chosen_tab}</strong></div>',
+        unsafe_allow_html=True,
+    )
+
+    with st.container(height=320, border=True):
+        if chosen_tab == "Account":
+            if not user_ctx["logged_in"]:
+                st.info("You are browsing in Free Preview mode. Sign in or create a free account (5 starter tokens) to manage account details.")
+                a1, a2 = st.columns(2)
+                with a1:
+                    if st.button("Go to Sign In", type="primary", use_container_width=True, key="set_go_signin"):
+                        _nav_to("Account", "account")
+                        st.rerun()
+                with a2:
+                    if st.button("Create Free Account", use_container_width=True, key="set_go_signup"):
+                        _nav_to("Account", "account")
+                        st.rerun()
+            else:
+                u = user_ctx["user"]
+                st.caption(f"Current email: **{u.email}** · Signed in via `{u.auth_provider}`")
+                new_disp = st.text_input("Display Name", value=user_ctx["display_name"], key="set_disp_name")
+                new_em = st.text_input(
+                    "Change Email Address",
+                    value=u.email,
+                    disabled=bool(user_ctx.get("is_dev_test")),
+                    help="Must be a valid, unused email address. Developer test account email is fixed.",
+                    key="set_change_email",
+                )
+                if st.button("Save Account Details", type="primary", use_container_width=True, key="set_save_acct_btn"):
+                    res = update_user_account_settings(
+                        email=u.email,
+                        display_name=new_disp,
+                        new_email=None if user_ctx.get("is_dev_test") else new_em,
+                    )
+                    if res.get("ok"):
+                        _invalidate_user_plan_cache()
+                        st.success(res["message"])
+                    else:
+                        st.error(res.get("error") or "Could not save account details.")
+
+                st.markdown("---")
+                st.markdown("**Delete Account & Data**")
+                st.caption("Permanently erases your profile, token ledger, unlocked picks, consents, and inquiries.")
+                del_in = st.text_input("Type DELETE to confirm account removal", key="set_del_confirm")
+                if st.button("Delete My Account Permanently", use_container_width=True, key="set_del_acct_btn"):
+                    if del_in.strip() == "DELETE":
+                        delete_user_account(u.email)
+                        _invalidate_user_plan_cache()
+                        if user_ctx.get("is_dev_test"):
+                            st.session_state.pop("dev_test_user_active", None)
+                        st.success("Your account and personal data have been permanently deleted.")
+                        st.rerun()
+                    else:
+                        st.warning("Type DELETE in capitals to confirm.")
+
+        elif chosen_tab == "Plan & Billing":
+            caps = user_ctx["caps"]
+            tok_txt = "Unlimited tokens" if user_ctx["unlimited"] else f"{user_ctx['tokens_left']} token(s) left"
+            st.markdown(f"**Current Plan:** {caps['name']} ({tok_txt})")
+            if user_ctx.get("logged_in") and getattr(user_ctx["user"], "current_period_end", None):
+                st.caption(f"Current period ends: {user_ctx['user'].current_period_end.strftime('%Y-%m-%d %H:%M UTC')}")
+            pb1, pb2 = st.columns(2)
+            with pb1:
+                if st.button("Manage / Compare Plans", type="primary", use_container_width=True, key="set_open_plans_btn"):
+                    _request_plans_popup()
+                    st.rerun()
+            with pb2:
+                if st.button("Read Refund Policy", use_container_width=True, key="set_open_refund_btn"):
+                    _trigger_terms_popup("Refund and Cancellation")
+            if user_ctx.get("logged_in") and user_ctx["plan"] != "free" and not user_ctx.get("is_dev_test"):
+                if st.button("Cancel Subscription", use_container_width=True, key="set_cancel_sub_btn"):
+                    c_res = cancel_user_subscription(user_ctx["email"], immediate=True)
+                    if c_res.get("ok"):
+                        _invalidate_user_plan_cache()
+                        st.success(c_res["message"])
+                    else:
+                        st.warning(c_res.get("error") or "Could not cancel subscription.")
+
+        elif chosen_tab == "Notifications":
+            tg_state = load_telegram_state()
+            cur_tg = bool(tg_state.get("enabled", True))
+            cur_em_notif = bool(getattr(user_ctx.get("user"), "email_notifications", 0)) if user_ctx["logged_in"] else False
+            cur_mkt = bool(getattr(user_ctx.get("user"), "marketing_consent_at", None) is not None) if user_ctx["logged_in"] else False
+
+            tg_on = st.toggle(
+                "Telegram daily digest messages (laptop automation)",
+                value=cur_tg,
+                disabled=is_online_readonly(),
+                key="set_tg_notif_toggle",
+            )
+            em_on = st.toggle(
+                "Email match & account alerts",
+                value=cur_em_notif,
+                disabled=not user_ctx["logged_in"],
+                key="set_em_notif_toggle",
+            )
+            mkt_ok = st.checkbox(
+                "Optional: I consent to receiving marketing picks & product update emails (unticked by default; declining costs nothing).",
+                value=cur_mkt if user_ctx["logged_in"] else False,
+                disabled=not user_ctx["logged_in"],
+                key="set_mkt_consent_chk",
+            )
+            if st.button("Save Notification Preferences", type="primary", use_container_width=True, key="set_save_notif_btn"):
+                if not is_online_readonly():
+                    set_telegram_enabled(bool(tg_on))
+                if user_ctx["logged_in"]:
+                    res = update_user_account_settings(user_ctx["email"], email_notifications=bool(em_on))
+                    record_consent(
+                        user_ctx["email"],
+                        "marketing_telegram",
+                        accepted=bool(mkt_ok),
+                        policy_version=POLICY_VERSION,
+                        source_form="settings_notifications",
+                    )
+                    _invalidate_user_plan_cache()
+                    if res.get("ok"):
+                        st.success("Notification preferences and consent record saved on the server.")
+                    else:
+                        st.error(res.get("error") or "Could not save notification preferences.")
+                else:
+                    st.success("Notification settings noted (sign in to store email & marketing preferences).")
+
+        elif chosen_tab == "Appearance":
+            cur_rm = bool(
+                getattr(user_ctx.get("user"), "reduce_motion_pref", st.session_state.get("pref_reduce_motion", False))
+                if user_ctx["logged_in"]
+                else st.session_state.get("pref_reduce_motion", False)
+            )
+            cur_lt = bool(
+                getattr(user_ctx.get("user"), "large_text_pref", st.session_state.get("pref_large_text", False))
+                if user_ctx["logged_in"]
+                else st.session_state.get("pref_large_text", False)
+            )
+            cur_hc = bool(
+                getattr(user_ctx.get("user"), "high_contrast_pref", st.session_state.get("pref_high_contrast", False))
+                if user_ctx["logged_in"]
+                else st.session_state.get("pref_high_contrast", False)
+            )
+            p_rm = st.checkbox("Reduce motion (turn off slide/ring/count-up animations)", value=cur_rm, key="set_app_rm")
+            p_lt = st.checkbox("Larger text (increase readable font scale)", value=cur_lt, key="set_app_lt")
+            p_hc = st.checkbox("High contrast borders & secondary labels", value=cur_hc, key="set_app_hc")
+
+            if st.button("Save Appearance", type="primary", use_container_width=True, key="set_save_app_btn"):
+                st.session_state["pref_reduce_motion"] = bool(p_rm)
+                st.session_state["pref_large_text"] = bool(p_lt)
+                st.session_state["pref_high_contrast"] = bool(p_hc)
+                if user_ctx["logged_in"]:
+                    res = update_user_account_settings(
+                        user_ctx["email"],
+                        reduce_motion=bool(p_rm),
+                        large_text=bool(p_lt),
+                        high_contrast=bool(p_hc),
+                    )
+                    _invalidate_user_plan_cache()
+                    if res.get("ok"):
+                        st.success("Appearance settings checked and saved on the server.")
+                    else:
+                        st.error(res.get("error") or "Could not save appearance settings.")
+                else:
+                    st.success("Appearance settings applied for this session.")
+
+        elif chosen_tab == "Privacy":
+            st.caption(ESSENTIAL_STORAGE_NOTICE)
+            if st.button("Open Cookie Policy", use_container_width=True, key="set_priv_cookie_btn"):
+                _trigger_terms_popup("Cookie Policy")
+            if user_ctx["logged_in"]:
+                export_json = json.dumps(export_user_data(user_ctx["email"]), indent=2)
+                st.download_button(
+                    "Download a Copy of My Data (JSON)",
+                    data=export_json,
+                    file_name="oddvault_my_data.json",
+                    mime="application/json",
+                    use_container_width=True,
+                    key="set_priv_export_btn",
+                )
+                cons_list = get_user_consents(user_ctx["email"], limit=15)
+                if cons_list:
+                    st.markdown("**Consent History**")
+                    st.dataframe(
+                        pd.DataFrame([
+                            {
+                                "Type": c["consent_type"],
+                                "Choice": "Accepted" if c["accepted"] else "Declined/Withdrawn",
+                                "Version": c["policy_version"],
+                                "Date": c["created_at"],
+                            }
+                            for c in cons_list
+                        ]),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                else:
+                    st.caption("No consent records logged yet.")
+            else:
+                st.info("Sign in to download your personal data export or view consent history.")
+
+        elif chosen_tab == "Help":
+            prefill = user_ctx.get("email") if (user_ctx.get("logged_in") and not user_ctx.get("is_dev_test")) else ""
+            _render_contact_feedback_form(key_prefix="settings_help", prefill_email=prefill or "")
+            st.caption(f"Report public code bugs at {BUSINESS_DETAILS['github_issues_url']}")
+
+    if st.button("Close", use_container_width=True, key="settings_popup_close"):
+        st.rerun()
+
+
 def _render_signin_gate_card(action_label: str = "unlock this prediction", key_suffix: str = "gate"):
     """Prompt signed-out visitors on their first prediction with 5 free starter tokens."""
     st.markdown(
@@ -2189,10 +2459,10 @@ def render_footer():
         if st.button("Terms & Privacy", use_container_width=True, key="footer_terms_btn"):
             _trigger_terms_popup("Terms of Use")
     with f3:
-        if st.button("Cookie & Refunds", use_container_width=True, key="footer_cookie_btn"):
+        if st.button("Cookies & Refunds", use_container_width=True, key="footer_cookie_btn"):
             _trigger_terms_popup("Cookie Policy")
     with f4:
-        if st.button("Accessibility & Contact", use_container_width=True, key="footer_a11y_btn"):
+        if st.button("Accessibility", use_container_width=True, key="footer_a11y_btn"):
             _trigger_terms_popup("Accessibility Statement")
     with f5:
         st.button("Admin", use_container_width=True, key="footer_admin_btn", on_click=_nav_to, args=("Admin", "admin"))
@@ -2262,6 +2532,7 @@ def _render_floating_token_pill(user_ctx: dict) -> None:
 
 def render_top_nav() -> str:
     alias = {
+        "today": "Today",
         "picks": "Picks",
         "top5": "Picks",
         "home": "Picks",
@@ -2274,6 +2545,7 @@ def render_top_nav() -> str:
         "tokens": "Dashboard",
         "profile": "Dashboard",
         "account": "Account",
+        "createaccount": "Account",
         "billing": "Account",
         "subscribe": "Account",
         "legal": "About",
@@ -2281,6 +2553,7 @@ def render_top_nav() -> str:
         "privacy": "About",
         "admin": "Admin",
         "about": "About",
+        "learn": "About",
     }
     all_valid = set(PAGES) | set(EXTRA_PAGES.values())
     qp = st.query_params.get("page", "")
@@ -2295,13 +2568,88 @@ def render_top_nav() -> str:
     user_ctx = get_current_user_plan()
     if st.session_state.pop("_open_plans_requested", False):
         open_plans_popup()
+    if st.session_state.pop("_open_settings_requested", False):
+        open_settings_popup()
+
+    # Apply server/session Appearance preferences cleanly via CSS rules
+    rm_on = bool(
+        getattr(user_ctx.get("user"), "reduce_motion_pref", False)
+        if user_ctx.get("logged_in")
+        else st.session_state.get("pref_reduce_motion", False)
+    )
+    lt_on = bool(
+        getattr(user_ctx.get("user"), "large_text_pref", False)
+        if user_ctx.get("logged_in")
+        else st.session_state.get("pref_large_text", False)
+    )
+    hc_on = bool(
+        getattr(user_ctx.get("user"), "high_contrast_pref", False)
+        if user_ctx.get("logged_in")
+        else st.session_state.get("pref_high_contrast", False)
+    )
+    pref_css = []
+    if rm_on:
+        pref_css.append("*, *::before, *::after { animation: none !important; transition: none !important; }")
+    if lt_on:
+        pref_css.append("html, body, .stApp p, .stApp li, .card-meta { font-size: 1.07rem !important; line-height: 1.58 !important; }")
+    if hc_on:
+        pref_css.append(".card, [data-testid='stExpander'], .ov-sidebar { border-color: #4ADE80 !important; } .card-meta, .stCaption { color: #E2ECE6 !important; }")
+    if pref_css:
+        st.markdown(f"<style>{' '.join(pref_css)}</style>", unsafe_allow_html=True)
+
+    active_page = st.session_state["active_page"]
+    active_sport = st.session_state.get("active_sport") or st.session_state.get("picks_sport") or "Football"
+    sports_expanded = bool(st.session_state.get("nav_sports_expanded", False))
+    more_drawer_open = bool(st.session_state.get("nav_more_drawer_open", False))
+
+    logo_svg = _read_logo_svg()
+    nav_html = render_sidebar_and_mobile_nav_html(
+        active_page=active_page,
+        active_sport=active_sport,
+        user_ctx=user_ctx,
+        sports_expanded=sports_expanded,
+        more_drawer_open=more_drawer_open,
+        logo_svg=logo_svg,
+    )
+    st.markdown(nav_html, unsafe_allow_html=True)
+
+    # Accessible visually-hidden bridge buttons so sidebar/mobile JS triggers instant Streamlit reruns without full reloads
+    with st.container(key="ov_nav_bridge"):
+        st.markdown('<span class="ov-bridge-anchor" aria-hidden="true"></span>', unsafe_allow_html=True)
+        st.button("Today", key="nav_bridge_Today", on_click=_nav_to, args=("Today", "today"))
+        st.button("Picks", key="nav_bridge_Picks", on_click=_nav_to, args=("Picks", "picks"))
+        st.button("Match", key="nav_bridge_Match", on_click=_nav_to, args=("Match", "match"))
+        st.button("Results", key="nav_bridge_Results", on_click=_nav_to, args=("Results", "results"))
+        st.button("Dashboard", key="nav_bridge_Dashboard", on_click=_nav_to, args=("Dashboard", "dashboard"))
+        if st.button("Plans", key="nav_bridge_Plans"):
+            open_plans_popup()
+        st.button("Sports", key="nav_bridge_Sports", on_click=_toggle_sports_nav)
+        st.button("Football", key="nav_bridge_Sport_Football", on_click=_select_global_sport, args=("Football",))
+        st.button("Basketball", key="nav_bridge_Sport_Basketball", on_click=_select_global_sport, args=("Basketball",))
+        st.button("American Football", key="nav_bridge_Sport_NFL", on_click=_select_global_sport, args=("American Football",))
+        st.button("About", key="nav_bridge_About", on_click=_nav_to, args=("About", "about"))
+        if st.button("Terms", key="nav_bridge_Legal"):
+            _trigger_terms_popup("Terms of Use")
+        if st.button("Settings", key="nav_bridge_Settings"):
+            open_settings_popup()
+        st.button("Account", key="nav_bridge_Account", on_click=_nav_to, args=("Account", "account"))
+        st.button("Create account", key="nav_bridge_CreateAccount", on_click=_nav_to, args=("Account", "account"))
+        if user_ctx.get("logged_in"):
+            if st.button("Sign out", key="nav_bridge_SignOut"):
+                _invalidate_user_plan_cache()
+                if user_ctx.get("is_dev_test"):
+                    st.session_state.pop("dev_test_user_active", None)
+                    st.rerun()
+                else:
+                    st.logout()
+        st.button("More", key="nav_bridge_More", on_click=_toggle_more_drawer, args=(None,))
+        st.button("Close More", key="nav_bridge_MoreClose", on_click=_toggle_more_drawer, args=(False,))
 
     pill_slot = st.empty()
     with pill_slot.container():
         if user_ctx.get("logged_in"):
             _render_floating_token_pill(user_ctx)
         else:
-            # Reserve lightweight guest pill without claiming signed-in token state
             pass
 
     greeting = time_greeting_wat()
@@ -2321,7 +2669,6 @@ def render_top_nav() -> str:
         u_initials = email_initials(user_ctx["user"].email)
     u_avatar = render_initials_circle_html(u_initials, variant="user", size=28)
     mode_lbl = "Online Snapshot" if is_online_readonly() else "Laptop Mode"
-    logo_svg = _read_logo_svg()
     st.markdown(
         f"""
         <a href="#main-content" class="skip-link">Skip to main content</a>
@@ -2338,30 +2685,10 @@ def render_top_nav() -> str:
                 <div class="brand-mode-pill">{plan_pill} · {mode_lbl}</div>
             </div>
         </header>
+        <div id="main-content" tabindex="-1" aria-label="Main content start"></div>
         """,
         unsafe_allow_html=True,
     )
-
-    cols = st.columns([0.95, 0.95, 1.0, 1.3, 1.05, 0.95, 0.85, 0.85])
-    for col, page_name in zip(cols[:6], PAGES):
-        is_active = st.session_state["active_page"] == page_name
-        with col:
-            st.button(
-                page_name,
-                key=f"nav_{page_name}",
-                type="primary" if is_active else "secondary",
-                use_container_width=True,
-                on_click=_nav_to,
-                args=(page_name,),
-            )
-    with cols[6]:
-        if st.button("Plans", key="nav_open_plans", use_container_width=True):
-            open_plans_popup()
-    with cols[7]:
-        if st.button("Terms", key="nav_open_terms", use_container_width=True):
-            _trigger_terms_popup("Terms of Use")
-
-    st.markdown('<div id="main-content" tabindex="-1" aria-label="Main content start"></div>', unsafe_allow_html=True)
 
     if user_ctx.get("is_dev_test") and is_dev_login_allowed():
         cur_mode_lbl = "Free" if user_ctx["plan"] == "free" else f"Premium ({user_ctx['caps']['name']})"
@@ -2412,7 +2739,7 @@ def render_sport_tabs(key_prefix: str) -> str:
     if f"{key_prefix}_prev_idx" not in st.session_state:
         st.session_state[f"{key_prefix}_prev_idx"] = 0
 
-    icons = {"Football": "⚽ Football", "Basketball": "🏀 Basketball", "American Football": "🏈 NFL"}
+    icons = {"Football": "Football", "Basketball": "Basketball", "American Football": "NFL"}
     cur_sport = st.session_state[f"{key_prefix}_sport"]
     cur_idx = SPORTS.index(cur_sport) if cur_sport in SPORTS else 0
     prev_idx = st.session_state.get(f"{key_prefix}_prev_idx", cur_idx)
@@ -2950,6 +3277,21 @@ def _picks_workspace_fragment():
 
 def render_picks_page():
     _picks_workspace_fragment()
+
+
+@st.fragment
+def _today_workspace_fragment():
+    sport = render_sport_tabs("picks")
+    db_path = get_db_path()
+    eff_plan = get_current_user_plan()["plan"]
+    _render_today_section(db_path, sport, user_plan=eff_plan)
+    painted = st.session_state.setdefault("_painted_views_once", set())
+    if isinstance(painted, set):
+        painted.add("today")
+
+
+def render_today_page():
+    _today_workspace_fragment()
 
 
 # ============================================================
@@ -4540,7 +4882,9 @@ def main():
     _ensure_app_db_initialized(db_path)
 
     page = render_top_nav()
-    if page == "Picks":
+    if page == "Today":
+        render_today_page()
+    elif page == "Picks":
         render_picks_page()
     elif page == "Match":
         render_match_page()
@@ -4558,7 +4902,7 @@ def main():
         render_about_page()
 
     render_footer()
-    components.html(COUNT_UP_JS_HTML, height=0, width=1)
+    components.html(COUNT_UP_JS_HTML + NAV_KEYBOARD_JS_HTML, height=0, width=1)
 
 
 if __name__ == "__main__":
