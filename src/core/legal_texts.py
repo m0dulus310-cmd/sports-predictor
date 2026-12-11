@@ -1,10 +1,32 @@
 """Plain-English Legal templates and Paystack Test Mode reference for OddVault."""
 
+LEGAL_LAST_UPDATED = "December 11, 2026"
+
 LEGAL_REVIEW_BANNER = (
     "Template Notice: These legal pages are plain-English starting templates. "
     "Before taking real payments, have a qualified lawyer review them for Nigerian law "
     "(including the Nigeria Data Protection Act - NDPA, gaming/prediction rules, and tax obligations)."
 )
+
+LEGAL_RESPONSIBLE_NOTE = (
+    "18+ & Responsible Gambling: OddVault picks are research-based probabilities, not guarantees. "
+    "Past accuracy never promises future wins. Bet only what you can afford to lose."
+)
+
+LEGAL_SUMMARIES = {
+    "Terms of Use": (
+        "In plain English: OddVault is a statistical sports research tool, not a betting site. "
+        "You must be 18+ to use it, picks are never guaranteed, and during Test Mode no real money is charged."
+    ),
+    "Privacy Policy": (
+        "In plain English: We collect only your email, plan tier, token balance, terms consent, and billing dates. "
+        "Paystack handles card details securely off-site, and you can delete your account anytime."
+    ),
+    "Refund and Cancellation": (
+        "In plain English: Cancel anytime to stop future renewals, with a 3-day grace window if a renewal fails. "
+        "Fees cover software/data access and are not refunded for lost bets."
+    ),
+}
 
 TERMS_OF_SERVICE_MD = """
 ### Terms of Service (Template)

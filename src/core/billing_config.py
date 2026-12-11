@@ -135,3 +135,54 @@ def format_tier_price(usd_amount: float, currency: str = "USD") -> str:
 def usd_to_ngn_kobo(usd_amount: float) -> int:
     ngn = convert_usd_amount(usd_amount, "NGN")
     return max(100, int(round(ngn * 100)))
+
+
+def build_plans_popup_data(
+    user_plan: str = "free",
+    currency: str = "USD",
+    selected_paid_tier: str = "pro",
+) -> Dict:
+    """Build Free vs Premium card specs directly from TIER_CONFIGS for the Plans popup."""
+    eff = str(user_plan or "free").strip().lower()
+    is_paid = eff in (*PAID_TIERS, "premium")
+
+    active_paid_key = ("vault" if eff == "premium" else eff) if is_paid else (
+        selected_paid_tier if selected_paid_tier in PAID_TIERS else "pro"
+    )
+    free_cfg = TIER_CONFIGS["free"]
+    prem_cfg = TIER_CONFIGS[active_paid_key]
+
+    cur = currency.upper() if currency and currency.upper() in CURRENCY_RATES else "USD"
+    free_price = f"{format_tier_price(free_cfg['price_usd'], cur)} / month"
+    prem_local = format_tier_price(prem_cfg["price_usd"], cur)
+    prem_usd = f" (${prem_cfg['price_usd']}/mo)" if cur != "USD" else ""
+    prem_price = f"{prem_local}/mo{prem_usd}"
+
+    return {
+        "currency": cur,
+        "is_premium_user": is_paid,
+        "selected_paid_tier": active_paid_key,
+        "note": "Cancel anytime. Picks are not guaranteed.",
+        "free_card": {
+            "key": "free",
+            "name": free_cfg["name"],
+            "price": free_price,
+            "features": list(free_cfg["features"]),
+            "is_current": not is_paid,
+            "badge": "Your plan" if not is_paid else "",
+            "button_label": "Continue on Free" if not is_paid else "Downgrade on Account",
+        },
+        "premium_card": {
+            "key": active_paid_key,
+            "name": f"Premium · {prem_cfg['name']}" if prem_cfg["name"] != "Premium" else "Premium",
+            "tier_name": prem_cfg["name"],
+            "price": prem_price,
+            "features": list(prem_cfg["features"]),
+            "is_current": is_paid,
+            "recommended": True,
+            "recommended_label": "Recommended",
+            "badge": "Your plan" if is_paid else "Recommended",
+            "show_subscribe_button": not is_paid,
+            "button_label": "Manage Plan" if is_paid else f"Subscribe — {prem_cfg['name']} (Test Mode)",
+        },
+    }

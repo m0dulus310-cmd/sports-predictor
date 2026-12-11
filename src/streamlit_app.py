@@ -27,12 +27,16 @@ from src.core.billing_config import (
     PAID_TIERS,
     PREMIUM_CURRENCY,
     TIER_CONFIGS,
+    build_plans_popup_data,
     format_tier_price,
     usd_to_ngn_kobo,
 )
 from src.core.daily_log import load_last_run_status
 from src.core.legal_texts import (
+    LEGAL_LAST_UPDATED,
+    LEGAL_RESPONSIBLE_NOTE,
     LEGAL_REVIEW_BANNER,
+    LEGAL_SUMMARIES,
     PAYSTACK_TEST_MODE_GUIDE_MD,
     PRIVACY_POLICY_MD,
     REFUND_POLICY_MD,
@@ -902,7 +906,83 @@ st.markdown(
         font-weight: 700;
         text-decoration: underline;
     }}
+    /* Popup Dialogs (st.dialog width="large" ~720px, dimmed backdrop, centered, internal scroll) */
+    [data-testid="stDialog"] [data-baseweb="modal"] {{
+        background-color: rgba(4, 9, 7, 0.78) !important;
+        backdrop-filter: blur(4px);
+    }}
+    [data-testid="stDialog"] [data-baseweb="modal"] > div {{
+        display: flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        width: 100% !important;
+        background: transparent !important;
+    }}
+    [data-testid="stDialog"] [role="dialog"],
+    [data-baseweb="modal"] [role="dialog"] {{
+        margin: auto !important;
+        width: min(720px, calc(100vw - 24px)) !important;
+        max-width: 720px !important;
+        max-height: 85vh !important;
+        overflow-y: auto !important;
+        background: linear-gradient(165deg, #16221C 0%, #0F1713 100%) !important;
+        border: 1px solid rgba(74, 222, 128, 0.36) !important;
+        border-radius: 18px !important;
+        color: #F1F5F2 !important;
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.72), 0 0 28px rgba(34, 197, 94, 0.14) !important;
+        animation: oddvaultDialogIn 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    }}
+    @keyframes oddvaultDialogIn {{
+        from {{ opacity: 0; transform: translateY(8px) scale(0.985); }}
+        to {{ opacity: 1; transform: translateY(0) scale(1); }}
+    }}
+    [data-testid="stDialog"] [role="dialog"] button[aria-label="Close"] {{
+        color: #F1F5F2 !important;
+        background-color: #1B2922 !important;
+        border: 1px solid #2A3F34 !important;
+        border-radius: 999px !important;
+    }}
+    [data-testid="stDialog"] [role="dialog"] button[aria-label="Close"]:focus-visible {{
+        outline: 2px solid #4ADE80 !important;
+        outline-offset: 2px !important;
+    }}
+    .check-list {{
+        list-style: none;
+        padding-left: 0;
+        margin: 0.65rem 0 0 0;
+    }}
+    .check-list li {{
+        display: flex;
+        align-items: flex-start;
+        gap: 0.45rem;
+        font-size: 0.88rem;
+        color: #E6EFEA;
+        margin-bottom: 0.36rem;
+        line-height: 1.4;
+    }}
+    .check-mark {{
+        color: #4ADE80;
+        font-weight: 800;
+        flex-shrink: 0;
+    }}
+    .legal-summary-box {{
+        background: rgba(34, 197, 94, 0.08);
+        border: 1px solid rgba(34, 197, 94, 0.32);
+        border-radius: 12px;
+        padding: 0.72rem 0.9rem;
+        margin: 0.45rem 0 0.75rem 0;
+        font-size: 0.88rem;
+        color: #E6EFEA;
+        line-height: 1.45;
+    }}
     @media (max-width: 640px) {{
+        [data-testid="stDialog"] [role="dialog"],
+        [data-baseweb="modal"] [role="dialog"] {{
+            width: calc(100vw - 20px) !important;
+            max-width: calc(100vw - 20px) !important;
+            max-height: 85vh !important;
+            border-radius: 16px !important;
+        }}
         *, *::before, *::after {{
             box-sizing: border-box;
         }}
@@ -1074,6 +1154,170 @@ def get_current_user_plan() -> dict:
     }
 
 
+def _trigger_terms_popup(tab_name: str = "Terms of Use"):
+    """Open the Terms/Privacy/Refunds dialog focused on the requested document."""
+    st.session_state["terms_popup_doc"] = tab_name
+    open_terms_popup()
+
+
+@st.dialog("Plans & Access", width="large", dismissible=True)
+def open_plans_popup():
+    """Focused Free vs Premium comparison popup (reads all plan data from billing_config)."""
+    user_ctx = get_current_user_plan()
+    eff_plan = user_ctx["plan"]
+    is_paid = eff_plan in (*PAID_TIERS, "premium")
+
+    mode_txt = "TEST MODE ONLY · No real money moves" if BILLING_TEST_MODE else "Live Billing"
+    st.caption(f"{mode_txt} · Card details are handled safely on Paystack's hosted checkout.")
+
+    c_cur, c_tier = st.columns(2)
+    cur_keys = list(CURRENCY_RATES.keys())
+    with c_cur:
+        sel_cur = st.selectbox(
+            "Currency",
+            cur_keys,
+            format_func=lambda c: CURRENCY_RATES[c]["label"],
+            key="plans_popup_currency",
+        )
+    with c_tier:
+        if is_paid:
+            active_tier_key = "vault" if eff_plan == "premium" else eff_plan
+            st.caption(f"Current Premium option: **{TIER_CONFIGS[active_tier_key]['name']}**")
+            sel_tier = active_tier_key
+        else:
+            sel_tier = st.selectbox(
+                "Premium option",
+                list(PAID_TIERS),
+                index=list(PAID_TIERS).index("pro") if "pro" in PAID_TIERS else 0,
+                format_func=lambda k: f"{TIER_CONFIGS[k]['name']} (${TIER_CONFIGS[k]['price_usd']}/mo)",
+                key="plans_popup_tier_sel",
+            )
+
+    pdata = build_plans_popup_data(user_plan=eff_plan, currency=sel_cur, selected_paid_tier=sel_tier)
+    free_c = pdata["free_card"]
+    prem_c = pdata["premium_card"]
+
+    col_free, col_prem = st.columns(2)
+    with col_free:
+        free_badge = _badge_html("Your plan", "neutral") if free_c["is_current"] else ""
+        free_items = "".join(
+            f'<li><span class="check-mark">&#10003;</span><span>{it}</span></li>'
+            for it in free_c["features"]
+        )
+        free_border = "border-color:#22C55E;" if free_c["is_current"] else ""
+        st.markdown(
+            f"""
+            <div class="card plan-card" style="{free_border}">
+                <div class="card-meta">Starter Access {free_badge}</div>
+                <div class="card-title">{free_c['name']} — {free_c['price']}</div>
+                <ul class="check-list">{free_items}</ul>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        if free_c["is_current"]:
+            if st.button(free_c["button_label"], use_container_width=True, key="plans_pop_free_btn"):
+                st.rerun()
+        else:
+            if st.button(free_c["button_label"], use_container_width=True, key="plans_pop_free_acct_btn"):
+                st.session_state["active_page"] = "Account"
+                st.query_params["page"] = "account"
+                st.rerun()
+
+    with col_prem:
+        rec_badge = _badge_html(prem_c["recommended_label"], "value")
+        cur_badge = _badge_html("Your plan", "reliable") if prem_c["is_current"] else ""
+        prem_items = "".join(
+            f'<li><span class="check-mark">&#10003;</span><span>{it}</span></li>'
+            for it in prem_c["features"]
+        )
+        st.markdown(
+            f"""
+            <div class="card plan-card card-featured" style="border:1.5px solid #22C55E;">
+                <div class="card-meta" style="color:#4ADE80;">{rec_badge}{cur_badge}</div>
+                <div class="card-title">{prem_c['name']} — {prem_c['price']}</div>
+                <ul class="check-list">{prem_items}</ul>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        if prem_c["show_subscribe_button"]:
+            if user_ctx["logged_in"]:
+                if st.button(prem_c["button_label"], type="primary", use_container_width=True, key="plans_pop_sub_btn"):
+                    lim = RateLimiter(max_attempts=5, window_seconds=60)
+                    if not lim.check_and_record(f"checkout:{user_ctx['email']}"):
+                        st.warning("Too many checkout attempts. Please wait a minute and try again.")
+                    else:
+                        res = create_checkout_session(user_email=user_ctx["email"], target_tier=sel_tier)
+                        if res.get("ok"):
+                            st.session_state["popup_checkout_url"] = res["authorization_url"]
+                            st.session_state["popup_checkout_name"] = prem_c["tier_name"]
+                        else:
+                            st.warning(res.get("error") or "Could not start Paystack Test checkout.")
+            else:
+                if st.button("Sign in to Subscribe (Test Mode)", type="primary", use_container_width=True, key="plans_pop_signin_btn"):
+                    st.session_state["active_page"] = "Account"
+                    st.query_params["page"] = "account"
+                    st.rerun()
+        else:
+            if st.button("Manage Subscription", type="secondary", use_container_width=True, key="plans_pop_manage_btn"):
+                st.session_state["active_page"] = "Account"
+                st.query_params["page"] = "account"
+                st.rerun()
+
+    if st.session_state.get("popup_checkout_url") and not is_paid:
+        st.link_button(
+            f"Open Paystack Hosted Checkout — {st.session_state.get('popup_checkout_name', 'Premium')} (Test Mode)",
+            st.session_state["popup_checkout_url"],
+            type="primary",
+            use_container_width=True,
+        )
+
+    st.caption(pdata["note"])
+    if st.button("Close", use_container_width=True, key="plans_popup_close"):
+        st.session_state.pop("popup_checkout_url", None)
+        st.rerun()
+
+
+@st.dialog("Terms, Privacy & Refunds", width="large", dismissible=True)
+def open_terms_popup():
+    """Focused Terms of Use, Privacy Policy & Refund Policy dialog with in-popup tab switching."""
+    st.caption(f"Last updated: {LEGAL_LAST_UPDATED} · {LEGAL_REVIEW_BANNER}")
+
+    docs = ["Terms of Use", "Privacy Policy", "Refund and Cancellation"]
+    if st.session_state.get("terms_popup_doc") not in docs:
+        st.session_state["terms_popup_doc"] = "Terms of Use"
+
+    chosen_doc = st.radio(
+        "Document",
+        docs,
+        horizontal=True,
+        label_visibility="collapsed",
+        key="terms_popup_doc",
+    )
+
+    summary_txt = LEGAL_SUMMARIES.get(chosen_doc, "")
+    if summary_txt:
+        st.markdown(f'<div class="legal-summary-box">{summary_txt}</div>', unsafe_allow_html=True)
+
+    with st.container(height=265, border=True):
+        if chosen_doc == "Terms of Use":
+            st.markdown(TERMS_OF_SERVICE_MD)
+        elif chosen_doc == "Privacy Policy":
+            st.markdown(PRIVACY_POLICY_MD)
+        else:
+            st.markdown(REFUND_POLICY_MD)
+            with st.expander("Paystack Test Mode Cards Reference"):
+                st.markdown(PAYSTACK_TEST_MODE_GUIDE_MD)
+
+    st.markdown(
+        f'<div class="caution-banner" style="margin-top:0.75rem;">{LEGAL_RESPONSIBLE_NOTE}</div>',
+        unsafe_allow_html=True,
+    )
+    if st.button("Close", use_container_width=True, key="terms_popup_close"):
+        st.rerun()
+
+
 def _render_signin_gate_card(action_label: str = "unlock this prediction", key_suffix: str = "gate"):
     """Prompt signed-out visitors on their first prediction with 5 free starter tokens."""
     st.markdown(
@@ -1090,9 +1334,20 @@ def _render_signin_gate_card(action_label: str = "unlock this prediction", key_s
         unsafe_allow_html=True,
     )
     agreed = st.checkbox(
-        "I am 18+, accept the Terms of Service and Privacy Policy (NDPA), and understand OddVault picks aren't guaranteed.",
+        "I am 18+, accept the Terms of Use, Privacy Policy (NDPA), and Refund Policy, and understand OddVault picks aren't guaranteed.",
         key=f"gate_terms_{key_suffix}",
     )
+    l1, l2, l3 = st.columns(3)
+    with l1:
+        if st.button("Read Terms of Use", use_container_width=True, key=f"gate_tos_{key_suffix}"):
+            _trigger_terms_popup("Terms of Use")
+    with l2:
+        if st.button("Privacy Policy", use_container_width=True, key=f"gate_priv_{key_suffix}"):
+            _trigger_terms_popup("Privacy Policy")
+    with l3:
+        if st.button("Refunds", use_container_width=True, key=f"gate_ref_{key_suffix}"):
+            _trigger_terms_popup("Refund and Cancellation")
+
     c1, c2 = st.columns(2)
     with c1:
         if _oidc_configured():
@@ -1101,10 +1356,8 @@ def _render_signin_gate_card(action_label: str = "unlock this prediction", key_s
         else:
             st.info("Google Login activates once `[auth]` is configured in Secrets. Visit **Account** for setup & plans.")
     with c2:
-        if st.button("View Plans ($6 · $15 · $25)", key=f"gate_plans_{key_suffix}"):
-            st.session_state["active_page"] = "Account"
-            st.query_params["page"] = "account"
-            st.rerun()
+        if st.button("View Plans ($6 · $15 · $25)", use_container_width=True, key=f"gate_plans_{key_suffix}"):
+            open_plans_popup()
 
 
 def _unlock_match_access(match_key: str, action_label: str = "unlock this prediction", key_suffix: str = "m") -> dict:
@@ -1120,10 +1373,13 @@ def _unlock_match_access(match_key: str, action_label: str = "unlock this predic
             f'<div class="caution-banner"><strong>Out of prediction tokens (0 left):</strong> {res["reason"]}</div>',
             unsafe_allow_html=True,
         )
-        if st.button("Upgrade Plan on Account Page ($6 · $15 · $25)", type="primary", key=f"upg_btn_{key_suffix}"):
-            st.session_state["active_page"] = "Account"
-            st.query_params["page"] = "account"
-            st.rerun()
+        b1, b2 = st.columns(2)
+        with b1:
+            if st.button("Compare Plans & Subscribe", type="primary", use_container_width=True, key=f"upg_btn_{key_suffix}"):
+                open_plans_popup()
+        with b2:
+            if st.button("Terms & Refunds", use_container_width=True, key=f"upg_terms_btn_{key_suffix}"):
+                _trigger_terms_popup("Refund and Cancellation")
         return {"ok": False}
 
     if res.get("unlimited"):
@@ -1175,15 +1431,22 @@ def render_footer():
             Past performance never promises future results. Bet only what you can afford to lose.
             Need support or regulation info in Nigeria? Visit
             <a href="{NLRC_HELP_URL}" target="_blank" rel="noopener noreferrer">National Lottery Regulatory Commission (NLRC)</a>.
-            <div style="margin-top:0.4rem; color:#8FA39A; font-size:0.8rem;">
-                <a href="?page=legal" target="_self" style="color:#8FA39A;">Terms · Privacy (NDPA) · Refunds</a>
-                &nbsp;|&nbsp;
-                <a href="?page=admin" target="_self" style="color:#8FA39A;">Admin</a>
-            </div>
         </div>
         """,
         unsafe_allow_html=True,
     )
+    f1, f2, f3 = st.columns([1.1, 1.4, 0.8])
+    with f1:
+        if st.button("View Plans", use_container_width=True, key="footer_plans_btn"):
+            open_plans_popup()
+    with f2:
+        if st.button("Terms, Privacy & Refunds", use_container_width=True, key="footer_terms_btn"):
+            _trigger_terms_popup("Terms of Use")
+    with f3:
+        if st.button("Admin", use_container_width=True, key="footer_admin_btn"):
+            st.session_state["active_page"] = "Admin"
+            st.query_params["page"] = "admin"
+            st.rerun()
 
 
 def render_top_nav() -> str:
@@ -1199,9 +1462,9 @@ def render_top_nav() -> str:
         "account": "Account",
         "billing": "Account",
         "subscribe": "Account",
-        "legal": "Legal",
-        "terms": "Legal",
-        "privacy": "Legal",
+        "legal": "About",
+        "terms": "About",
+        "privacy": "About",
         "admin": "Admin",
         "about": "About",
     }
@@ -1253,8 +1516,8 @@ def render_top_nav() -> str:
         unsafe_allow_html=True,
     )
 
-    cols = st.columns(len(PAGES))
-    for col, page_name in zip(cols, PAGES):
+    cols = st.columns([1, 1, 1, 1, 1, 0.9, 0.9])
+    for col, page_name in zip(cols[:5], PAGES):
         is_active = st.session_state["active_page"] == page_name
         with col:
             if st.button(
@@ -1266,6 +1529,12 @@ def render_top_nav() -> str:
                 st.session_state["active_page"] = page_name
                 st.query_params["page"] = page_name.lower()
                 st.rerun()
+    with cols[5]:
+        if st.button("Plans", key="nav_open_plans", use_container_width=True):
+            open_plans_popup()
+    with cols[6]:
+        if st.button("Terms", key="nav_open_terms", use_container_width=True):
+            _trigger_terms_popup("Terms of Use")
 
     return st.session_state["active_page"]
 
@@ -2609,8 +2878,7 @@ def render_account_page():
             st.rerun()
     with qa3:
         if st.button("Manage Subscription", type="primary", use_container_width=True, key="qa_manage_sub"):
-            st.session_state["acct_focus_billing"] = True
-            st.rerun()
+            open_plans_popup()
 
     # Notification Settings card
     with st.expander("Notification Settings", expanded=True):
@@ -2646,42 +2914,13 @@ def render_account_page():
             "your plan updates automatically once Paystack's signed webhook confirms payment."
         )
 
-    cur_keys = list(CURRENCY_RATES.keys())
-    selected_cur = st.selectbox(
-        "Display currency (approximate conversion; Paystack Nigeria charges NGN equivalent in Test Mode)",
-        cur_keys,
-        format_func=lambda c: CURRENCY_RATES[c]["label"],
-        key="acct_currency_sel",
-    )
-
-    # Display all 4 tiers in a clean 2x2 grid (Free + Starter $6 + Pro $15 + Vault $25)
-    for row_pair in (("free", "starter"), ("pro", "vault")):
-        cols = st.columns(2)
-        for col, t_key in zip(cols, row_pair):
-            cfg = TIER_CONFIGS[t_key]
-            items_html = "".join(f"<li>{it}</li>" for it in cfg["features"])
-            if cfg["price_usd"] == 0:
-                price_str = f"{format_tier_price(0, selected_cur)} · {cfg['tokens']} free tokens"
-            else:
-                local_p = format_tier_price(cfg["price_usd"], selected_cur)
-                usd_note = f" (${cfg['price_usd']}/mo)" if selected_cur != "USD" else "/mo"
-                tok_lbl = "Unlimited" if cfg["unlimited"] else f"{cfg['tokens']} tokens/mo"
-                price_str = f"{local_p}{usd_note} · {tok_lbl}"
-            feat_cls = "card-featured" if t_key == "vault" else ""
-            border_style = "border-color:#22C55E;" if t_key == "pro" else ""
-            meta_color = "color:#4ADE80;" if t_key in ("pro", "vault") else ""
-            sub_tag = "Starter Tier" if t_key == "free" else "Test Mode Subscription"
-            with col:
-                st.markdown(
-                    f"""
-                    <div class="card {feat_cls}" style="{border_style}">
-                        <div class="card-meta" style="{meta_color}">{sub_tag}</div>
-                        <div class="card-title">{cfg['name']} — {price_str}</div>
-                        <ul style="margin:0.5rem 0 0 1.1rem; color:#F1F5F2; font-size:0.88rem;">{items_html}</ul>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
+    pc1, pc2 = st.columns(2)
+    with pc1:
+        if st.button("Open Plans Comparison (Free vs Premium)", type="primary", use_container_width=True, key="acct_open_plans_pop"):
+            open_plans_popup()
+    with pc2:
+        if st.button("Terms of Use, Privacy & Refunds", use_container_width=True, key="acct_open_terms_pop"):
+            _trigger_terms_popup("Terms of Use")
 
     if not user_ctx["logged_in"]:
         st.markdown("#### Sign in or Create Free Account (5 Tokens Included)")
@@ -2690,9 +2929,20 @@ def render_account_page():
             "We store only your email, plan status, token balance, terms consent, and subscription dates."
         )
         agreed = st.checkbox(
-            "I am 18+, accept the Terms of Service and Privacy Policy (NDPA), and understand OddVault picks aren't guaranteed.",
+            "I am 18+, accept the Terms of Use, Privacy Policy (NDPA), and Refund Policy, and understand OddVault picks aren't guaranteed.",
             key="signup_terms_check",
         )
+        s_l1, s_l2, s_l3 = st.columns(3)
+        with s_l1:
+            if st.button("Terms of Use", use_container_width=True, key="acct_signup_tos"):
+                _trigger_terms_popup("Terms of Use")
+        with s_l2:
+            if st.button("Privacy Policy", use_container_width=True, key="acct_signup_priv"):
+                _trigger_terms_popup("Privacy Policy")
+        with s_l3:
+            if st.button("Refunds & Cancellation", use_container_width=True, key="acct_signup_ref"):
+                _trigger_terms_popup("Refund and Cancellation")
+
         if _oidc_configured():
             if st.button("Sign in with Google", type="primary", disabled=not agreed, key="google_login_btn"):
                 st.login()
@@ -2770,6 +3020,14 @@ def render_account_page():
                 type="primary",
             )
 
+        sub_pop1, sub_pop2 = st.columns(2)
+        with sub_pop1:
+            if st.button("Compare Plans Popup", use_container_width=True, key="sub_compare_pop_btn"):
+                open_plans_popup()
+        with sub_pop2:
+            if st.button("Read Terms & Refunds", use_container_width=True, key="sub_terms_pop_btn"):
+                _trigger_terms_popup("Terms of Use")
+
         if eff_plan != "free":
             st.markdown("#### Manage Subscription")
             if user.current_period_end:
@@ -2799,31 +3057,17 @@ def render_account_page():
     with st.expander("Legal Pages & Test Card Instructions"):
         st.markdown(PAYSTACK_TEST_MODE_GUIDE_MD)
         if st.button("Open Terms, Privacy & Refund Pages", key="open_legal_from_acct"):
-            st.session_state["active_page"] = "Legal"
-            st.query_params["page"] = "legal"
-            st.rerun()
+            _trigger_terms_popup("Terms of Use")
 
 
 # ============================================================
-# PAGE 6: LEGAL TEMPLATES (TERMS, PRIVACY / NDPA, REFUNDS)
+# FALLBACK: TERMS POPUP LAUNCHER (OLD BOOKMARKS)
 # ============================================================
 def render_legal_page():
-    st.subheader("Legal, Privacy & Refund Policies")
-    st.markdown(
-        f'<div class="caution-banner"><strong>Important Notice:</strong> {LEGAL_REVIEW_BANNER}</div>',
-        unsafe_allow_html=True,
-    )
-    t_terms, t_priv, t_ref, t_test = st.tabs(
-        ["Terms of Service", "Privacy Policy (NDPA)", "Refunds & Cancellation", "Test Cards"]
-    )
-    with t_terms:
-        st.markdown(TERMS_OF_SERVICE_MD)
-    with t_priv:
-        st.markdown(PRIVACY_POLICY_MD)
-    with t_ref:
-        st.markdown(REFUND_POLICY_MD)
-    with t_test:
-        st.markdown(PAYSTACK_TEST_MODE_GUIDE_MD)
+    st.subheader("Terms, Privacy & Refunds")
+    st.caption("OddVault now displays Terms of Use, Privacy Policy, and Refunds inside a quick popup so you never lose your place.")
+    if st.button("Open Terms, Privacy & Refunds Popup", type="primary", key="legacy_open_legal_pop"):
+        _trigger_terms_popup("Terms of Use")
 
 
 # ============================================================

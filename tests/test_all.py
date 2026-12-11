@@ -1730,9 +1730,21 @@ def test_billing_security_and_legal():
     from streamlit.testing.v1 import AppTest
 
     from src.api.billing_server import app
-    from src.core.billing_config import BILLING_TEST_MODE, FREE_DAILY_PICK_LIMIT, format_tier_price
+    from src.core.billing_config import (
+        BILLING_TEST_MODE,
+        FREE_DAILY_PICK_LIMIT,
+        TIER_CONFIGS,
+        build_plans_popup_data,
+        format_tier_price,
+    )
     from src.core.daily_log import sanitize_secrets
-    from src.core.legal_texts import LEGAL_REVIEW_BANNER, PRIVACY_POLICY_MD, REFUND_POLICY_MD, TERMS_OF_SERVICE_MD
+    from src.core.legal_texts import (
+        LEGAL_LAST_UPDATED,
+        LEGAL_REVIEW_BANNER,
+        PRIVACY_POLICY_MD,
+        REFUND_POLICY_MD,
+        TERMS_OF_SERVICE_MD,
+    )
     from src.core.paystack_billing import (
         cancel_user_subscription,
         consume_prediction_token,
@@ -1963,16 +1975,105 @@ def test_billing_security_and_legal():
             else:
                 os.environ["PAYSTACK_SECRET_KEY"] = prev_sk
 
-    # 6. Verify Account, Legal, and locked Admin pages render cleanly in Streamlit AppTest
+    # 6. Verify Plans & Terms popup logic (plan matching, Subscribe hiding on Premium, open/switch/close, Admin lock)
+    free_pop = build_plans_popup_data(user_plan="free", currency="USD", selected_paid_tier="pro")
+    assert free_pop["free_card"]["is_current"] is True and free_pop["free_card"]["badge"] == "Your plan"
+    assert free_pop["premium_card"]["is_current"] is False
+    assert free_pop["premium_card"]["recommended"] is True and free_pop["premium_card"]["show_subscribe_button"] is True
+    assert free_pop["premium_card"]["features"] == TIER_CONFIGS["pro"]["features"]
+
+    for paid_k in ("starter", "pro", "vault", "premium"):
+        paid_pop = build_plans_popup_data(user_plan=paid_k, currency="USD")
+        assert paid_pop["is_premium_user"] is True
+        assert paid_pop["free_card"]["is_current"] is False
+        assert paid_pop["premium_card"]["is_current"] is True
+        assert paid_pop["premium_card"]["badge"] == "Your plan"
+        assert paid_pop["premium_card"]["show_subscribe_button"] is False, f"Subscribe must hide for {paid_k}"
+
     app_path = os.path.join(project_root, "src", "streamlit_app.py")
     at = AppTest.from_file(app_path, default_timeout=30)
     at.run()
+    # Switch to Match first, open Plans popup from top bar, confirm context preserved & closes cleanly
+    [b for b in at.button if b.label == "Match"][0].click().run()
+    assert at.session_state["active_page"] == "Match"
+    [b for b in at.button if b.label == "Plans"][0].click().run()
+    assert not at.exception, f"Plans popup error: {at.exception}"
+    pop_md = "\n".join(m.value for m in at.markdown)
+    assert "Your plan" in pop_md and "Recommended" in pop_md
+    assert any("Cancel anytime. Picks are not guaranteed." in c.value for c in at.caption)
+    # Close dialog -> disappears & does not reopen on extra rerun, page still stays on Match
+    [b for b in at.button if b.key == "plans_popup_close"][0].click().run()
+    assert at.session_state["active_page"] == "Match"
+    at.run()
+    assert not any(b.key == "plans_popup_close" for b in at.button)
+
+    # Verify Terms popup opens from Top Bar, switches tabs inside dialog, and closes cleanly
+    [b for b in at.button if b.label == "Terms"][0].click().run()
+    assert not at.exception, f"Terms popup error: {at.exception}"
+    assert any(LEGAL_LAST_UPDATED in c.value for c in at.caption)
+    doc_radio = [r for r in at.radio if r.key == "terms_popup_doc"][0]
+    doc_radio.set_value("Privacy Policy").run()
+    assert any("Minimal Data Collected" in m.value for m in at.markdown)
+    doc_radio.set_value("Refund and Cancellation").run()
+    assert any("Cancel Anytime" in m.value for m in at.markdown)
+    [b for b in at.button if b.key == "terms_popup_close"][0].click().run()
+    assert not any(b.key == "terms_popup_close" for b in at.button)
+
+    # Verify footer & Account popup buttons
+    [b for b in at.button if b.key == "footer_plans_btn"][0].click().run()
+    assert any(b.key == "plans_popup_close" for b in at.button)
+    [b for b in at.button if b.key == "plans_popup_close"][0].click().run()
+
     acct_btn = [b for b in at.button if b.label == "Account"][0]
     acct_btn.click().run()
     assert not at.exception, f"Account page error: {at.exception}"
     legal_btn = [b for b in at.button if b.label == "Open Terms, Privacy & Refund Pages"][0]
     legal_btn.click().run()
-    assert not at.exception, f"Legal page error: {at.exception}"
+    assert not at.exception, f"Legal popup from Account error: {at.exception}"
+    assert any(b.key == "terms_popup_close" for b in at.button)
+    [b for b in at.button if b.key == "terms_popup_close"][0].click().run()
+
+    # Verify Premium signed-in user sees 'Your plan' on Premium and NO Subscribe button in Plans popup
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as p_tmp:
+        p_db = f"sqlite:///{os.path.join(p_tmp, 'prem_ui.db')}"
+        init_billing_db(p_db)
+        u_p = get_or_create_user("vip_user@example.com", accept_terms=True, db_url=p_db)
+        s_p = get_billing_session(p_db)
+        row_p = s_p.query(UserAccount).filter_by(email="vip_user@example.com").first()
+        row_p.plan = "vault"
+        row_p.status = "active"
+        row_p.current_period_end = utcnow_naive() + timedelta(days=20)
+        s_p.commit()
+        s_p.close()
+
+        prev_burl = os.environ.get("BILLING_DATABASE_URL")
+        os.environ["BILLING_DATABASE_URL"] = p_db
+        try:
+            at_vip = AppTest.from_file(app_path, default_timeout=30)
+            at_vip.run()
+            # Simulate logged-in OIDC user via st.user mock or query check?
+            # Verify via billing lookup + UI dialog directly when user is logged in
+            import streamlit as _st
+            orig_user = getattr(_st, "user", None)
+            class _FakeVipUser:
+                is_logged_in = True
+                email = "vip_user@example.com"
+            _st.user = _FakeVipUser()
+            try:
+                at_vip.run()
+                [b for b in at_vip.button if b.label == "Plans"][0].click().run()
+                vip_md = "\n".join(m.value for m in at_vip.markdown)
+                assert "Your plan" in vip_md and "Vault" in vip_md
+                assert not any("Subscribe" in b.label for b in at_vip.button)
+                assert any(b.key == "plans_pop_manage_btn" for b in at_vip.button)
+            finally:
+                if orig_user is not None:
+                    _st.user = orig_user
+        finally:
+            if prev_burl is None:
+                os.environ.pop("BILLING_DATABASE_URL", None)
+            else:
+                os.environ["BILLING_DATABASE_URL"] = prev_burl
 
     at_admin = AppTest.from_file(app_path, default_timeout=30)
     at_admin.query_params["page"] = "admin"
@@ -1980,7 +2081,7 @@ def test_billing_security_and_legal():
     assert not at_admin.exception, f"Admin page error: {at_admin.exception}"
     assert any(ti.label == "Admin Password" for ti in at_admin.text_input)
 
-    print("  [OK] Billing (test mode), webhook HMAC/dedup, Free/Premium gating, Admin lock & Legal verified")
+    print("  [OK] Billing (test mode), webhook HMAC/dedup, Free/Premium gating, Admin lock & Plans/Terms popups verified")
 
 
 def main():
