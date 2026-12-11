@@ -39,6 +39,8 @@ class UserAccount(BillingBase):
     token_refill_at = Column(DateTime)
     unlocked_matches_json = Column(Text, default="[]")
     terms_accepted_at = Column(DateTime)
+    policy_version = Column(String(40))
+    marketing_consent_at = Column(DateTime)
     current_period_start = Column(DateTime)
     current_period_end = Column(DateTime)
     grace_until = Column(DateTime)
@@ -98,6 +100,35 @@ class WebhookEventLog(BillingBase):
     event_type = Column(String(80), nullable=False)
     status = Column(String(40), nullable=False, default="processed")
     processed_at = Column(DateTime, default=utcnow_naive)
+
+
+class ConsentRecord(BillingBase):
+    """Audit log of explicit user consents (what, when, and which policy version)."""
+
+    __tablename__ = "consent_records"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_email = Column(String(255), nullable=False, index=True)
+    consent_type = Column(String(80), nullable=False, index=True)
+    accepted = Column(Integer, nullable=False, default=1)  # 1=granted, 0=withdrawn
+    policy_version = Column(String(40), nullable=False)
+    source_form = Column(String(80), nullable=False, default="account")
+    created_at = Column(DateTime, default=utcnow_naive, index=True)
+
+
+class SupportFeedback(BillingBase):
+    """Contact / bug report / data-rights request submitted via Contact & Feedback form."""
+
+    __tablename__ = "support_feedback"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_email = Column(String(255), nullable=False, default="", index=True)
+    category = Column(String(60), nullable=False, default="general")
+    subject = Column(String(160), nullable=False)
+    message = Column(Text, nullable=False)
+    privacy_acknowledged = Column(Integer, nullable=False, default=1)
+    policy_version = Column(String(40), nullable=False)
+    created_at = Column(DateTime, default=utcnow_naive, index=True)
 
 
 def _normalize_db_url(db_url_or_path: Optional[str] = None) -> str:
@@ -172,6 +203,10 @@ def init_billing_db(db_url_or_path: Optional[str] = None):
             alters.append("ALTER TABLE users ADD COLUMN display_name VARCHAR(120)")
         if "token_refill_at" not in existing_cols:
             alters.append("ALTER TABLE users ADD COLUMN token_refill_at DATETIME")
+        if "policy_version" not in existing_cols:
+            alters.append("ALTER TABLE users ADD COLUMN policy_version VARCHAR(40)")
+        if "marketing_consent_at" not in existing_cols:
+            alters.append("ALTER TABLE users ADD COLUMN marketing_consent_at DATETIME")
         if alters:
             with engine.begin() as conn:
                 for sql in alters:

@@ -34,10 +34,13 @@ from src.core.billing_config import (
     TOKEN_REFILL_INTERVAL_DAYS,
     usd_to_ngn_kobo,
 )
+from src.core.business_config import POLICY_VERSION
 from src.core.daily_log import sanitize_secrets
 from src.core.security import RateLimiter, assert_test_mode_key, validate_email, validate_url_https
 from src.core.settings import reload_settings
 from src.db.billing_models import (
+    ConsentRecord,
+    SupportFeedback,
     TokenLedger,
     UnlockedPick,
     UserAccount,
@@ -326,6 +329,9 @@ def get_or_create_user(
     accept_terms: bool = False,
     display_name: Optional[str] = None,
     db_url: Optional[str] = None,
+    accept_marketing: Optional[bool] = None,
+    policy_version: str = POLICY_VERSION,
+    source_form: str = "account_signup",
 ) -> UserAccount:
     """Fetch existing user by email or create a minimal account record with 5 free starter tokens."""
     clean_email = validate_email(email)
@@ -348,6 +354,8 @@ def get_or_create_user(
                 token_refill_at=now + timedelta(days=TOKEN_REFILL_INTERVAL_DAYS),
                 unlocked_matches_json="[]",
                 terms_accepted_at=now if accept_terms else None,
+                policy_version=policy_version if accept_terms else None,
+                marketing_consent_at=now if accept_marketing is True else None,
             )
             session.add(user)
             session.flush()
@@ -360,12 +368,50 @@ def get_or_create_user(
                 idempotency_key=f"starter:{clean_email}",
                 now=now,
             )
+            if accept_terms:
+                session.add(ConsentRecord(
+                    user_email=clean_email,
+                    consent_type="terms_privacy_refund_18plus",
+                    accepted=1,
+                    policy_version=policy_version,
+                    source_form=source_form,
+                    created_at=now,
+                ))
+            if accept_marketing is not None:
+                session.add(ConsentRecord(
+                    user_email=clean_email,
+                    consent_type="marketing_telegram",
+                    accepted=1 if accept_marketing else 0,
+                    policy_version=policy_version,
+                    source_form=source_form,
+                    created_at=now,
+                ))
             session.commit()
             session.refresh(user)
         else:
             dirty = False
             if accept_terms and user.terms_accepted_at is None:
                 user.terms_accepted_at = now
+                user.policy_version = policy_version
+                session.add(ConsentRecord(
+                    user_email=clean_email,
+                    consent_type="terms_privacy_refund_18plus",
+                    accepted=1,
+                    policy_version=policy_version,
+                    source_form=source_form,
+                    created_at=now,
+                ))
+                dirty = True
+            if accept_marketing is not None:
+                user.marketing_consent_at = now if accept_marketing else None
+                session.add(ConsentRecord(
+                    user_email=clean_email,
+                    consent_type="marketing_telegram",
+                    accepted=1 if accept_marketing else 0,
+                    policy_version=policy_version,
+                    source_form=source_form,
+                    created_at=now,
+                ))
                 dirty = True
             if clean_name and not user.display_name:
                 user.display_name = clean_name
@@ -382,12 +428,249 @@ def get_or_create_user(
         session.close()
 
 
-def accept_user_terms(email: str, db_url: Optional[str] = None) -> UserAccount:
-    return get_or_create_user(email=email, accept_terms=True, db_url=db_url)
+def accept_user_terms(
+    email: str,
+    db_url: Optional[str] = None,
+    policy_version: str = POLICY_VERSION,
+    source_form: str = "account_consent",
+) -> UserAccount:
+    return get_or_create_user(
+        email=email,
+        accept_terms=True,
+        policy_version=policy_version,
+        source_form=source_form,
+        db_url=db_url,
+    )
+
+
+def record_consent(
+    email: str,
+    consent_type: str,
+    accepted: bool,
+    policy_version: str = POLICY_VERSION,
+    source_form: str = "account",
+    db_url: Optional[str] = None,
+) -> Dict:
+    """Record explicit consent or withdrawal (what, when, and which policy version)."""
+    clean_email = validate_email(email)
+    init_billing_db(db_url)
+    session = get_billing_session(db_url)
+    now = utcnow_naive()
+    try:
+        user = session.query(UserAccount).filter(UserAccount.email == clean_email).first()
+        if user:
+            if consent_type == "terms_privacy_refund_18plus" and accepted:
+                user.terms_accepted_at = now
+                user.policy_version = policy_version
+            elif consent_type == "marketing_telegram":
+                user.marketing_consent_at = now if accepted else None
+
+        rec = ConsentRecord(
+            user_email=clean_email,
+            consent_type=str(consent_type)[:80],
+            accepted=1 if accepted else 0,
+            policy_version=str(policy_version)[:40],
+            source_form=str(source_form)[:80],
+            created_at=now,
+        )
+        session.add(rec)
+        session.commit()
+        return {
+            "user_email": clean_email,
+            "consent_type": rec.consent_type,
+            "accepted": bool(rec.accepted),
+            "policy_version": rec.policy_version,
+            "source_form": rec.source_form,
+            "created_at": rec.created_at.isoformat(),
+        }
+    finally:
+        session.close()
+
+
+def get_user_consents(email: str, limit: int = 30, db_url: Optional[str] = None) -> List[Dict]:
+    """Return consent audit history for a user, newest first."""
+    clean_email = validate_email(email)
+    init_billing_db(db_url)
+    session = get_billing_session(db_url)
+    try:
+        rows = (
+            session.query(ConsentRecord)
+            .filter(ConsentRecord.user_email == clean_email)
+            .order_by(ConsentRecord.id.desc())
+            .limit(max(1, int(limit)))
+            .all()
+        )
+        return [
+            {
+                "consent_type": r.consent_type,
+                "accepted": bool(r.accepted),
+                "policy_version": r.policy_version,
+                "source_form": r.source_form,
+                "created_at": r.created_at.strftime("%Y-%m-%d %H:%M UTC") if r.created_at else "",
+            }
+            for r in rows
+        ]
+    finally:
+        session.close()
+
+
+def save_support_feedback(
+    category: str,
+    subject: str,
+    message: str,
+    privacy_acknowledged: bool,
+    email: Optional[str] = None,
+    policy_version: str = POLICY_VERSION,
+    db_url: Optional[str] = None,
+) -> Dict:
+    """Validate and save a Contact / Support / Data Rights inquiry with consent record."""
+    if not privacy_acknowledged:
+        raise ValueError("Please confirm you have read the Privacy Policy before sending your message.")
+    clean_subject = str(subject or "").strip()
+    clean_message = str(message or "").strip()
+    if len(clean_subject) < 3:
+        raise ValueError("Please enter a short subject (at least 3 characters).")
+    if len(clean_message) < 10:
+        raise ValueError("Please enter details in your message (at least 10 characters).")
+
+    clean_email = validate_email(email) if (email and str(email).strip()) else ""
+    init_billing_db(db_url)
+    session = get_billing_session(db_url)
+    now = utcnow_naive()
+    try:
+        fb = SupportFeedback(
+            user_email=clean_email,
+            category=str(category or "general").strip()[:60],
+            subject=clean_subject[:160],
+            message=clean_message[:4000],
+            privacy_acknowledged=1,
+            policy_version=str(policy_version)[:40],
+            created_at=now,
+        )
+        session.add(fb)
+        if clean_email:
+            session.add(ConsentRecord(
+                user_email=clean_email,
+                consent_type="feedback_support_privacy",
+                accepted=1,
+                policy_version=str(policy_version)[:40],
+                source_form="contact_feedback_form",
+                created_at=now,
+            ))
+        session.commit()
+        return {
+            "id": fb.id,
+            "category": fb.category,
+            "subject": fb.subject,
+            "policy_version": fb.policy_version,
+            "created_at": now.isoformat(),
+        }
+    finally:
+        session.close()
+
+
+def export_user_data(email: str, db_url: Optional[str] = None) -> Dict:
+    """Export all stored personal data for a user (NDPA access & portability copy)."""
+    clean_email = validate_email(email)
+    init_billing_db(db_url)
+    session = get_billing_session(db_url)
+    try:
+        user = session.query(UserAccount).filter(UserAccount.email == clean_email).first()
+        if not user:
+            return {"found": False, "email": clean_email}
+
+        ledger = (
+            session.query(TokenLedger)
+            .filter(TokenLedger.user_email == clean_email)
+            .order_by(TokenLedger.id.desc())
+            .all()
+        )
+        picks = (
+            session.query(UnlockedPick)
+            .filter(UnlockedPick.user_email == clean_email)
+            .order_by(UnlockedPick.id.desc())
+            .all()
+        )
+        consents = (
+            session.query(ConsentRecord)
+            .filter(ConsentRecord.user_email == clean_email)
+            .order_by(ConsentRecord.id.desc())
+            .all()
+        )
+        inquiries = (
+            session.query(SupportFeedback)
+            .filter(SupportFeedback.user_email == clean_email)
+            .order_by(SupportFeedback.id.desc())
+            .all()
+        )
+
+        return {
+            "found": True,
+            "exported_at_utc": utcnow_naive().isoformat(),
+            "policy_version": user.policy_version or POLICY_VERSION,
+            "profile": {
+                "email": user.email,
+                "display_name": user.display_name,
+                "auth_provider": user.auth_provider,
+                "plan": user.plan,
+                "status": user.status,
+                "token_balance": get_ledger_balance(session, clean_email),
+                "tokens_used_total": int(user.tokens_used_total or 0),
+                "terms_accepted_at": user.terms_accepted_at.isoformat() if user.terms_accepted_at else None,
+                "marketing_consent_at": user.marketing_consent_at.isoformat() if user.marketing_consent_at else None,
+                "created_at": user.created_at.isoformat() if user.created_at else None,
+                "current_period_end": user.current_period_end.isoformat() if user.current_period_end else None,
+            },
+            "consent_history": [
+                {
+                    "consent_type": c.consent_type,
+                    "accepted": bool(c.accepted),
+                    "policy_version": c.policy_version,
+                    "source_form": c.source_form,
+                    "created_at": c.created_at.isoformat() if c.created_at else None,
+                }
+                for c in consents
+            ],
+            "unlocked_picks": [
+                {
+                    "sport": p.sport,
+                    "league": p.league,
+                    "match": p.match_label,
+                    "bet_type": p.bet_type,
+                    "pick": p.pick_label,
+                    "match_date": p.match_date,
+                    "tokens_spent": p.tokens_spent,
+                    "unlocked_at": p.unlocked_at.isoformat() if p.unlocked_at else None,
+                }
+                for p in picks
+            ],
+            "token_ledger": [
+                {
+                    "entry_type": l.entry_type,
+                    "amount": l.amount,
+                    "balance_after": l.balance_after,
+                    "reason": l.reason,
+                    "created_at": l.created_at.isoformat() if l.created_at else None,
+                }
+                for l in ledger
+            ],
+            "support_inquiries": [
+                {
+                    "category": i.category,
+                    "subject": i.subject,
+                    "message": i.message,
+                    "policy_version": i.policy_version,
+                    "created_at": i.created_at.isoformat() if i.created_at else None,
+                }
+                for i in inquiries
+            ],
+        }
+    finally:
+        session.close()
 
 
 def delete_user_account(email: str, db_url: Optional[str] = None) -> bool:
-    """Delete a user's personal account, unlocked picks, and token ledger (Nigeria NDPA right to erasure)."""
+    """Delete a user's personal account, unlocked picks, consents, feedback, and token ledger (Nigeria NDPA right to erasure)."""
     clean_email = validate_email(email)
     init_billing_db(db_url)
     session = get_billing_session(db_url)
@@ -397,6 +680,8 @@ def delete_user_account(email: str, db_url: Optional[str] = None) -> bool:
             return False
         session.query(UnlockedPick).filter(UnlockedPick.user_email == clean_email).delete(synchronize_session=False)
         session.query(TokenLedger).filter(TokenLedger.user_email == clean_email).delete(synchronize_session=False)
+        session.query(ConsentRecord).filter(ConsentRecord.user_email == clean_email).delete(synchronize_session=False)
+        session.query(SupportFeedback).filter(SupportFeedback.user_email == clean_email).delete(synchronize_session=False)
         session.delete(user)
         session.commit()
         return True

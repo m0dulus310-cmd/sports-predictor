@@ -2705,6 +2705,131 @@ def test_basketball_today_matches_and_wat_window():
     print("  [OK] Basketball upcoming fixtures, 36h WAT window, Tonight/Tomorrow/Later & daily integration verified")
 
 
+def test_compliance_privacy_consent_and_accessibility():
+    """Verify legal pages, business placeholders, non-bundled consent, export/erasure, zero trackers & WCAG contrast."""
+    print("\nTesting legal compliance, consent records, privacy export & WCAG 2.2 AA contrast...")
+    import pathlib
+    import tempfile
+    from src.core.business_config import BUSINESS_DETAILS, POLICY_VERSION, get_missing_business_placeholders
+    from src.core.legal_texts import ADMIN_DRAFT_LEGAL_MARKER, ESSENTIAL_STORAGE_NOTICE, LEGAL_DOC_CONTENT, LEGAL_DOC_TITLES
+    from src.core.paystack_billing import (
+        delete_user_account,
+        export_user_data,
+        get_or_create_user,
+        get_user_consents,
+        record_consent,
+        save_support_feedback,
+    )
+    from src.db.billing_models import ConsentRecord, SupportFeedback, get_billing_session
+
+    # 1. Business details placeholders and 8 legal documents
+    assert len(get_missing_business_placeholders()) > 0
+    for doc_title in (
+        "Terms of Use",
+        "Privacy Policy",
+        "Cookie Policy",
+        "Refund and Cancellation",
+        "Disclaimer",
+        "Responsible Gambling",
+        "Accessibility Statement",
+        "Contact",
+    ):
+        assert doc_title in LEGAL_DOC_TITLES
+        assert doc_title in LEGAL_DOC_CONTENT
+        assert BUSINESS_DETAILS["contact_email"] in LEGAL_DOC_CONTENT["Contact"]
+    assert "DRAFT" in ADMIN_DRAFT_LEGAL_MARKER
+    assert "strictly essential" in ESSENTIAL_STORAGE_NOTICE.lower()
+
+    # 2. Zero Google Fonts tracker or banned hype claims
+    app_src = pathlib.Path(project_root, "src", "streamlit_app.py").read_text(encoding="utf-8")
+    readme_src = pathlib.Path(project_root, "README.md").read_text(encoding="utf-8")
+    assert "fonts.googleapis.com" not in app_src, "External Google Fonts tracker link still present!"
+    for banned in ("ai-powered", "sure win", "100% guaranteed"):
+        assert banned not in app_src.lower()
+        assert banned not in readme_src.lower()
+    assert pathlib.Path(project_root, "docs", "COMPLIANCE_RISK_REPORT.md").exists()
+
+    # 3. Non-bundled consent, withdrawal, feedback form, data export & cascading delete
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+        db_url = f"sqlite:///{os.path.join(tmpdir, 'comp_billing.db').replace(os.sep, '/')}"
+        em = "privacy.tester@example.com"
+        u = get_or_create_user(em, accept_terms=True, accept_marketing=False, db_url=db_url)
+        assert u.terms_accepted_at is not None
+        assert u.marketing_consent_at is None
+        assert u.token_balance == 5, "Declining optional marketing must cost 0 tokens"
+
+        consents = get_user_consents(em, db_url=db_url)
+        assert any(c["consent_type"] == "terms_privacy_refund_18plus" and c["accepted"] and c["policy_version"] == POLICY_VERSION for c in consents)
+        assert any(c["consent_type"] == "marketing_telegram" and not c["accepted"] for c in consents)
+
+        # Opt-in then withdraw marketing consent cleanly
+        record_consent(em, "marketing_telegram", True, policy_version=POLICY_VERSION, source_form="test_ui", db_url=db_url)
+        record_consent(em, "marketing_telegram", False, policy_version=POLICY_VERSION, source_form="test_ui", db_url=db_url)
+
+        # Support feedback validates required privacy acknowledgment
+        try:
+            save_support_feedback("Accessibility barrier (WCAG)", "Focus check", "Button outline check failed.", privacy_acknowledged=False, email=em, db_url=db_url)
+            raise AssertionError("Feedback without privacy acknowledgment should fail")
+        except ValueError:
+            pass
+        fb = save_support_feedback("Accessibility barrier (WCAG)", "Focus check", "Tested keyboard focus successfully.", privacy_acknowledged=True, email=em, db_url=db_url)
+        assert fb["policy_version"] == POLICY_VERSION
+
+        # Export user data (NDPA portability) & verify erasure deletes everything
+        exported = export_user_data(em, db_url=db_url)
+        assert exported["found"] is True
+        assert exported["profile"]["email"] == em
+        assert len(exported["consent_history"]) >= 3
+        assert len(exported["support_inquiries"]) == 1
+
+        assert delete_user_account(em, db_url=db_url) is True
+        s = get_billing_session(db_url)
+        assert s.query(ConsentRecord).filter_by(user_email=em).count() == 0
+        assert s.query(SupportFeedback).filter_by(user_email=em).count() == 0
+        s.close()
+
+    # 4. WCAG 2.2 AA Contrast Verification (>= 4.5:1 normal text, >= 3.0:1 UI border)
+    def _rgb(h):
+        h = h.lstrip("#")
+        return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+
+    def _blend(fg, bg, alpha):
+        return tuple(round(fg[i] * alpha + bg[i] * (1 - alpha)) for i in range(3))
+
+    def _lum(rgb):
+        def ch(c):
+            s = c / 255.0
+            return s / 12.92 if s <= 0.03928 else ((s + 0.055) / 1.055) ** 2.4
+        r, g, b = [ch(x) for x in rgb]
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+    def _cr(c1, c2):
+        l1, l2 = _lum(c1), _lum(c2)
+        return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+
+    card = _rgb("#121A16")
+    assert _cr(_rgb("#F1F5F2"), _rgb("#0A0F0D")) >= 4.5
+    assert _cr(_rgb("#9CB2A7"), card) >= 4.5
+    assert _cr(_rgb("#4ADE80"), _blend(_rgb("#22C55E"), card, 0.14)) >= 4.5
+    assert _cr(_rgb("#FCA5A5"), _blend(_rgb("#EF4444"), card, 0.16)) >= 4.5, "Loss badge must pass WCAG AA 4.5:1"
+    assert _cr(_rgb("#FCD34D"), _blend(_rgb("#F59E0B"), card, 0.15)) >= 4.5
+    assert _cr(_rgb("#B5C7BE"), _rgb("#18221D")) >= 4.5
+    assert _cr(_rgb("#06110B"), _rgb("#22C55E")) >= 4.5
+    assert _cr(_rgb("#4D735F"), card) >= 3.0, "Interactive UI borders must pass WCAG 1.4.11 3.0:1"
+    assert _cr(_rgb("#4D735F"), _rgb("#0A0F0D")) >= 3.0
+
+    # 5. Streamlit AppTest renders skip link, main landmark & non-color badges without errors
+    from streamlit.testing.v1 import AppTest
+    at = AppTest.from_file(os.path.join(project_root, "src", "streamlit_app.py"), default_timeout=45)
+    at.run()
+    assert not at.exception, f"AppTest error: {at.exception}"
+    md_blob = "\n".join(str(m.value) for m in at.markdown)
+    assert "skip-link" in md_blob and "#main-content" in md_blob
+    assert 'id="main-content"' in md_blob
+
+    print("  [OK] Legal docs, placeholders, non-bundled consents, export/delete & WCAG 2.2 AA contrast verified")
+
+
 def main():
     """Run all tests."""
     print("="*60)
@@ -2744,6 +2869,7 @@ def main():
         ("Billing Security & Legal", test_billing_security_and_legal),
         ("Token Ledger & Dashboard UI", test_token_ledger_security_and_dashboard_ui),
         ("Basketball Today & 36h WAT Window", test_basketball_today_matches_and_wat_window),
+        ("Compliance, Consent & Accessibility", test_compliance_privacy_consent_and_accessibility),
     ]
     
     passed = 0

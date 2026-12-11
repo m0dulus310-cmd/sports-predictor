@@ -36,8 +36,19 @@ from src.core.billing_config import (
     format_tier_price,
     usd_to_ngn_kobo,
 )
+from src.core.business_config import (
+    APP_BRAND_NAME,
+    APP_TAGLINE,
+    BUSINESS_DETAILS,
+    POLICY_VERSION,
+    get_missing_business_placeholders,
+)
 from src.core.daily_log import load_last_run_status
 from src.core.legal_texts import (
+    ADMIN_DRAFT_LEGAL_MARKER,
+    ESSENTIAL_STORAGE_NOTICE,
+    LEGAL_DOC_CONTENT,
+    LEGAL_DOC_TITLES,
     LEGAL_LAST_UPDATED,
     LEGAL_RESPONSIBLE_NOTE,
     LEGAL_REVIEW_BANNER,
@@ -56,8 +67,12 @@ from src.core.paystack_billing import (
     create_checkout_session,
     create_token_pack_checkout,
     delete_user_account,
+    export_user_data,
     gate_picks_for_plan,
     get_effective_plan,
+    get_user_consents,
+    record_consent,
+    save_support_feedback,
     get_or_create_dev_test_user,
     get_or_create_user,
     get_tier_capabilities,
@@ -338,23 +353,44 @@ if _fav_b64:
 if _apple_b64:
     _icon_links_html += f'<link rel="apple-touch-icon" sizes="180x180" href="data:image/png;base64,{_apple_b64}">'
 
-# OddVault dark obsidian & green theme (Sora headings, Inter body, system font fallback)
+# OddVault dark obsidian & green theme (local/system sans fonts — zero external tracker requests)
 st.markdown(
     f"""
 {_icon_links_html}
 <style>
-    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Sora:wght@600;700;800&display=swap');
-
     :root {{
         --bg: #0A0F0D;
         --card: #121A16;
-        --border: #1F2D26;
+        --border: #4D735F;
         --green: #22C55E;
         --green-bright: #4ADE80;
         --text: #F1F5F2;
-        --muted: #8FA39A;
-        --red: #EF4444;
+        --muted: #9CB2A7;
+        --red: #FCA5A5;
         --amber: #F59E0B;
+    }}
+    .skip-link {{
+        position: fixed;
+        top: -100px;
+        left: 12px;
+        z-index: 99999;
+        background: #22C55E;
+        color: #06110B !important;
+        font-weight: 800;
+        padding: 0.6rem 1rem;
+        border-radius: 10px;
+        text-decoration: none;
+        box-shadow: 0 6px 20px rgba(0,0,0,0.6);
+    }}
+    .skip-link:focus, .skip-link:focus-visible {{
+        top: 12px;
+        outline: 3px solid #F1F5F2 !important;
+        outline-offset: 2px !important;
+    }}
+    a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible,
+    textarea:focus-visible, [tabindex]:focus-visible, [role="button"]:focus-visible {{
+        outline: 3px solid #4ADE80 !important;
+        outline-offset: 2px !important;
     }}
 
     [data-testid="stSidebar"], [data-testid="collapsedControl"], [data-testid="stHeader"], #MainMenu {{
@@ -1044,7 +1080,7 @@ st.markdown(
     }}
     .badge-reliable {{
         background-color: rgba(34, 197, 94, 0.14);
-        color: #22C55E;
+        color: #4ADE80;
         border: 1px solid #22C55E;
     }}
     .badge-value {{
@@ -1054,18 +1090,18 @@ st.markdown(
     }}
     .badge-neutral {{
         background-color: #18221D;
-        color: #8FA39A;
-        border: 1px solid #1F2D26;
+        color: #B5C7BE;
+        border: 1px solid #4D735F;
     }}
     .badge-warning {{
         background-color: rgba(245, 158, 11, 0.15);
-        color: #F59E0B;
+        color: #FCD34D;
         border: 1px solid #F59E0B;
     }}
     .badge-loss {{
         background-color: rgba(239, 68, 68, 0.16);
-        color: #EF4444;
-        border: 1px solid #EF4444;
+        color: #FCA5A5;
+        border: 1px solid #F87171;
     }}
     .badge-live {{
         background-color: rgba(74, 222, 128, 0.12);
@@ -1075,7 +1111,7 @@ st.markdown(
     .badge-finished {{
         background-color: #18221D;
         color: #F1F5F2;
-        border: 1px solid #1F2D26;
+        border: 1px solid #4D735F;
     }}
     .caution-banner {{
         background-color: rgba(245, 158, 11, 0.10);
@@ -1128,6 +1164,7 @@ st.markdown(
         border: 1px solid #22C55E !important;
         font-weight: 700 !important;
         border-radius: 10px !important;
+        min-height: 44px !important;
     }}
     button[kind="primary"]:hover {{
         background-color: #4ADE80 !important;
@@ -1137,24 +1174,25 @@ st.markdown(
     button[kind="secondary"] {{
         background-color: #121A16 !important;
         color: #F1F5F2 !important;
-        border: 1px solid #1F2D26 !important;
+        border: 1.5px solid #4D735F !important;
         font-weight: 600 !important;
         border-radius: 10px !important;
+        min-height: 44px !important;
     }}
     button[kind="secondary"]:hover {{
-        border-color: #22C55E !important;
+        border-color: #4ADE80 !important;
         color: #4ADE80 !important;
     }}
-    /* Selectboxes, expanders, metrics, tables */
-    [data-baseweb="select"] > div {{
+    /* Selectboxes, expanders, metrics, tables (WCAG 1.4.11 border contrast >= 3:1) */
+    [data-baseweb="select"] > div, input, textarea {{
         background-color: #121A16 !important;
-        border-color: #1F2D26 !important;
+        border-color: #4D735F !important;
         color: #F1F5F2 !important;
         border-radius: 10px !important;
     }}
     [data-baseweb="popover"] ul, [data-baseweb="menu"] {{
         background-color: #121A16 !important;
-        border: 1px solid #1F2D26 !important;
+        border: 1px solid #4D735F !important;
     }}
     [data-baseweb="menu"] li {{
         color: #F1F5F2 !important;
@@ -1164,12 +1202,12 @@ st.markdown(
     }}
     [data-testid="stExpander"] {{
         background-color: #121A16 !important;
-        border: 1px solid #1F2D26 !important;
+        border: 1px solid #4D735F !important;
         border-radius: 12px !important;
     }}
     [data-testid="stMetric"] {{
         background-color: #121A16;
-        border: 1px solid #1F2D26;
+        border: 1px solid #4D735F;
         border-radius: 12px;
         padding: 0.75rem 0.9rem;
     }}
@@ -1601,10 +1639,17 @@ def get_current_user_plan() -> dict:
 
     user = sync_user_expiry(email)
     if user is None:
+        accepted_on_gate = any(
+            bool(st.session_state.get(k))
+            for k in list(st.session_state.keys())
+            if str(k).startswith("gate_terms_") or k == "signup_terms_check"
+        )
+        mkt_pref = st.session_state.pop("pending_signup_marketing_opt_in", None)
         user = get_or_create_user(
             email,
             auth_provider="google",
-            accept_terms=False,
+            accept_terms=accepted_on_gate,
+            accept_marketing=mkt_pref,
             display_name=_get_signed_in_name(),
         )
     eff = get_effective_plan(user)
@@ -1838,27 +1883,83 @@ def open_plans_popup():
             use_container_width=True,
         )
 
-    st.caption(f"{pdata['note']} Tokens unlock analysis only and never promise winnings.")
-    if st.button("Close", use_container_width=True, key="plans_popup_close"):
-        st.session_state.pop("popup_checkout_url", None)
-        st.session_state.pop("popup_pack_checkout_url", None)
-        st.rerun()
+    st.caption(
+        f"{pdata['note']} Unspent token packs and billing errors follow our Refund Policy; spent tokens and lost picks are non-refundable. "
+        "Tokens unlock analysis only and never promise winnings."
+    )
+    pop_r1, pop_r2 = st.columns(2)
+    with pop_r1:
+        if st.button("Read Refund Policy", use_container_width=True, key="plans_popup_refund_btn"):
+            _trigger_terms_popup("Refund and Cancellation")
+    with pop_r2:
+        if st.button("Close", use_container_width=True, key="plans_popup_close"):
+            st.session_state.pop("popup_checkout_url", None)
+            st.session_state.pop("popup_pack_checkout_url", None)
+            st.rerun()
 
 
-@st.dialog("Terms, Privacy & Refunds", width="large", dismissible=True)
+def _render_contact_feedback_form(key_prefix: str = "contact_pop", prefill_email: str = ""):
+    """Render accessible Contact, Support & Data Rights form with explicit consent notice."""
+    st.markdown("#### Send a Message, Accessibility Report, or Data Request")
+    st.caption(
+        "What we collect: only the category, subject, message, and optional email you enter here so we can "
+        f"reply or fix the issue (Privacy Policy version `{POLICY_VERSION}`). Nothing is shared with advertisers."
+    )
+    if st.button("Read Privacy Policy", key=f"{key_prefix}_priv_link"):
+        _trigger_terms_popup("Privacy Policy")
+
+    cat_options = [
+        "General support",
+        "Wrong score or bug report",
+        "Billing or refund request",
+        "Accessibility barrier (WCAG)",
+        "Privacy / data access or deletion",
+    ]
+    with st.form(key=f"{key_prefix}_form"):
+        fb_cat = st.selectbox("Topic (required)", cat_options, key=f"{key_prefix}_cat")
+        fb_email = st.text_input(
+            "Your email (optional for bug reports; required if you want a reply)",
+            value=prefill_email,
+            key=f"{key_prefix}_email",
+        )
+        fb_subj = st.text_input("Subject (required)", key=f"{key_prefix}_subj")
+        fb_msg = st.text_area("Message (required, at least 10 characters)", height=110, key=f"{key_prefix}_msg")
+        fb_priv_ok = st.checkbox(
+            "Required: I confirm I have read the Privacy Policy describing how this support message is handled.",
+            value=False,
+            key=f"{key_prefix}_priv_ok",
+        )
+        submitted = st.form_submit_button("Send Message", type="primary", use_container_width=True)
+        if submitted:
+            try:
+                saved_fb = save_support_feedback(
+                    category=fb_cat,
+                    subject=fb_subj,
+                    message=fb_msg,
+                    privacy_acknowledged=fb_priv_ok,
+                    email=fb_email.strip() or None,
+                    policy_version=POLICY_VERSION,
+                )
+                st.success(
+                    f"Message #{saved_fb['id']} saved under Privacy Policy {saved_fb['policy_version']}. "
+                    f"Expected reply: {BUSINESS_DETAILS['support_response_days']}."
+                )
+            except ValueError as exc:
+                st.error(f"Error in form: {exc}")
+
+
+@st.dialog("Terms, Privacy & Legal Info", width="large", dismissible=True)
 def open_terms_popup():
-    """Focused Terms of Use, Privacy Policy & Refund Policy dialog with in-popup tab switching."""
-    st.caption(f"Last updated: {LEGAL_LAST_UPDATED} · {LEGAL_REVIEW_BANNER}")
+    """Focused 8-document Legal, Privacy, Cookie, Refund, Responsible Gambling, Accessibility & Contact popup."""
+    st.caption(f"Last updated: {LEGAL_LAST_UPDATED} · Policy Version: {POLICY_VERSION}")
 
-    docs = ["Terms of Use", "Privacy Policy", "Refund and Cancellation"]
-    if st.session_state.get("terms_popup_doc") not in docs:
+    if st.session_state.get("terms_popup_doc") not in LEGAL_DOC_TITLES:
         st.session_state["terms_popup_doc"] = "Terms of Use"
 
     chosen_doc = st.radio(
-        "Document",
-        docs,
+        "Legal & Policy Document",
+        LEGAL_DOC_TITLES,
         horizontal=True,
-        label_visibility="collapsed",
         key="terms_popup_doc",
     )
 
@@ -1866,15 +1967,15 @@ def open_terms_popup():
     if summary_txt:
         st.markdown(f'<div class="legal-summary-box">{summary_txt}</div>', unsafe_allow_html=True)
 
-    with st.container(height=265, border=True):
-        if chosen_doc == "Terms of Use":
-            st.markdown(TERMS_OF_SERVICE_MD)
-        elif chosen_doc == "Privacy Policy":
-            st.markdown(PRIVACY_POLICY_MD)
-        else:
-            st.markdown(REFUND_POLICY_MD)
+    with st.container(height=275, border=True):
+        st.markdown(LEGAL_DOC_CONTENT.get(chosen_doc, TERMS_OF_SERVICE_MD))
+        if chosen_doc == "Refund and Cancellation":
             with st.expander("Paystack Test Mode Cards Reference"):
                 st.markdown(PAYSTACK_TEST_MODE_GUIDE_MD)
+        elif chosen_doc == "Contact":
+            u_ctx = get_current_user_plan()
+            prefill = u_ctx.get("email") if (u_ctx.get("logged_in") and not u_ctx.get("is_dev_test")) else ""
+            _render_contact_feedback_form(key_prefix="legal_contact", prefill_email=prefill or "")
 
     st.markdown(
         f'<div class="caution-banner" style="margin-top:0.75rem;">{LEGAL_RESPONSIBLE_NOTE}</div>',
@@ -1900,25 +2001,36 @@ def _render_signin_gate_card(action_label: str = "unlock this prediction", key_s
         unsafe_allow_html=True,
     )
     agreed = st.checkbox(
-        "I am 18+, accept the Terms of Use, Privacy Policy (NDPA), and Refund Policy, and understand OddVault picks aren't guaranteed.",
+        "Required: I am 18+, accept the Terms of Use, Privacy Policy, Cookie Policy, Refund Policy & Disclaimer, and understand picks aren't guaranteed.",
+        value=False,
         key=f"gate_terms_{key_suffix}",
     )
-    l1, l2, l3 = st.columns(3)
+    opt_mkt = st.checkbox(
+        "Optional: Send me daily match pick summaries & product updates (unticked by default; declining costs nothing).",
+        value=False,
+        key=f"gate_mkt_{key_suffix}",
+    )
+    st.session_state["pending_signup_marketing_opt_in"] = bool(opt_mkt)
+    st.caption("Age note: confirming 18+ here is a self-declaration and does not replace official ID verification.")
+    l1, l2, l3, l4 = st.columns(4)
     with l1:
-        if st.button("Read Terms of Use", use_container_width=True, key=f"gate_tos_{key_suffix}"):
+        if st.button("Terms", use_container_width=True, key=f"gate_tos_{key_suffix}"):
             _trigger_terms_popup("Terms of Use")
     with l2:
-        if st.button("Privacy Policy", use_container_width=True, key=f"gate_priv_{key_suffix}"):
+        if st.button("Privacy", use_container_width=True, key=f"gate_priv_{key_suffix}"):
             _trigger_terms_popup("Privacy Policy")
     with l3:
         if st.button("Refunds", use_container_width=True, key=f"gate_ref_{key_suffix}"):
             _trigger_terms_popup("Refund and Cancellation")
+    with l4:
+        if st.button("Disclaimer", use_container_width=True, key=f"gate_disc_{key_suffix}"):
+            _trigger_terms_popup("Disclaimer")
 
     health = _auth_health()
     if not health["oidc_ready"]:
         st.info(_format_missing_auth_message(health))
     elif not agreed:
-        st.caption("Tick the 18+ & Terms box above to enable Sign in.")
+        st.caption("Required checkbox above must be ticked before signing in.")
 
     c1, c2 = st.columns(2)
     with c1:
@@ -2034,30 +2146,55 @@ def _badge_html(text: str, tone: str = "neutral") -> str:
         "finished": "badge-finished",
         "value": "badge-value",
     }.get(tone, "badge-neutral")
-    return f'<span class="badge {tone_cls}">{text}</span>'
+    icon_map = {
+        "reliable": "✓ ",
+        "value": "★ ",
+        "neutral": "○ ",
+        "warning": "⚠ ",
+        "loss": "✗ ",
+        "finished": "■ ",
+        "live": "● ",
+    }
+    sym = icon_map.get(tone, "")
+    return f'<span class="badge {tone_cls}"><span aria-hidden="true">{sym}</span>{text}</span>'
 
 
 def render_footer():
     st.markdown(
         f"""
-        <div class="footer-box">
-            <div class="footer-brand">OddVault — Honest picks. Tested accuracy.</div>
-            <strong>18+ Responsible Gambling:</strong> Picks are based on historical patterns, not guarantees.
-            Past performance never promises future results. Bet only what you can afford to lose.
-            Need support or regulation info in Nigeria? Visit
-            <a href="{NLRC_HELP_URL}" target="_blank" rel="noopener noreferrer">National Lottery Regulatory Commission (NLRC)</a>.
-        </div>
+        <footer class="footer-box" role="contentinfo" aria-label="Site disclaimers and legal notice">
+            <div class="footer-brand">{APP_BRAND_NAME} — {APP_TAGLINE}</div>
+            <div>
+                <strong>18+ Responsible Gambling &amp; Disclaimer:</strong> Picks are statistical information and opinion only,
+                not betting or financial advice, and are never guaranteed. Bet only what you can afford to lose.
+                Support in Nigeria:
+                <a href="{NLRC_HELP_URL}" target="_blank" rel="noopener noreferrer">National Lottery Regulatory Commission (NLRC)</a>.
+            </div>
+            <div class="card-meta" style="margin-top:0.45rem;margin-bottom:0.2rem;">
+                <strong>Privacy &amp; Storage:</strong> {ESSENTIAL_STORAGE_NOTICE}
+            </div>
+            <div class="card-meta" style="margin-bottom:0;">
+                <strong>Operator:</strong> {BUSINESS_DETAILS['legal_name']} ({BUSINESS_DETAILS['trading_name']}) ·
+                {BUSINESS_DETAILS['registered_address']} · Contact: {BUSINESS_DETAILS['contact_email']}
+            </div>
+        </footer>
         """,
         unsafe_allow_html=True,
     )
-    f1, f2, f3 = st.columns([1.1, 1.4, 0.8])
+    f1, f2, f3, f4, f5 = st.columns([1.0, 1.15, 1.0, 1.0, 0.9])
     with f1:
         if st.button("View Plans", use_container_width=True, key="footer_plans_btn"):
             open_plans_popup()
     with f2:
-        if st.button("Terms, Privacy & Refunds", use_container_width=True, key="footer_terms_btn"):
+        if st.button("Terms & Privacy", use_container_width=True, key="footer_terms_btn"):
             _trigger_terms_popup("Terms of Use")
     with f3:
+        if st.button("Cookie & Refunds", use_container_width=True, key="footer_cookie_btn"):
+            _trigger_terms_popup("Cookie Policy")
+    with f4:
+        if st.button("Accessibility & Contact", use_container_width=True, key="footer_a11y_btn"):
+            _trigger_terms_popup("Accessibility Statement")
+    with f5:
         st.button("Admin", use_container_width=True, key="footer_admin_btn", on_click=_nav_to, args=("Admin", "admin"))
 
 
@@ -2187,19 +2324,20 @@ def render_top_nav() -> str:
     logo_svg = _read_logo_svg()
     st.markdown(
         f"""
-        <div class="brand-bar">
+        <a href="#main-content" class="skip-link">Skip to main content</a>
+        <header class="brand-bar" role="banner">
             <div class="brand-left">
-                <div class="brand-logo">{logo_svg}</div>
+                <div class="brand-logo" aria-hidden="true">{logo_svg}</div>
                 <div>
-                    <div class="brand-title">OddVault</div>
-                    <div class="brand-sub">Honest picks. Tested accuracy.</div>
+                    <h1 class="brand-title">OddVault</h1>
+                    <p class="brand-sub">Honest picks. Tested accuracy.</p>
                 </div>
             </div>
             <div class="brand-right">
                 <div class="greeting-pill">{u_avatar}<span>{greet_label}</span></div>
                 <div class="brand-mode-pill">{plan_pill} · {mode_lbl}</div>
             </div>
-        </div>
+        </header>
         """,
         unsafe_allow_html=True,
     )
@@ -2222,6 +2360,8 @@ def render_top_nav() -> str:
     with cols[7]:
         if st.button("Terms", key="nav_open_terms", use_container_width=True):
             _trigger_terms_popup("Terms of Use")
+
+    st.markdown('<div id="main-content" tabindex="-1" aria-label="Main content start"></div>', unsafe_allow_html=True)
 
     if user_ctx.get("is_dev_test") and is_dev_login_allowed():
         cur_mode_lbl = "Free" if user_ctx["plan"] == "free" else f"Premium ({user_ctx['caps']['name']})"
@@ -3385,6 +3525,20 @@ def _results_dashboard_fragment():
         fig = _cached_results_accuracy_fig(json.dumps(acc_series), sel_range)
         st.plotly_chart(fig, use_container_width=True)
         st.markdown('</div>', unsafe_allow_html=True)
+        with st.expander("Chart Data Table (Screen-Reader / Text Alternative)"):
+            st.dataframe(
+                pd.DataFrame([
+                    {
+                        "Pick": int(pt.get("pick_num", i + 1)),
+                        "Date": pt.get("date", ""),
+                        "Sport": pt.get("sport", ""),
+                        "Cumulative Accuracy": f"{float(pt.get('cum_accuracy', 0.0)):.1%}",
+                    }
+                    for i, pt in enumerate(acc_series)
+                ]),
+                use_container_width=True,
+                hide_index=True,
+            )
     else:
         st.markdown(
             render_empty_state_html(
@@ -3474,6 +3628,18 @@ def _results_dashboard_fragment():
         with st.expander("Historical Backtest Reference Chart"):
             fig_bt = _cached_results_bt_fig(json.dumps(chart_rows))
             st.plotly_chart(fig_bt, use_container_width=True)
+            st.markdown("**Chart Data Table (Text Alternative)**")
+            st.dataframe(
+                pd.DataFrame([
+                    {
+                        "Sport & Market": r["Category"],
+                        "Tested Accuracy": f"{float(r['Backtest Accuracy']):.1%}",
+                    }
+                    for r in chart_rows
+                ]),
+                use_container_width=True,
+                hide_index=True,
+            )
 
     st.markdown("**Details: Real Accuracy vs. Backtest Accuracy**")
     rows = []
@@ -3593,22 +3759,54 @@ def render_about_page():
         unsafe_allow_html=True,
     )
 
-    st.subheader("Limitations")
+    st.subheader("Limitations & Live Evidence")
+    about_db = get_db_path()
+    live_rep = build_weekly_report(db_path=about_db)
+    live_ov = live_rep["overall"]
+    live_acc_str = f"{live_ov['accuracy']:.1%}" if live_ov["resolved"] else "N/A (awaiting finished matches)"
+    dom_bt_about = load_backtest_results() or {}
+    vb_sum = (dom_bt_about.get("value_backtest") or {}).get("summary", {})
+    qvp = vb_sum.get("qualified_value_picks", {})
+    dc_res = (dom_bt_about.get("results") or {}).get("double_chance", {})
+    split_dt = dom_bt_about.get("split_date", "2024-01-01")
+    if dc_res and qvp:
+        dc_line = (
+            f"For reference, on Football Double Chance historical backtests (`{split_dt}` onward, "
+            f"{dc_res.get('total', 0)} out-of-sample matches), accuracy was **{dc_res.get('accuracy', 0):.1%}**, "
+            f"yet qualified value picks ({qvp.get('bets', 0)} bets) returned **{qvp.get('profit', 0.0):+.2f} units** "
+            f"against closing odds."
+        )
+    else:
+        dc_line = "No historical value backtest summary file is loaded yet."
+
     st.markdown(
-        """
-        - **Not guaranteed:** Sport results carry heavy randomness. Historical patterns do not guarantee future wins.
-        - **Bookmaker odds are hard to beat:** Even our best tested football market (**Win or Draw** at 72.4%) showed **-8.05 units** in historical value backtesting against closing odds.
-        - **No player injury/lineup feeds yet:** Missing star players (like starting QBs or injured scorers) aren't tracked yet.
-        - **Free API budget:** Fixtures and scores refresh once per day within a strict **90 requests/day** limit. The online app never spends API requests—it reads the slim database snapshot pushed from your laptop.
+        f"""
+        - **Information & Opinion Only (18+):** OddVault is not a licensed bookmaker or financial adviser. Statistical probabilities **never guarantee** future wins.
+        - **Live Forward Track Record (Logged Before Kickoff):** **{live_ov['correct']}/{live_ov['resolved']}** resolved picks correct (**{live_acc_str}**, plus {live_ov['pending']} pending). Judge real performance strictly by the **Results** page.
+        - **Bookmaker Odds Are Hard to Beat:** {dc_line}
+        - **Missing Context:** Live player injuries, late tactical lineups, and mid-match weather shifts are not modelled yet.
+        - **API Limits:** Laptop refresh scripts stay within 90 API requests/day; the online app uses the pushed read-only snapshot (`data/snapshot.db`).
         """
     )
 
-    st.subheader("Third-Party Assets & Licences")
-    st.caption(
-        "All OddVault logos, icons, SVG confidence rings, skeleton cards, and animations are original code written for this project. "
-        "Web typography uses Google Fonts (**Sora** and **Inter**), both licensed under the **SIL Open Font License 1.1 (OFL-1.1)**, "
-        "which allows free commercial and personal use, with clean system-font fallbacks offline."
+    st.subheader("Data Sources, Assets & Open-Source Attribution")
+    st.markdown(
+        """
+        - **Original Visual Assets:** All logos, icons, SVG confidence rings, skeleton cards, and CSS animations are original project code. Typography uses clean local/system fonts (**zero Google Fonts or third-party tracker requests**).
+        - **API-Sports:** Schedules, live scores, and odds sourced via API-Sports (`api-sports.io`). Commercial odds/betting display rights must be confirmed directly with API-Sports before live monetization.
+        - **football-data.co.uk:** Historical football match results and CSV odds attributed to `www.football-data.co.uk`.
+        - **NocturneBear / NBA-Data-2010-2024:** Historical NBA box scores used under the **MIT License**.
+        - **nflverse / nflverse-data:** Historical NFL weekly team stats used under **CC-BY 4.0** (code under **MIT License**).
+        - **Software Stack:** Built with Python, Streamlit (Apache-2.0), Pandas & Authlib & HTTPX & Pytest & Uvicorn (BSD/MIT), SQLAlchemy & Plotly & FastAPI & Loguru (MIT), and Requests (Apache-2.0).
+        """
     )
+    a_pop1, a_pop2 = st.columns(2)
+    with a_pop1:
+        if st.button("Open Contact & Feedback Form", use_container_width=True, key="about_open_contact_pop"):
+            _trigger_terms_popup("Contact")
+    with a_pop2:
+        if st.button("Read Accessibility & Legal Pages", use_container_width=True, key="about_open_a11y_pop"):
+            _trigger_terms_popup("Accessibility Statement")
 
     if not is_online_readonly():
         with st.expander("Laptop Refresh & API Status (Hidden Online)"):
@@ -3808,6 +4006,15 @@ def _dashboard_workspace_fragment():
         st.markdown('<div class="chart-slot" style="min-height:250px;">', unsafe_allow_html=True)
         st.plotly_chart(_cached_token_usage_fig(json.dumps(dash["usage_chart"])), use_container_width=True)
         st.markdown('</div>', unsafe_allow_html=True)
+        with st.expander("Token Usage Chart Table (Text Alternative)"):
+            st.dataframe(
+                pd.DataFrame([
+                    {"Date": pt.get("date", ""), "Balance": int(pt.get("balance", 0))}
+                    for pt in dash["usage_chart"]
+                ]),
+                use_container_width=True,
+                hide_index=True,
+            )
     else:
         st.markdown(
             render_empty_state_html("history", "No token activity yet", "Your starter tokens, monthly refills, and match unlocks plot here automatically."),
@@ -3877,6 +4084,57 @@ def _dashboard_workspace_fragment():
             if st.button("Save Notification Settings", type="primary", key="dash_save_notif_btn"):
                 set_telegram_enabled(bool(daily_picks_on or evening_recap_on))
                 st.success("Notification preferences saved cleanly.")
+
+    with st.expander("Privacy Rights, Consent History & Export My Data (NDPA)"):
+        st.caption(
+            f"Active Policy Version: `{POLICY_VERSION}` · You can download a copy of everything stored for your account, "
+            "withdraw optional marketing consent without losing service, or permanently erase your account."
+        )
+        cur_mkt_val = bool(getattr(user_ctx.get("user"), "marketing_consent_at", None) is not None)
+        mkt_pref_dash = st.checkbox(
+            "Optional: I consent to product & daily Telegram digest updates (declining or turning off costs nothing).",
+            value=cur_mkt_val,
+            key="dash_mkt_consent_toggle",
+        )
+        if mkt_pref_dash != cur_mkt_val:
+            if st.button("Update Optional Marketing Preference", key="dash_save_mkt_consent_btn"):
+                record_consent(
+                    prof["email"],
+                    "marketing_telegram",
+                    accepted=mkt_pref_dash,
+                    policy_version=POLICY_VERSION,
+                    source_form="dashboard_privacy",
+                )
+                _invalidate_user_plan_cache()
+                st.success("Marketing consent preference updated.")
+                st.rerun()
+
+        export_payload = json.dumps(export_user_data(prof["email"]), indent=2)
+        st.download_button(
+            "Download a Copy of My Data (JSON)",
+            data=export_payload,
+            file_name="oddvault_my_data.json",
+            mime="application/json",
+            use_container_width=True,
+            key="dash_export_data_btn",
+        )
+        consents_hist = get_user_consents(prof["email"], limit=15)
+        if consents_hist:
+            st.markdown("**Recorded Consent History**")
+            st.dataframe(
+                pd.DataFrame([
+                    {
+                        "Consent Type": c["consent_type"],
+                        "Choice": "Accepted" if c["accepted"] else "Withdrawn/Declined",
+                        "Policy Version": c["policy_version"],
+                        "Source": c["source_form"],
+                        "Date": c["created_at"],
+                    }
+                    for c in consents_hist
+                ]),
+                use_container_width=True,
+                hide_index=True,
+            )
 
     with st.expander("Delete My Account & Data (Privacy / NDPA)"):
         st.caption("Permanently erases your profile, token ledger, and saved picks from OddVault.")
@@ -3994,10 +4252,18 @@ def render_account_page():
             "We store only your email, plan status, token balance, terms consent, and subscription dates."
         )
         agreed = st.checkbox(
-            "I am 18+, accept the Terms of Use, Privacy Policy (NDPA), and Refund Policy, and understand OddVault picks aren't guaranteed.",
+            "Required: I am 18+, accept the Terms of Use, Privacy Policy, Cookie Policy, Refund Policy & Disclaimer, and understand picks aren't guaranteed.",
+            value=False,
             key="signup_terms_check",
         )
-        s_l1, s_l2, s_l3 = st.columns(3)
+        opt_signup_mkt = st.checkbox(
+            "Optional: Send me daily match pick summaries & product updates (unticked by default; declining costs nothing).",
+            value=False,
+            key="signup_mkt_check",
+        )
+        st.session_state["pending_signup_marketing_opt_in"] = bool(opt_signup_mkt)
+        st.caption("Age note: checking 18+ confirms eligibility by self-declaration and does not replace official ID verification.")
+        s_l1, s_l2, s_l3, s_l4 = st.columns(4)
         with s_l1:
             if st.button("Terms of Use", use_container_width=True, key="acct_signup_tos"):
                 _trigger_terms_popup("Terms of Use")
@@ -4005,14 +4271,17 @@ def render_account_page():
             if st.button("Privacy Policy", use_container_width=True, key="acct_signup_priv"):
                 _trigger_terms_popup("Privacy Policy")
         with s_l3:
-            if st.button("Refunds & Cancellation", use_container_width=True, key="acct_signup_ref"):
+            if st.button("Refunds", use_container_width=True, key="acct_signup_ref"):
                 _trigger_terms_popup("Refund and Cancellation")
+        with s_l4:
+            if st.button("Cookie Policy", use_container_width=True, key="acct_signup_ck"):
+                _trigger_terms_popup("Cookie Policy")
 
         health = _auth_health()
         if not health["oidc_ready"]:
             st.warning(_format_missing_auth_message(health))
         elif not agreed:
-            st.caption("Tick the 18+ & Terms box above to enable Sign in.")
+            st.caption("Tick the required 18+ & Policies box above to enable Sign in.")
 
         can_login = health["oidc_ready"] and agreed
         login_lbl = "Sign in with Google" if health["oidc_ready"] else "Sign in with Google (Secrets Needed)"
@@ -4089,6 +4358,10 @@ def render_account_page():
 
         if not user_ctx.get("is_dev_test"):
             st.markdown("#### Upgrade or Switch Plan (Paystack Test Mode)")
+            st.caption(
+                f"Before paying: cancel anytime from Account; unspent token packs and verified billing errors follow our "
+                f"Refund Policy (processing: {BUSINESS_DETAILS['refund_processing_days']}). Picks are never guaranteed."
+            )
             acct_health = _auth_health()
             if not acct_health["paystack_secret_ready"]:
                 st.warning(
@@ -4218,6 +4491,16 @@ def render_admin_page():
 
     health = _auth_health()
     last_run = load_last_run_status() or {}
+    st.markdown(
+        f'<div class="caution-banner"><strong>Legal Draft Status (Admin Only):</strong> {ADMIN_DRAFT_LEGAL_MARKER}</div>',
+        unsafe_allow_html=True,
+    )
+    missing_biz = get_missing_business_placeholders()
+    if missing_biz:
+        with st.expander(f"Business Details Placeholders Remaining ({len(missing_biz)} item(s))", expanded=True):
+            st.caption("Edit src/core/business_config.py to replace every [PLACEHOLDER: ...] before taking real payments.")
+            for m_item in missing_biz:
+                st.markdown(f"- **{m_item['label']}** (`{m_item['field']}`): `{m_item['current_value']}`")
 
     yn = lambda b: "Yes" if b else "No"
     c1, c2, c3 = st.columns(3)

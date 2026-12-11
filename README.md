@@ -55,17 +55,19 @@ flowchart LR
 
 ### 1. Real Forward Predictions (Pre-Match Logged Picks Checked After Final Score)
 
-| Sport | Bet Type | Forward Picks Resolved | Right Picks | Real Forward Accuracy | Status |
-|---|---|---:|---:|---:|---|
-| **Football** | Double Chance (`1X` / `X2` / `12`) | **0** | 0 | **Pending live picks** | Active (automated daily log running) |
-| **Basketball (NBA)** | Game Winner / Spread / Total | **0** | 0 | **Pending live picks** | Active (automated daily log running) |
-| **American Football (NFL)** | Game Winner | **0** | 0 | **Pending live picks** | Active (automated daily log running) |
+*Last verified from `data/matches.db`: **December 11, 2026**.*
 
-*Forward testing just started after automating the daily predictions log (`08:00 AM WAT` morning / `10:30 PM WAT` evening). Once matches finish over the next few weeks, real accuracy and 1-unit P&L will populate here and on the `Results` page.*
+| Sport | Bet Type | Pending Logged | Forward Picks Resolved | Right Picks | Real Forward Accuracy | Status |
+|---|---|---:|---:|---:|---:|---|
+| **Football** | Double Chance (`1X` / `X2` / `12`) | **27** | **0** | 0 | **Pending live picks** | Active (automated daily log running) |
+| **Basketball (NBA)** | Game Winner / Spread / Total | **0** | **0** | 0 | **Pending live picks** | Active (daily NBA fixtures enabled) |
+| **American Football (NFL)** | Game Winner | **0** | **0** | 0 | **Pending live picks** | Active (historical seasons / waiting next schedule) |
 
-### 2. Historical Out-of-Sample Backtest Summary (For Reference Only)
+*Real accuracy and 1-unit P&L populate only from picks logged **before kickoff/tipoff** once those matches finish. Do not judge real-world performance until sufficient forward picks resolve on the `Results` page.*
 
-Split strictly by date (train on older seasons, test only on newer matches):
+### 2. Historical Out-of-Sample Backtest Summary (Archive Reference Only)
+
+Generated from saved local backtest runs (`results/*_backtest_results.json`) — never forward proof:
 
 | Sport | Test Window | Bet Type | Tested Accuracy | Sample Size | Baseline | Edge | Qualified? |
 |---|---|---|---:|---:|---:|---:|:---:|
@@ -181,10 +183,20 @@ Get-Content logs/daily_refresh.log -Tail 25
 
 ## Limitations
 
-- **No guarantees:** Sports outcomes have high variance. Past accuracy or backtested patterns never guarantee future results. This is a data engineering and modeling project, not betting advice.
-- **Bookmaker odds are hard to beat:** Even a `72.4%` Double Chance model returned `-8.05 units` on historical value backtests because bookmaker prices reflect market information efficiently.
+- **No guarantees:** Sports outcomes have high variance. OddVault provides statistical information and opinion only — never financial/betting advice or guaranteed wins.
+- **Bookmaker odds are hard to beat:** Even a `72.4%` Double Chance historical backtest (`1,626` out-of-sample matches) returned `-8.05 units` across `456` qualified value picks against closing odds.
 - **Missing context (injuries, lineups, trades):** Team rolling averages do not yet account for starting quarterback/star injuries, squad rotation, coaching changes, or weather.
-- **Free API limits:** API-Sports free plans allow 100 requests/day (strictly capped at **90/day** in this app) and restrict free Basketball/NFL historical API access to older seasons (`2022–2024`).
+- **Free API limits & data rights:** API-Sports free plans allow 100 requests/day (strictly capped at **90/day** per sport in this app), restrict Basketball `/games?date=` to a rolling `yesterday..tomorrow` window, and restrict NFL season APIs to `2022–2024`. Commercial odds/betting displays require commercial API-Sports clearance (see [COMPLIANCE_RISK_REPORT.md](docs/COMPLIANCE_RISK_REPORT.md)).
+
+---
+
+## Data Sources & Attribution
+
+- **API-Sports (`api-sports.io`):** Live/upcoming fixtures and pre-game Football odds feeds.
+- **football-data.co.uk:** Historical football match results & bookmaker CSV odds (*www.football-data.co.uk*).
+- **NocturneBear / NBA-Data-2010-2024:** Historical NBA box-score CSVs (**MIT License**).
+- **nflverse / nflverse-data:** Historical NFL weekly team stats (**CC-BY 4.0** data / **MIT** code).
+- **All UI logos, icons, SVG rings & CSS animations:** Original project work; zero external web-font/analytics trackers.
 
 ---
 
@@ -208,7 +220,9 @@ sports-predictor/
 ├── data/
 │   ├── csv/                     # Bundled historical European football CSVs (2021–2024)
 │   └── snapshot.db              # Slim read-only SQLite snapshot for web hosting
-├── docs/screenshots/            # Updated OddVault UI screenshots for documentation
+├── docs/
+│   ├── COMPLIANCE_RISK_REPORT.md # Legal, privacy, licensing & business readiness report
+│   └── screenshots/            # UI screenshots (refresh if theme updated)
 ├── results/                     # Saved backtest summaries & latest daily run status
 ├── scripts/
 │   └── setup_daily_task.ps1     # Windows Task Scheduler installer (08:00 AM & 10:30 PM WAT)

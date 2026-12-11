@@ -120,7 +120,7 @@ def _empty_icon_svg(icon_kind: str) -> str:
         )
     return (
         '<svg viewBox="0 0 40 40" width="42" height="42" fill="none" aria-hidden="true">'
-        '<rect x="1" y="1" width="38" height="38" rx="12" fill="#101814" stroke="#1F2D26" stroke-width="1.5"/>'
+        '<rect x="1" y="1" width="38" height="38" rx="12" fill="#101814" stroke="#4D735F" stroke-width="1.5"/>'
         f"{inner}</svg>"
     )
 
@@ -277,8 +277,8 @@ def render_confidence_ring_html(
     return (
         f'<div class="conf-ring-row">'
         f'<div class="conf-ring-wrap" role="img" aria-label="Model confidence {html.escape(pct_text)}">'
-        f'<svg viewBox="0 0 46 46" width="46" height="46" class="conf-ring-svg">'
-        f'<circle cx="23" cy="23" r="18" fill="none" stroke="#1F2D26" stroke-width="4.2"/>'
+        f'<svg viewBox="0 0 46 46" width="46" height="46" class="conf-ring-svg" aria-hidden="true">'
+        f'<circle cx="23" cy="23" r="18" fill="none" stroke="#2F4A3D" stroke-width="4.2"/>'
         f'<circle cx="23" cy="23" r="18" fill="none" stroke="{ring_color}" stroke-width="4.2" '
         f'stroke-linecap="round" stroke-dasharray="{circumference:.2f}" '
         f'stroke-dashoffset="{target_offset:.2f}" class="conf-ring-arc" '
@@ -346,10 +346,53 @@ COUNT_UP_JS_HTML = """
 <script>
 (() => {
     try {
+        const doc = window.parent.document;
+        if (doc && doc.documentElement && !doc.documentElement.lang) {
+            doc.documentElement.lang = 'en';
+        }
+        // Keyboard focus memory + basic modal focus management across Streamlit reruns
+        if (doc && !window.parent.__oddvaultA11yBound) {
+            window.parent.__oddvaultA11yBound = true;
+            doc.addEventListener('click', (ev) => {
+                const btn = ev.target && ev.target.closest ? ev.target.closest('button, a, [tabindex]') : null;
+                if (btn && !btn.closest('[role="dialog"]')) {
+                    window.parent.__oddvaultLastTriggerText = (btn.innerText || btn.getAttribute('aria-label') || '').trim();
+                }
+            }, true);
+            doc.addEventListener('keydown', (ev) => {
+                if (ev.key !== 'Tab') return;
+                const dlg = doc.querySelector('[data-testid="stDialog"] [role="dialog"], [data-baseweb="modal"] [role="dialog"]');
+                if (!dlg) return;
+                const focusable = Array.from(dlg.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')).filter(el => el.offsetParent !== null);
+                if (!focusable.length) return;
+                const first = focusable[0], last = focusable[focusable.length - 1];
+                if (ev.shiftKey && doc.activeElement === first) {
+                    ev.preventDefault(); last.focus();
+                } else if (!ev.shiftKey && doc.activeElement === last) {
+                    ev.preventDefault(); first.focus();
+                }
+            }, true);
+        }
+        if (doc) {
+            const openDlg = doc.querySelector('[data-testid="stDialog"] [role="dialog"], [data-baseweb="modal"] [role="dialog"]');
+            if (openDlg) {
+                window.parent.__oddvaultHadDialog = true;
+                if (!openDlg.contains(doc.activeElement)) {
+                    const firstF = openDlg.querySelector('button[aria-label="Close"], input, select, button');
+                    if (firstF) firstF.focus();
+                }
+            } else if (window.parent.__oddvaultHadDialog) {
+                window.parent.__oddvaultHadDialog = false;
+                const trigTxt = window.parent.__oddvaultLastTriggerText;
+                if (trigTxt) {
+                    const matchBtn = Array.from(doc.querySelectorAll('button')).find(b => (b.innerText || '').trim() === trigTxt);
+                    if (matchBtn) matchBtn.focus();
+                }
+            }
+        }
         if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
             return;
         }
-        const doc = window.parent.document;
         if (!window.parent.__oddvaultSeenValues) {
             window.parent.__oddvaultSeenValues = new Map();
         }
