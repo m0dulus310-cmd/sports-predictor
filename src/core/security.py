@@ -172,3 +172,104 @@ def verify_admin_password(
             "error": "Incorrect password. Login attempts temporarily locked.",
         }
     return {"ok": False, "rate_limited": False, "error": "Incorrect password."}
+
+
+REQUIRED_OIDC_TOP_KEYS = ("redirect_uri", "cookie_secret")
+REQUIRED_OIDC_PROVIDER_KEYS = ("client_id", "client_secret", "server_metadata_url")
+
+
+def _safe_nonempty(mapping: object, key: str) -> bool:
+    try:
+        val = mapping.get(key) if hasattr(mapping, "get") else None
+        if val is None:
+            return False
+        txt = str(val).strip()
+        if not txt or txt.startswith("your_") or "replace_with" in txt.lower():
+            return False
+        return True
+    except Exception:
+        return False
+
+
+def inspect_auth_and_billing_health(auth_secrets: Optional[Dict] = None) -> Dict:
+    """Return Yes/No booleans & missing key names for OIDC + Paystack without reading or exposing values."""
+    auth_map = auth_secrets
+    if auth_map is None:
+        try:
+            import streamlit as st
+            if hasattr(st, "secrets") and "auth" in st.secrets:
+                auth_map = st.secrets["auth"]
+        except Exception:
+            auth_map = None
+
+    missing_keys: List[str] = []
+    redirect_valid = False
+
+    if not auth_map or not hasattr(auth_map, "get"):
+        missing_keys = list(REQUIRED_OIDC_TOP_KEYS + REQUIRED_OIDC_PROVIDER_KEYS)
+    else:
+        for k in REQUIRED_OIDC_TOP_KEYS:
+            if not _safe_nonempty(auth_map, k):
+                missing_keys.append(k)
+        try:
+            r_uri = str(auth_map.get("redirect_uri") or "").strip()
+            redirect_valid = bool(r_uri and r_uri.rstrip("/") != "" and r_uri.endswith("/oauth2callback"))
+        except Exception:
+            redirect_valid = False
+
+        # Support both single-provider [auth] keys and named [auth.google] / [auth.default] subsections
+        prov_map = auth_map.get("google") or auth_map.get("default") or auth_map
+        if not hasattr(prov_map, "get"):
+            prov_map = auth_map
+        for k in REQUIRED_OIDC_PROVIDER_KEYS:
+            if not _safe_nonempty(prov_map, k):
+                missing_keys.append(k)
+
+    oidc_ready = (len(missing_keys) == 0) and redirect_valid
+
+    settings = reload_settings()
+    sk = settings.get_paystack_secret_key()
+    pk = settings.get_paystack_public_key()
+    admin_pw = settings.get_admin_password()
+
+    paystack_secret_ready = bool(
+        sk and (sk.startswith("sk_test_") if BILLING_TEST_MODE else bool(sk.strip()))
+    )
+    paystack_public_ready = bool(
+        pk and (pk.startswith("pk_test_") if BILLING_TEST_MODE else bool(pk.strip()))
+    )
+    admin_password_ready = bool(admin_pw and len(admin_pw.strip()) >= 8)
+
+    return {
+        "oidc_ready": oidc_ready,
+        "missing_auth_keys": missing_keys,
+        "redirect_uri_valid": redirect_valid,
+        "paystack_secret_ready": paystack_secret_ready,
+        "paystack_public_ready": paystack_public_ready,
+        "admin_password_ready": admin_password_ready,
+    }
+
+
+def friendly_auth_error(exc: Exception, health: Optional[Dict] = None) -> str:
+    """Convert any st.login() / OIDC exception into a friendly plain-English message (zero secrets)."""
+    raw = str(exc or "").lower()
+    h = health or inspect_auth_and_billing_health()
+    if h["missing_auth_keys"]:
+        keys_str = ", ".join(h["missing_auth_keys"])
+        return (
+            f"Google sign-in is not configured yet. Add these `[auth]` settings in "
+            f"`.streamlit/secrets.toml` locally or Streamlit Secrets online: {keys_str}."
+        )
+    if not h["redirect_uri_valid"] or "redirect_uri" in raw or "redirect" in raw:
+        return (
+            "The sign-in `redirect_uri` must end with `/oauth2callback` and match Google Cloud Console "
+            "(use `http://localhost:8501/oauth2callback` locally or `https://<your-app>.streamlit.app/oauth2callback` online)."
+        )
+    if "client" in raw or "secret" in raw or "unauthorized" in raw or "invalid_client" in raw:
+        return (
+            "Google rejected the OAuth client credentials. Check `client_id` and `client_secret` "
+            "under `[auth]` in your secrets."
+        )
+    if "metadata" in raw or "connect" in raw or "timeout" in raw:
+        return "Could not reach Google sign-in right now. Check `server_metadata_url` and your internet connection."
+    return "Sign-in could not start right now. Please verify your `[auth]` secrets and Google redirect URL."

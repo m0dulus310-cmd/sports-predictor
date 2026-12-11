@@ -54,7 +54,12 @@ from src.core.paystack_billing import (
     get_tier_capabilities,
     sync_user_expiry,
 )
-from src.core.security import RateLimiter, verify_admin_password
+from src.core.security import (
+    RateLimiter,
+    friendly_auth_error,
+    inspect_auth_and_billing_health,
+    verify_admin_password,
+)
 from src.core.settings import reload_settings
 from src.core.telegram_notifier import load_telegram_state, set_telegram_enabled
 from src.core.today_matches import (
@@ -1107,11 +1112,36 @@ SPORTS = ["Football", "Basketball", "American Football"]
 NLRC_HELP_URL = "https://www.nlrc.gov.ng/"
 
 
+def _auth_health() -> dict:
+    return inspect_auth_and_billing_health()
+
+
 def _oidc_configured() -> bool:
+    return bool(_auth_health()["oidc_ready"])
+
+
+def _format_missing_auth_message(health: dict) -> str:
+    missing = health.get("missing_auth_keys") or []
+    if missing:
+        keys_txt = ", ".join(missing)
+        return (
+            f"Google Sign-In is turned off right now because `[auth]` is missing: **{keys_txt}** "
+            "in `.streamlit/secrets.toml` (laptop) or Streamlit Cloud Secrets (online)."
+        )
+    if not health.get("redirect_uri_valid"):
+        return (
+            "Google Sign-In needs a valid `redirect_uri` ending in `/oauth2callback` "
+            "(`http://localhost:8501/oauth2callback` locally or `https://<your-app>.streamlit.app/oauth2callback` online)."
+        )
+    return "Google Sign-In is ready."
+
+
+def _safe_start_login(health: dict):
+    """Invoke st.login() and catch OIDC configuration errors with plain-English messages (never expose secrets)."""
     try:
-        return bool(hasattr(st, "secrets") and "auth" in st.secrets and st.secrets["auth"].get("client_id"))
-    except Exception:
-        return False
+        st.login()
+    except Exception as exc:
+        st.error(friendly_auth_error(exc, health=health))
 
 
 def get_signed_in_email() -> str:
@@ -1164,11 +1194,25 @@ def _trigger_terms_popup(tab_name: str = "Terms of Use"):
 def open_plans_popup():
     """Focused Free vs Premium comparison popup (reads all plan data from billing_config)."""
     user_ctx = get_current_user_plan()
+    health = _auth_health()
     eff_plan = user_ctx["plan"]
     is_paid = eff_plan in (*PAID_TIERS, "premium")
 
     mode_txt = "TEST MODE ONLY · No real money moves" if BILLING_TEST_MODE else "Live Billing"
     st.caption(f"{mode_txt} · Card details are handled safely on Paystack's hosted checkout.")
+
+    if not user_ctx["logged_in"]:
+        if health["oidc_ready"]:
+            st.info("Please sign in to choose a plan and unlock paid subscriptions.")
+        else:
+            st.warning(
+                "Please sign in to choose a plan. " + _format_missing_auth_message(health)
+            )
+    elif (not is_paid) and (not health["paystack_secret_ready"]):
+        st.warning(
+            "Test checkout cannot start yet because `PAYSTACK_SECRET_KEY` (`sk_test_...`) "
+            "is missing from `.env` (laptop) or Streamlit Cloud Secrets (online)."
+        )
 
     c_cur, c_tier = st.columns(2)
     cur_keys = list(CURRENCY_RATES.keys())
@@ -1243,7 +1287,14 @@ def open_plans_popup():
         )
         if prem_c["show_subscribe_button"]:
             if user_ctx["logged_in"]:
-                if st.button(prem_c["button_label"], type="primary", use_container_width=True, key="plans_pop_sub_btn"):
+                if not health["paystack_secret_ready"]:
+                    st.button(
+                        f"Subscribe — {prem_c['tier_name']} (Test Key Missing)",
+                        disabled=True,
+                        use_container_width=True,
+                        key="plans_pop_sub_missing_key_btn",
+                    )
+                elif st.button(prem_c["button_label"], type="primary", use_container_width=True, key="plans_pop_sub_btn"):
                     lim = RateLimiter(max_attempts=5, window_seconds=60)
                     if not lim.check_and_record(f"checkout:{user_ctx['email']}"):
                         st.warning("Too many checkout attempts. Please wait a minute and try again.")
@@ -1255,10 +1306,16 @@ def open_plans_popup():
                         else:
                             st.warning(res.get("error") or "Could not start Paystack Test checkout.")
             else:
-                if st.button("Sign in to Subscribe (Test Mode)", type="primary", use_container_width=True, key="plans_pop_signin_btn"):
-                    st.session_state["active_page"] = "Account"
-                    st.query_params["page"] = "account"
-                    st.rerun()
+                if health["oidc_ready"]:
+                    if st.button("Sign in to Subscribe", type="primary", use_container_width=True, key="plans_pop_signin_btn"):
+                        _safe_start_login(health)
+                else:
+                    st.button(
+                        "Please Sign In to Choose a Plan",
+                        disabled=True,
+                        use_container_width=True,
+                        key="plans_pop_signin_disabled_btn",
+                    )
         else:
             if st.button("Manage Subscription", type="secondary", use_container_width=True, key="plans_pop_manage_btn"):
                 st.session_state["active_page"] = "Account"
@@ -1348,13 +1405,18 @@ def _render_signin_gate_card(action_label: str = "unlock this prediction", key_s
         if st.button("Refunds", use_container_width=True, key=f"gate_ref_{key_suffix}"):
             _trigger_terms_popup("Refund and Cancellation")
 
+    health = _auth_health()
+    if not health["oidc_ready"]:
+        st.info(_format_missing_auth_message(health))
+    elif not agreed:
+        st.caption("Tick the 18+ & Terms box above to enable Sign in.")
+
     c1, c2 = st.columns(2)
     with c1:
-        if _oidc_configured():
-            if st.button("Sign in with Google (Get 5 Free Tokens)", type="primary", disabled=not agreed, key=f"gate_login_{key_suffix}"):
-                st.login()
-        else:
-            st.info("Google Login activates once `[auth]` is configured in Secrets. Visit **Account** for setup & plans.")
+        can_login = health["oidc_ready"] and agreed
+        btn_lbl = "Sign in with Google (Get 5 Free Tokens)" if health["oidc_ready"] else "Sign in with Google (Setup Needed)"
+        if st.button(btn_lbl, type="primary", disabled=not can_login, use_container_width=True, key=f"gate_login_{key_suffix}"):
+            _safe_start_login(health)
     with c2:
         if st.button("View Plans ($6 · $15 · $25)", use_container_width=True, key=f"gate_plans_{key_suffix}"):
             open_plans_popup()
@@ -2943,15 +3005,16 @@ def render_account_page():
             if st.button("Refunds & Cancellation", use_container_width=True, key="acct_signup_ref"):
                 _trigger_terms_popup("Refund and Cancellation")
 
-        if _oidc_configured():
-            if st.button("Sign in with Google", type="primary", disabled=not agreed, key="google_login_btn"):
-                st.login()
-        else:
-            st.info(
-                "Google Login is ready once `[auth]` (`redirect_uri`, `cookie_secret`, `client_id`, `client_secret`) "
-                "is added to `.streamlit/secrets.toml` locally or Streamlit Cloud Secrets. "
-                "Until then, visitors can browse previews on the Free tier."
-            )
+        health = _auth_health()
+        if not health["oidc_ready"]:
+            st.warning(_format_missing_auth_message(health))
+        elif not agreed:
+            st.caption("Tick the 18+ & Terms box above to enable Sign in.")
+
+        can_login = health["oidc_ready"] and agreed
+        login_lbl = "Sign in with Google" if health["oidc_ready"] else "Sign in with Google (Secrets Needed)"
+        if st.button(login_lbl, type="primary", disabled=not can_login, key="google_login_btn"):
+            _safe_start_login(health)
     else:
         user = user_ctx["user"]
         eff_plan = user_ctx["plan"]
@@ -2988,16 +3051,30 @@ def render_account_page():
                     st.rerun()
 
         st.markdown("#### Upgrade or Switch Plan (Paystack Test Mode)")
+        acct_health = _auth_health()
+        if not acct_health["paystack_secret_ready"]:
+            st.warning(
+                "Plan upgrades are disabled because Paystack's test secret key (`PAYSTACK_SECRET_KEY`) "
+                "is missing from `.env` (laptop) or Streamlit Cloud Secrets (online)."
+            )
         u_cols = st.columns(len(PAID_TIERS))
         for col, t_key in zip(u_cols, PAID_TIERS):
             cfg = TIER_CONFIGS[t_key]
             is_cur = (eff_plan == t_key)
-            btn_lbl = f"Current: {cfg['name']}" if is_cur else f"Upgrade: {cfg['name']} (${cfg['price_usd']})"
+            btn_lbl = (
+                f"Current: {cfg['name']}"
+                if is_cur
+                else (
+                    f"Upgrade: {cfg['name']} (${cfg['price_usd']})"
+                    if acct_health["paystack_secret_ready"]
+                    else f"{cfg['name']} (${cfg['price_usd']}) · Key Missing"
+                )
+            )
             with col:
                 if st.button(
                     btn_lbl,
                     type="primary" if t_key == "pro" else "secondary",
-                    disabled=is_cur,
+                    disabled=(is_cur or not acct_health["paystack_secret_ready"]),
                     use_container_width=True,
                     key=f"checkout_tier_{t_key}",
                 ):
@@ -3091,27 +3168,32 @@ def render_admin_page():
         st.session_state["admin_unlocked"] = False
         st.rerun()
 
-    settings = reload_settings()
-    sk = settings.get_paystack_secret_key()
-    key_state = "Configured (Test Mode `sk_test_...`)" if (sk and sk.startswith("sk_test_")) else "Not set / Non-test key"
+    health = _auth_health()
     last_run = load_last_run_status() or {}
 
+    yn = lambda b: "Yes" if b else "No"
     c1, c2, c3 = st.columns(3)
     with c1:
-        st.metric("Billing Mode", "TEST ONLY" if BILLING_TEST_MODE else "LIVE")
+        st.metric("Google Login Ready", yn(health["oidc_ready"]))
     with c2:
-        st.metric("Paystack Key", "Ready" if (sk and sk.startswith("sk_test_")) else "Missing")
+        st.metric("Paystack Test Key", yn(health["paystack_secret_ready"]))
     with c3:
         st.metric("Last Daily Run", str(last_run.get("status", "N/A")).upper())
 
+    missing_txt = ", ".join(health["missing_auth_keys"]) if health["missing_auth_keys"] else "None"
     st.markdown(
         f"""
         <div class="card">
-            <div class="card-meta">Security & Billing Readiness</div>
-            <div>Paystack Sandbox Key: <strong>{key_state}</strong></div>
+            <div class="card-meta">Login &amp; Payment Health Check (Yes / No Only)</div>
+            <div>Google Login Settings (<code>[auth]</code>): <strong>{yn(health['oidc_ready'])}</strong></div>
+            <div>Redirect URI Ends with <code>/oauth2callback</code>: <strong>{yn(health['redirect_uri_valid'])}</strong></div>
+            <div>Missing <code>[auth]</code> Keys: <strong>{missing_txt}</strong></div>
+            <div>Paystack Secret Key (<code>PAYSTACK_SECRET_KEY</code>): <strong>{yn(health['paystack_secret_ready'])}</strong></div>
+            <div>Paystack Public Key (<code>PAYSTACK_PUBLIC_KEY</code>): <strong>{yn(health['paystack_public_ready'])}</strong></div>
+            <div>Admin Password Set (<code>ADMIN_PASSWORD</code>): <strong>{yn(health['admin_password_ready'])}</strong></div>
             <div>Last Refresh Timestamp: <strong>{last_run.get('timestamp', 'N/A')}</strong></div>
             <div>API Quota Used Last Run: <strong>{last_run.get('requests_today', 'N/A')}/{last_run.get('daily_limit', 90)}</strong></div>
-            <div class="card-meta" style="margin-top:0.4rem;">Secrets, database files, and customer emails are never displayed here.</div>
+            <div class="card-meta" style="margin-top:0.4rem;">Secret values, tokens, passwords, and customer emails are never shown here.</div>
         </div>
         """,
         unsafe_allow_html=True,

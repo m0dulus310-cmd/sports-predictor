@@ -1755,7 +1755,13 @@ def test_billing_security_and_legal():
         get_or_create_user,
         process_paystack_webhook,
     )
-    from src.core.security import RateLimiter, assert_test_mode_key, verify_admin_password
+    from src.core.security import (
+        RateLimiter,
+        assert_test_mode_key,
+        friendly_auth_error,
+        inspect_auth_and_billing_health,
+        verify_admin_password,
+    )
     from src.db.billing_models import UserAccount, get_billing_session, init_billing_db, utcnow_naive
 
     assert BILLING_TEST_MODE is True, "Billing must default to TEST MODE ONLY"
@@ -1975,7 +1981,30 @@ def test_billing_security_and_legal():
             else:
                 os.environ["PAYSTACK_SECRET_KEY"] = prev_sk
 
-    # 6. Verify Plans & Terms popup logic (plan matching, Subscribe hiding on Premium, open/switch/close, Admin lock)
+    # 6. Verify Auth/Billing health checks (Yes/No + missing key names only, never values)
+    h_empty = inspect_auth_and_billing_health({})
+    assert h_empty["oidc_ready"] is False and h_empty["redirect_uri_valid"] is False
+    assert set(h_empty["missing_auth_keys"]) == {"redirect_uri", "cookie_secret", "client_id", "client_secret", "server_metadata_url"}
+    h_bad_redir = inspect_auth_and_billing_health({
+        "redirect_uri": "http://localhost:8501",
+        "cookie_secret": "random_cookie_secret_value_123",
+        "client_id": "fake_client_id_abc",
+        "client_secret": "fake_client_secret_xyz",
+        "server_metadata_url": "https://accounts.google.com/.well-known/openid-configuration",
+    })
+    assert h_bad_redir["oidc_ready"] is False and h_bad_redir["redirect_uri_valid"] is False
+    assert "/oauth2callback" in friendly_auth_error(RuntimeError("bad redirect"), health=h_bad_redir)
+    h_good = inspect_auth_and_billing_health({
+        "redirect_uri": "http://localhost:8501/oauth2callback",
+        "cookie_secret": "random_cookie_secret_value_123",
+        "client_id": "fake_client_id_abc",
+        "client_secret": "fake_client_secret_xyz",
+        "server_metadata_url": "https://accounts.google.com/.well-known/openid-configuration",
+    })
+    assert h_good["oidc_ready"] is True and h_good["redirect_uri_valid"] is True and h_good["missing_auth_keys"] == []
+    assert "fake_client_secret_xyz" not in str(h_good)
+
+    # 7. Verify Plans & Terms popup logic (signed-out, signed-in Free +/- Paystack key, signed-in Premium, Admin health check)
     free_pop = build_plans_popup_data(user_plan="free", currency="USD", selected_paid_tier="pro")
     assert free_pop["free_card"]["is_current"] is True and free_pop["free_card"]["badge"] == "Your plan"
     assert free_pop["premium_card"]["is_current"] is False
@@ -1993,7 +2022,7 @@ def test_billing_security_and_legal():
     app_path = os.path.join(project_root, "src", "streamlit_app.py")
     at = AppTest.from_file(app_path, default_timeout=30)
     at.run()
-    # Switch to Match first, open Plans popup from top bar, confirm context preserved & closes cleanly
+    # Switch to Match first, open Plans popup while signed out -> sees clear sign-in notice instead of dead button
     [b for b in at.button if b.label == "Match"][0].click().run()
     assert at.session_state["active_page"] == "Match"
     [b for b in at.button if b.label == "Plans"][0].click().run()
@@ -2001,6 +2030,8 @@ def test_billing_security_and_legal():
     pop_md = "\n".join(m.value for m in at.markdown)
     assert "Your plan" in pop_md and "Recommended" in pop_md
     assert any("Cancel anytime. Picks are not guaranteed." in c.value for c in at.caption)
+    signed_out_notices = "\n".join(w.value for w in list(at.warning) + list(at.info))
+    assert "Please sign in to choose a plan" in signed_out_notices
     # Close dialog -> disappears & does not reopen on extra rerun, page still stays on Match
     [b for b in at.button if b.key == "plans_popup_close"][0].click().run()
     assert at.session_state["active_page"] == "Match"
@@ -2019,7 +2050,7 @@ def test_billing_security_and_legal():
     [b for b in at.button if b.key == "terms_popup_close"][0].click().run()
     assert not any(b.key == "terms_popup_close" for b in at.button)
 
-    # Verify footer & Account popup buttons
+    # Verify footer & Account popup buttons (signed-out Sign-in button shows clear missing-auth guidance)
     [b for b in at.button if b.key == "footer_plans_btn"][0].click().run()
     assert any(b.key == "plans_popup_close" for b in at.button)
     [b for b in at.button if b.key == "plans_popup_close"][0].click().run()
@@ -2027,17 +2058,20 @@ def test_billing_security_and_legal():
     acct_btn = [b for b in at.button if b.label == "Account"][0]
     acct_btn.click().run()
     assert not at.exception, f"Account page error: {at.exception}"
+    assert any("Sign in with Google" in b.label for b in at.button)
+    assert any("Google Sign-In is turned off right now" in w.value for w in at.warning)
     legal_btn = [b for b in at.button if b.label == "Open Terms, Privacy & Refund Pages"][0]
     legal_btn.click().run()
     assert not at.exception, f"Legal popup from Account error: {at.exception}"
     assert any(b.key == "terms_popup_close" for b in at.button)
     [b for b in at.button if b.key == "terms_popup_close"][0].click().run()
 
-    # Verify Premium signed-in user sees 'Your plan' on Premium and NO Subscribe button in Plans popup
+    # Verify signed-in Free (with & without Paystack key) AND signed-in Premium states in Plans popup
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as p_tmp:
         p_db = f"sqlite:///{os.path.join(p_tmp, 'prem_ui.db')}"
         init_billing_db(p_db)
-        u_p = get_or_create_user("vip_user@example.com", accept_terms=True, db_url=p_db)
+        get_or_create_user("free_user@example.com", accept_terms=True, db_url=p_db)
+        get_or_create_user("vip_user@example.com", accept_terms=True, db_url=p_db)
         s_p = get_billing_session(p_db)
         row_p = s_p.query(UserAccount).filter_by(email="vip_user@example.com").first()
         row_p.plan = "vault"
@@ -2047,19 +2081,41 @@ def test_billing_security_and_legal():
         s_p.close()
 
         prev_burl = os.environ.get("BILLING_DATABASE_URL")
+        prev_psk = os.environ.get("PAYSTACK_SECRET_KEY")
         os.environ["BILLING_DATABASE_URL"] = p_db
         try:
-            at_vip = AppTest.from_file(app_path, default_timeout=30)
-            at_vip.run()
-            # Simulate logged-in OIDC user via st.user mock or query check?
-            # Verify via billing lookup + UI dialog directly when user is logged in
             import streamlit as _st
             orig_user = getattr(_st, "user", None)
+
+            class _FakeFreeUser:
+                is_logged_in = True
+                email = "free_user@example.com"
+
             class _FakeVipUser:
                 is_logged_in = True
                 email = "vip_user@example.com"
-            _st.user = _FakeVipUser()
+
             try:
+                # 7a. Signed-in Free WITHOUT PAYSTACK_SECRET_KEY -> explains missing test key cleanly
+                os.environ.pop("PAYSTACK_SECRET_KEY", None)
+                _st.user = _FakeFreeUser()
+                at_f1 = AppTest.from_file(app_path, default_timeout=30)
+                at_f1.run()
+                [b for b in at_f1.button if b.label == "Plans"][0].click().run()
+                assert any("PAYSTACK_SECRET_KEY" in w.value for w in at_f1.warning)
+                assert any(b.key == "plans_pop_sub_missing_key_btn" and b.disabled for b in at_f1.button)
+
+                # 7b. Signed-in Free WITH valid sk_test_... -> enables Subscribe button cleanly
+                os.environ["PAYSTACK_SECRET_KEY"] = fake_sk
+                at_f2 = AppTest.from_file(app_path, default_timeout=30)
+                at_f2.run()
+                [b for b in at_f2.button if b.label == "Plans"][0].click().run()
+                sub_btns = [b for b in at_f2.button if b.key == "plans_pop_sub_btn"]
+                assert len(sub_btns) == 1 and not sub_btns[0].disabled
+
+                # 7c. Signed-in Premium -> 'Your plan' on Premium and NO Subscribe button
+                _st.user = _FakeVipUser()
+                at_vip = AppTest.from_file(app_path, default_timeout=30)
                 at_vip.run()
                 [b for b in at_vip.button if b.label == "Plans"][0].click().run()
                 vip_md = "\n".join(m.value for m in at_vip.markdown)
@@ -2074,14 +2130,33 @@ def test_billing_security_and_legal():
                 os.environ.pop("BILLING_DATABASE_URL", None)
             else:
                 os.environ["BILLING_DATABASE_URL"] = prev_burl
+            if prev_psk is None:
+                os.environ.pop("PAYSTACK_SECRET_KEY", None)
+            else:
+                os.environ["PAYSTACK_SECRET_KEY"] = prev_psk
 
-    at_admin = AppTest.from_file(app_path, default_timeout=30)
-    at_admin.query_params["page"] = "admin"
-    at_admin.run()
-    assert not at_admin.exception, f"Admin page error: {at_admin.exception}"
-    assert any(ti.label == "Admin Password" for ti in at_admin.text_input)
+    # 8. Verify Admin lock + Yes/No health check once unlocked (without exposing secret values)
+    prev_apw = os.environ.get("ADMIN_PASSWORD")
+    os.environ["ADMIN_PASSWORD"] = fake_admin
+    try:
+        at_admin = AppTest.from_file(app_path, default_timeout=30)
+        at_admin.query_params["page"] = "admin"
+        at_admin.run()
+        assert not at_admin.exception, f"Admin page error: {at_admin.exception}"
+        assert any(ti.label == "Admin Password" for ti in at_admin.text_input)
+        [ti for ti in at_admin.text_input if ti.label == "Admin Password"][0].input(fake_admin).run()
+        [b for b in at_admin.button if b.key == "admin_unlock_btn"][0].click().run()
+        admin_md = "\n".join(m.value for m in at_admin.markdown)
+        assert "Login &amp; Payment Health Check (Yes / No Only)" in admin_md
+        assert "Google Login Settings" in admin_md and ("Yes" in admin_md or "No" in admin_md)
+        assert fake_admin not in admin_md and fake_sk not in admin_md
+    finally:
+        if prev_apw is None:
+            os.environ.pop("ADMIN_PASSWORD", None)
+        else:
+            os.environ["ADMIN_PASSWORD"] = prev_apw
 
-    print("  [OK] Billing (test mode), webhook HMAC/dedup, Free/Premium gating, Admin lock & Plans/Terms popups verified")
+    print("  [OK] Billing (test mode), auth health checks, Free/Premium/signed-out plan selection, Admin lock & popups verified")
 
 
 def main():
