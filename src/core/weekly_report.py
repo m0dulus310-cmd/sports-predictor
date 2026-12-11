@@ -299,6 +299,77 @@ def build_weekly_report(
     total_correct = sum(1 for it in resolved_items if it["status"] == "correct")
     total_pending = sum(1 for it in filtered_items if it["status"] == "pending")
 
+    # Chronological running-accuracy series for Results line chart (1W / 1M / 3M / All tabs)
+    accuracy_series = []
+    run_corr = 0
+    for idx, it in enumerate(resolved_items, 1):
+        if it["status"] == "correct":
+            run_corr += 1
+        accuracy_series.append({
+            "bet_number": idx,
+            "date": str(it["match_date"] or it["prediction_date"] or ""),
+            "match_date": it["match_date"],
+            "match": it["match"],
+            "sport": it["sport"],
+            "bet_type": it["bet_type"],
+            "pick": it["pick"],
+            "odds": it["odds"],
+            "status": it["status"],
+            "profit": it["profit"] if it["profit"] is not None else (round((it["odds"] - 1.0), 2) if (it["odds"] and it["status"] == "correct") else (-1.0 if it["status"] == "incorrect" else 0.0)),
+            "running_accuracy": round((run_corr / idx) * 100.0, 1),
+        })
+
+    # Compact recent history (newest first, includes resolved + pending)
+    history_sorted = sorted(
+        filtered_items,
+        key=lambda x: (str(x["match_date"]), str(x["prediction_date"]), x["id"]),
+        reverse=True,
+    )
+    history = []
+    for it in history_sorted:
+        odds_val = it["odds"] if (it["odds"] is not None and it["odds"] > 1.0) else None
+        if it["status"] == "correct":
+            row_pnl = it["profit"] if it["profit"] is not None else (round(odds_val - 1.0, 2) if odds_val else None)
+        elif it["status"] == "incorrect":
+            row_pnl = it["profit"] if it["profit"] is not None else (-1.0 if odds_val else None)
+        else:
+            row_pnl = None
+        history.append({
+            "date": str(it["match_date"] or it["prediction_date"] or ""),
+            "sport": it["sport"],
+            "match": it["match"],
+            "bet_type": it["bet_type"],
+            "pick": it["pick"],
+            "odds": odds_val,
+            "status": it["status"] or "pending",
+            "profit": round(float(row_pnl), 2) if row_pnl is not None else None,
+            "is_value": bool(it.get("is_value")),
+        })
+
+    # Compare trailing 30d vs prior 30d window for KPI vs-last-month chips
+    today_d = date.today()
+    cur_start = today_d - timedelta(days=30)
+    prev_start = today_d - timedelta(days=60)
+    cur_res = [
+        it for it in all_items
+        if it["status"] in ("correct", "incorrect") and it["match_date"] and it["match_date"] >= cur_start
+    ]
+    prev_res = [
+        it for it in all_items
+        if it["status"] in ("correct", "incorrect") and it["match_date"] and prev_start <= it["match_date"] < cur_start
+    ]
+    cur_acc_30 = (sum(1 for it in cur_res if it["status"] == "correct") / len(cur_res)) if cur_res else None
+    prev_acc_30 = (sum(1 for it in prev_res if it["status"] == "correct") / len(prev_res)) if prev_res else None
+    cur_val_30 = _build_pnl([it for it in cur_res if it["is_value"] and it["odds"] is not None and it["odds"] > 1.0])
+    prev_val_30 = _build_pnl([it for it in prev_res if it["is_value"] and it["odds"] is not None and it["odds"] > 1.0])
+
+    vs_last_month = {
+        "has_prior_month": len(prev_res) > 0,
+        "picks_delta": (len(cur_res) - len(prev_res)) if prev_res else None,
+        "accuracy_delta": round((cur_acc_30 - prev_acc_30) * 100.0, 1) if (cur_acc_30 is not None and prev_acc_30 is not None) else None,
+        "profit_delta": round(cur_val_30["total_profit"] - prev_val_30["total_profit"], 2) if prev_val_30["bets"] > 0 else None,
+    }
+
     return {
         "days_back": days_back,
         "overall": {
@@ -307,6 +378,9 @@ def build_weekly_report(
             "pending": total_pending,
             "accuracy": (total_correct / total_resolved) if total_resolved else 0.0,
         },
+        "vs_last_month": vs_last_month,
+        "accuracy_series": accuracy_series,
+        "history": history,
         "by_sport_bet": by_sport_bet,
         "flagged": flagged_items,
         "paused_bet_types": paused_set,

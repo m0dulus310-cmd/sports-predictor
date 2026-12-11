@@ -73,6 +73,46 @@ def format_kickoff_wat(match) -> str:
     return "TBD (WAT)"
 
 
+def compute_match_progress(match, state: str, sport: str = "Football", current_utc: Optional[datetime] = None):
+    """Return (progress_pct 0..100, status_label) for Kickoff -> Full-time progress indicator."""
+    if state == "finished":
+        return 100.0, "FT"
+    if state != "live":
+        return 0.0, "Scheduled"
+
+    st = (getattr(match, "fixture_status", None) or "").upper()
+    if st == "HT":
+        return 50.0, "HT"
+    if st in ("Q1", "1Q"):
+        return 22.0, "Q1"
+    if st in ("Q2", "2Q"):
+        return 48.0, "Q2"
+    if st in ("Q3", "3Q"):
+        return 72.0, "Q3"
+    if st in ("Q4", "4Q"):
+        return 90.0, "Q4"
+    if st in ("OT", "AOT", "ET", "PEN", "P", "BT"):
+        return 95.0, st
+
+    ref_utc = current_utc or now_utc()
+    kickoff_utc = getattr(match, "kickoff_utc", None)
+    if kickoff_utc is not None:
+        elapsed = max(1, int((ref_utc - kickoff_utc).total_seconds() // 60))
+        if sport == "Football":
+            if st == "1H":
+                m = min(45, elapsed)
+                return min(48.0, (m / 90.0) * 100.0), f"{m}'"
+            if st == "2H":
+                m = min(90, max(46, elapsed - 15))
+                return min(96.0, (m / 90.0) * 100.0), f"{m}'"
+            m = min(90, elapsed)
+            return min(95.0, max(6.0, (m / 105.0) * 100.0)), f"{m}'"
+        total_span = 150.0 if sport == "Basketball" else 195.0
+        pct = min(95.0, max(8.0, (elapsed / total_span) * 100.0))
+        return pct, f"Live · {elapsed}m"
+    return 45.0, "Live"
+
+
 def classify_match_state(match, current_utc: Optional[datetime] = None) -> str:
     """Return 'finished', 'live', or 'upcoming' (strictly before kickoff)."""
     if match.home_score is not None and match.away_score is not None:
@@ -215,6 +255,7 @@ def _football_cards(
     cards = []
     for match in matches:
         state = classify_match_state(match, current_utc)
+        prog_pct, prog_lbl = compute_match_progress(match, state, sport="Football", current_utc=current_utc)
         saved_logs = _load_saved_logs(session, PredictionLog, match.id)
         for item in saved_logs:
             item["plain_pick"] = format_plain_english_pick(
@@ -241,6 +282,8 @@ def _football_cards(
             "home_score": match.home_score,
             "away_score": match.away_score,
             "state": state,
+            "progress_pct": round(prog_pct, 1),
+            "progress_label": prog_lbl,
             "badge": "",
             "badge_tone": "neutral",
             "is_recommended": False,
@@ -433,6 +476,7 @@ def _basketball_or_nfl_cards(
     cards = []
     for match in matches:
         state = classify_match_state(match, current_utc)
+        prog_pct, prog_lbl = compute_match_progress(match, state, sport=sport, current_utc=current_utc)
         saved_logs = _load_saved_logs(session, log_cls, match.id)
         for item in saved_logs:
             item["plain_pick"] = format_plain_english_pick(
@@ -453,6 +497,8 @@ def _basketball_or_nfl_cards(
             "home_score": match.home_score,
             "away_score": match.away_score,
             "state": state,
+            "progress_pct": round(prog_pct, 1),
+            "progress_label": prog_lbl,
             "badge": "",
             "badge_tone": "neutral",
             "is_recommended": False,

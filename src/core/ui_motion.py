@@ -1,7 +1,226 @@
-"""Original CSS/SVG/JS UI motion helpers for OddVault (reduced-motion & compositor safe)."""
+"""Original CSS/SVG/JS UI motion and component helpers for OddVault (reduced-motion & compositor safe)."""
 
+from datetime import datetime, timedelta, timezone
 import html
-from typing import Optional
+import re
+from typing import Dict, List, Optional
+
+WAT_TZ = timezone(timedelta(hours=1))
+
+
+def time_greeting_wat(now_dt: Optional[datetime] = None) -> str:
+    """Return a time-of-day greeting in Nigeria Time (WAT)."""
+    ref = now_dt or datetime.now(WAT_TZ)
+    hour = ref.hour
+    if 5 <= hour < 12:
+        return "Good morning"
+    if 12 <= hour < 17:
+        return "Good afternoon"
+    return "Good evening"
+
+
+def email_initials(email: Optional[str]) -> str:
+    """Derive 1-2 uppercase initials from an email handle (or 'OV' for guests)."""
+    if not email or "@" not in str(email):
+        return "OV"
+    local = str(email).split("@", 1)[0]
+    parts = [p for p in re.split(r"[._\-+\s]+", local) if p]
+    if len(parts) >= 2:
+        return (parts[0][0] + parts[1][0]).upper()
+    clean = re.sub(r"[^A-Za-z0-9]", "", local)
+    if len(clean) >= 2:
+        return clean[:2].upper()
+    return (clean[:1] or "O").upper()
+
+
+_TEAM_SKIP_TOKENS = {"FC", "CF", "AC", "SC", "SV", "AFC", "AS", "SS", "UD", "SD", "CD", "RC", "US", "SL", "JK", "FK", "BK", "IF"}
+
+
+def team_initials(team_name: Optional[str]) -> str:
+    """Derive clean 2-3 character initials from a club or team name (no trademarked crests)."""
+    raw = str(team_name or "").strip()
+    if not raw:
+        return "TM"
+    words = [re.sub(r"[^A-Za-z0-9]", "", w) for w in raw.split()]
+    words = [w for w in words if w]
+    filtered = [w for w in words if w.upper() not in _TEAM_SKIP_TOKENS] or words
+    if len(filtered) == 1:
+        w = filtered[0].upper()
+        return w[:3] if len(w) >= 3 else w.ljust(2, w[-1])
+    if len(filtered) == 2:
+        # e.g. 'Real Madrid' -> 'RM', 'AJ Auxerre' -> 'AJA' when first token is short tag
+        if len(filtered[0]) <= 2 and filtered[0].isupper():
+            return (filtered[0] + filtered[1][0]).upper()[:3]
+        return (filtered[0][0] + filtered[1][0]).upper()
+    return "".join(w[0] for w in filtered[:3]).upper()
+
+
+def render_initials_circle_html(initials: str, variant: str = "team", size: int = 34) -> str:
+    """Render an original circular initials avatar badge (team or user profile)."""
+    safe_init = html.escape(str(initials or "OV")[:3].upper())
+    cls = "avatar-circle avatar-user" if variant == "user" else "avatar-circle avatar-team"
+    sz = max(24, min(56, int(size)))
+    font_px = max(10, int(sz * 0.36))
+    return (
+        f'<span class="{cls}" style="width:{sz}px;height:{sz}px;font-size:{font_px}px;" '
+        f'aria-hidden="true">{safe_init}</span>'
+    )
+
+
+def _empty_icon_svg(icon_kind: str) -> str:
+    """Original lightweight geometric SVG icons for empty states (40x40, green & obsidian)."""
+    kind = (icon_kind or "picks").lower()
+    if kind == "results":
+        inner = (
+            '<path d="M9 28L16 20L22 24L31 12" stroke="#4ADE80" stroke-width="2.4" '
+            'stroke-linecap="round" stroke-linejoin="round"/>'
+            '<circle cx="31" cy="12" r="2.6" fill="#22C55E"/>'
+        )
+    elif kind == "history":
+        inner = (
+            '<rect x="10" y="10" width="20" height="20" rx="4" stroke="#22C55E" stroke-width="2"/>'
+            '<path d="M15 17H25M15 22H21" stroke="#4ADE80" stroke-width="2.2" stroke-linecap="round"/>'
+        )
+    elif kind == "matches":
+        inner = (
+            '<rect x="9" y="11" width="22" height="19" rx="4" stroke="#22C55E" stroke-width="2"/>'
+            '<path d="M15 8V13M25 8V13M9 17H31" stroke="#4ADE80" stroke-width="2" stroke-linecap="round"/>'
+            '<circle cx="20" cy="23.5" r="2.2" fill="#22C55E"/>'
+        )
+    else:  # picks / radar target
+        inner = (
+            '<circle cx="20" cy="20" r="10.5" stroke="#22C55E" stroke-width="2" stroke-dasharray="4 3"/>'
+            '<circle cx="20" cy="20" r="4.5" stroke="#4ADE80" stroke-width="2"/>'
+            '<circle cx="20" cy="20" r="1.8" fill="#4ADE80"/>'
+        )
+    return (
+        '<svg viewBox="0 0 40 40" width="42" height="42" fill="none" aria-hidden="true">'
+        '<rect x="1" y="1" width="38" height="38" rx="12" fill="#101814" stroke="#1F2D26" stroke-width="1.5"/>'
+        f"{inner}</svg>"
+    )
+
+
+def render_empty_state_html(
+    icon_kind: str,
+    title: str,
+    reason: str,
+    details_html: str = "",
+) -> str:
+    """Render a consistent layered dark empty-state card with original icon and plain reason."""
+    svg = _empty_icon_svg(icon_kind)
+    safe_title = html.escape(str(title))
+    safe_reason = html.escape(str(reason))
+    extra = f'<div class="empty-meta">{details_html}</div>' if details_html else ""
+    return (
+        '<div class="empty-card oddvault-enter" style="--stagger-i:0;">'
+        f'<div class="empty-icon">{svg}</div>'
+        '<div class="empty-body">'
+        f'<div class="empty-title">{safe_title}</div>'
+        f'<div class="empty-reason">{safe_reason}</div>'
+        f"{extra}"
+        '</div></div>'
+    )
+
+
+def render_match_progress_html(
+    state: str,
+    kickoff_wat: str,
+    progress_pct: float = 0.0,
+    status_label: str = "",
+) -> str:
+    """Render a thin Kickoff->Fulltime timeline bar with optional pulsing live marker."""
+    pct = max(0.0, min(100.0, float(progress_pct or 0.0)))
+    scale_val = max(0.02, pct / 100.0) if state in ("live", "finished") else 0.0
+    safe_ko = html.escape(str(kickoff_wat or "TBD"))
+    safe_lbl = html.escape(str(status_label or ""))
+    if state == "live":
+        dot_pos = max(4.0, min(96.0, pct))
+        dot_html = f'<span class="progress-live-dot" style="left:{dot_pos:.1f}%;"></span>'
+        fill_cls = "progress-fill progress-fill-live"
+        right_lbl = safe_lbl or "Live"
+    elif state == "finished":
+        dot_html = ""
+        fill_cls = "progress-fill progress-fill-done"
+        right_lbl = safe_lbl or "FT"
+    else:
+        dot_html = ""
+        fill_cls = "progress-fill"
+        right_lbl = safe_lbl or "Pre-match"
+    return (
+        '<div class="match-progress-wrap">'
+        '<div class="match-progress-labels">'
+        f'<span>KO · {safe_ko}</span>'
+        f'<span>{right_lbl}</span>'
+        '<span>FT</span>'
+        '</div>'
+        '<div class="progress-track">'
+        f'<div class="{fill_cls}" style="transform:scaleX({scale_val:.3f});"></div>'
+        f'{dot_html}'
+        '</div></div>'
+    )
+
+
+def format_pnl_split_html(value: float, suffix: str = "u", decimals: int = 2) -> str:
+    """Format a profit/loss number prominently with dimmed decimals (e.g. +12.45u)."""
+    v = float(value or 0.0)
+    sign = "+" if v > 0 else ("-" if v < 0 else "")
+    abs_str = f"{abs(v):.{decimals}f}"
+    int_part, dec_part = abs_str.split(".", 1)
+    tone_cls = "pnl-pos" if v > 0 else ("pnl-neg" if v < 0 else "pnl-flat")
+    safe_suf = html.escape(suffix)
+    return (
+        f'<span class="pnl-hero {tone_cls}">'
+        f'<span class="pnl-int">{sign}{int_part}</span>'
+        f'<span class="pnl-dec">.{dec_part}{safe_suf}</span>'
+        '</span>'
+    )
+
+
+def render_kpi_card_html(
+    label: str,
+    value_html: str,
+    delta_text: str = "",
+    delta_tone: str = "neutral",
+    subtext: str = "",
+    stagger_idx: int = 0,
+) -> str:
+    """Render a layered KPI metric card with an optional vs-last-month change chip."""
+    safe_lbl = html.escape(label)
+    chip_html = ""
+    if delta_text:
+        tone_map = {
+            "up": "kpi-chip kpi-chip-up",
+            "down": "kpi-chip kpi-chip-down",
+            "neutral": "kpi-chip kpi-chip-neutral",
+        }
+        cls = tone_map.get(delta_tone, "kpi-chip kpi-chip-neutral")
+        chip_html = f'<span class="{cls}">{html.escape(delta_text)}</span>'
+    sub_html = f'<div class="kpi-sub">{html.escape(subtext)}</div>' if subtext else ""
+    return (
+        f'<div class="kpi-card oddvault-enter" style="--stagger-i:{int(stagger_idx)};">'
+        '<div class="kpi-top">'
+        f'<span class="kpi-label">{safe_lbl}</span>'
+        f'{chip_html}'
+        '</div>'
+        f'<div class="kpi-value">{value_html}</div>'
+        f'{sub_html}'
+        '</div>'
+    )
+
+
+def render_market_chips_html(chips: List[Dict]) -> str:
+    """Render compact tested-accuracy chips for markets on Pick or Match cards."""
+    if not chips:
+        return ""
+    parts = []
+    for ch in chips:
+        lbl = html.escape(str(ch.get("label", "")))
+        acc = ch.get("accuracy")
+        acc_str = f"{float(acc):.1%}" if acc is not None else "Not tested"
+        qual = bool(ch.get("qualified"))
+        cls = "market-chip market-chip-ok" if qual else "market-chip market-chip-muted"
+        parts.append(f'<span class="{cls}"><strong>{lbl}</strong> · {acc_str}</span>')
+    return f'<div class="market-chip-row">{"".join(parts)}</div>'
 
 
 def render_confidence_ring_html(

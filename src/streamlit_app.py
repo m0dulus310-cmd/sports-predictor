@@ -52,6 +52,7 @@ from src.core.paystack_billing import (
 )
 from src.core.security import RateLimiter, verify_admin_password
 from src.core.settings import reload_settings
+from src.core.telegram_notifier import load_telegram_state, set_telegram_enabled
 from src.core.today_matches import (
     build_today_matches_view,
     format_bet_type_label,
@@ -63,10 +64,19 @@ from src.core.today_matches import (
 from src.core.ui_motion import (
     COUNT_UP_JS_HTML,
     count_up_span,
+    email_initials,
+    format_pnl_split_html,
     render_confidence_ring_html,
+    render_empty_state_html,
+    render_initials_circle_html,
+    render_kpi_card_html,
     render_live_badge_html,
+    render_market_chips_html,
+    render_match_progress_html,
     render_skeleton_cards_html,
     render_sport_slider_html,
+    team_initials,
+    time_greeting_wat,
 )
 from src.core.weekly_report import (
     DRIFT_THRESHOLD,
@@ -166,6 +176,7 @@ st.markdown(
     }}
     html, body, .stApp, [data-testid="stAppViewContainer"] {{
         background-color: #0A0F0D !important;
+        background-image: radial-gradient(ellipse 85% 42% at 50% -6%, rgba(34, 197, 94, 0.11), rgba(10, 15, 13, 0) 70%);
         color: #F1F5F2 !important;
         font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
         overflow-x: hidden;
@@ -175,7 +186,7 @@ st.markdown(
         overflow-wrap: break-word;
     }}
     .stCaption, [data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] p {{
-        color: #8FA39A !important;
+        color: #9CB2A7 !important;
     }}
     h1, h2, h3, h4, .brand-title, .card-title {{
         font-family: 'Sora', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif !important;
@@ -244,28 +255,334 @@ st.markdown(
     .brand-mode-pill {{
         font-size: 0.76rem;
         font-weight: 600;
-        color: #8FA39A;
-        background-color: #121A16;
-        border: 1px solid #1F2D26;
+        color: #A8BDB2;
+        background: linear-gradient(160deg, #16221C 0%, #101814 100%);
+        border: 1px solid #223229;
         border-radius: 999px;
-        padding: 0.25rem 0.65rem;
+        padding: 0.28rem 0.7rem;
         white-space: nowrap;
+        box-shadow: inset 0 1px 0 rgba(241, 245, 242, 0.05);
+    }}
+    .brand-right {{
+        display: flex;
+        align-items: center;
+        gap: 0.65rem;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+    }}
+    .greeting-pill {{
+        display: inline-flex;
+        align-items: center;
+        gap: 0.5rem;
+        background: linear-gradient(160deg, #16231C 0%, #0F1713 100%);
+        border: 1px solid #223229;
+        border-radius: 999px;
+        padding: 0.2rem 0.65rem 0.2rem 0.24rem;
+        font-size: 0.78rem;
+        font-weight: 600;
+        color: #F1F5F2;
+        box-shadow: inset 0 1px 0 rgba(241, 245, 242, 0.05);
     }}
     .card {{
-        background-color: #121A16;
-        border: 1px solid #1F2D26;
-        border-radius: 14px;
-        padding: 1rem 1.1rem;
-        margin-bottom: 0.75rem;
+        background: linear-gradient(165deg, #16221C 0%, #101814 100%);
+        border: 1px solid #223229;
+        border-radius: 16px;
+        padding: 1rem 1.15rem;
+        margin-bottom: 0.78rem;
+        box-shadow: inset 0 1px 0 rgba(241, 245, 242, 0.05), 0 8px 22px rgba(0, 0, 0, 0.34);
         transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease;
     }}
     .card:hover {{
         transform: translateY(-2px);
         border-color: rgba(34, 197, 94, 0.55);
-        box-shadow: 0 6px 20px rgba(34, 197, 94, 0.10);
+        box-shadow: inset 0 1px 0 rgba(74, 222, 128, 0.08), 0 10px 26px rgba(34, 197, 94, 0.12);
     }}
     .card:active {{
         transform: scale(0.99);
+    }}
+    .card-featured {{
+        background: linear-gradient(155deg, rgba(24, 43, 33, 0.96) 0%, rgba(15, 23, 19, 0.98) 100%);
+        border-color: rgba(74, 222, 128, 0.48);
+        box-shadow: inset 0 1px 0 rgba(74, 222, 128, 0.14), 0 10px 28px rgba(0, 0, 0, 0.42), 0 0 22px rgba(34, 197, 94, 0.13);
+    }}
+    /* Initials circles (teams & profile) */
+    .avatar-circle {{
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: 999px;
+        font-family: 'Sora', 'Inter', sans-serif;
+        font-weight: 800;
+        letter-spacing: 0.02em;
+        flex-shrink: 0;
+    }}
+    .avatar-team {{
+        background: linear-gradient(150deg, #1B2B23 0%, #111A15 100%);
+        color: #DDF5E6;
+        border: 1px solid #2A4135;
+        box-shadow: inset 0 1px 0 rgba(241, 245, 242, 0.08);
+    }}
+    .avatar-user {{
+        background: linear-gradient(150deg, rgba(34, 197, 94, 0.25) 0%, rgba(16, 26, 21, 0.95) 100%);
+        color: #4ADE80;
+        border: 1px solid rgba(74, 222, 128, 0.65);
+        box-shadow: 0 0 14px rgba(34, 197, 94, 0.18);
+    }}
+    /* Empty state card */
+    .empty-card {{
+        display: flex;
+        align-items: flex-start;
+        gap: 0.9rem;
+        background: linear-gradient(165deg, #141E19 0%, #0E1511 100%);
+        border: 1px dashed #2A3D33;
+        border-radius: 16px;
+        padding: 1.05rem 1.15rem;
+        margin-bottom: 0.65rem;
+        box-shadow: inset 0 1px 0 rgba(241, 245, 242, 0.04);
+    }}
+    .empty-icon {{
+        flex-shrink: 0;
+        line-height: 0;
+    }}
+    .empty-title {{
+        font-family: 'Sora', 'Inter', sans-serif;
+        font-size: 0.98rem;
+        font-weight: 700;
+        color: #F1F5F2;
+        margin-bottom: 0.22rem;
+    }}
+    .empty-reason {{
+        font-size: 0.88rem;
+        color: #A2B8AD;
+        line-height: 1.45;
+    }}
+    .empty-meta {{
+        font-size: 0.8rem;
+        color: #8CA297;
+        margin-top: 0.45rem;
+        line-height: 1.45;
+    }}
+    .empty-meta strong {{
+        color: #DCE8E1;
+    }}
+    /* Match card teams + Kickoff->FT progress timeline */
+    .match-row-head {{
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+        margin: 0.35rem 0 0.5rem 0;
+    }}
+    .match-team-side {{
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        min-width: 0;
+        flex: 1 1 0;
+    }}
+    .match-team-away {{
+        justify-content: flex-end;
+        text-align: right;
+    }}
+    .match-team-name {{
+        font-family: 'Sora', 'Inter', sans-serif;
+        font-size: 0.94rem;
+        font-weight: 700;
+        color: #F1F5F2;
+        line-height: 1.25;
+        overflow-wrap: break-word;
+    }}
+    .match-center-score {{
+        font-family: 'Sora', 'Inter', sans-serif;
+        font-size: 0.9rem;
+        font-weight: 800;
+        color: #F1F5F2;
+        background: #0D1411;
+        border: 1px solid #223229;
+        border-radius: 10px;
+        padding: 0.25rem 0.55rem;
+        white-space: nowrap;
+        flex-shrink: 0;
+    }}
+    .match-progress-wrap {{
+        margin: 0.35rem 0 0.55rem 0;
+    }}
+    .match-progress-labels {{
+        display: flex;
+        justify-content: space-between;
+        font-size: 0.72rem;
+        font-weight: 600;
+        color: #93AA9E;
+        margin-bottom: 0.25rem;
+    }}
+    .progress-track {{
+        position: relative;
+        width: 100%;
+        height: 4px;
+        background-color: #1D2B24;
+        border-radius: 999px;
+        overflow: visible;
+    }}
+    .progress-fill {{
+        width: 100%;
+        height: 100%;
+        border-radius: 999px;
+        transform-origin: left center;
+        background: linear-gradient(90deg, #22C55E 0%, #4ADE80 100%);
+    }}
+    .progress-fill-done {{
+        background: linear-gradient(90deg, #2B4236 0%, #3F6350 100%);
+    }}
+    .progress-live-dot {{
+        position: absolute;
+        top: 50%;
+        width: 9px;
+        height: 9px;
+        margin-top: -4.5px;
+        margin-left: -4.5px;
+        border-radius: 999px;
+        background-color: #4ADE80;
+        box-shadow: 0 0 10px rgba(74, 222, 128, 0.8);
+        animation: liveDotPulse 480ms ease-out infinite alternate;
+    }}
+    @keyframes liveDotPulse {{
+        from {{ opacity: 0.75; transform: scale(0.95); }}
+        to {{ opacity: 1; transform: scale(1.28); }}
+    }}
+    /* Market accuracy chips */
+    .market-chip-row {{
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.38rem;
+        margin-top: 0.5rem;
+    }}
+    .market-chip {{
+        font-size: 0.74rem;
+        padding: 0.18rem 0.52rem;
+        border-radius: 999px;
+        line-height: 1.3;
+    }}
+    .market-chip-ok {{
+        background: rgba(34, 197, 94, 0.12);
+        border: 1px solid rgba(34, 197, 94, 0.42);
+        color: #B8F5CC;
+    }}
+    .market-chip-muted {{
+        background: #141E19;
+        border: 1px solid #223229;
+        color: #93AA9E;
+    }}
+    /* KPI Cards & P&L Dimmed Decimals */
+    .kpi-card {{
+        background: linear-gradient(165deg, #16241D 0%, #101814 100%);
+        border: 1px solid #223229;
+        border-radius: 16px;
+        padding: 0.9rem 1rem;
+        margin-bottom: 0.6rem;
+        box-shadow: inset 0 1px 0 rgba(241, 245, 242, 0.05), 0 8px 20px rgba(0, 0, 0, 0.3);
+    }}
+    .kpi-top {{
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.35rem;
+        margin-bottom: 0.35rem;
+    }}
+    .kpi-label {{
+        font-size: 0.78rem;
+        font-weight: 600;
+        color: #9BB0A5;
+    }}
+    .kpi-value {{
+        font-family: 'Sora', 'Inter', sans-serif;
+        font-size: 1.6rem;
+        font-weight: 800;
+        color: #F1F5F2;
+        line-height: 1.15;
+    }}
+    .kpi-sub {{
+        font-size: 0.76rem;
+        color: #8CA297;
+        margin-top: 0.22rem;
+    }}
+    .kpi-chip {{
+        font-size: 0.7rem;
+        font-weight: 700;
+        padding: 0.12rem 0.45rem;
+        border-radius: 999px;
+        white-space: nowrap;
+    }}
+    .kpi-chip-up {{
+        background: rgba(34, 197, 94, 0.16);
+        color: #4ADE80;
+        border: 1px solid rgba(34, 197, 94, 0.45);
+    }}
+    .kpi-chip-down {{
+        background: rgba(239, 68, 68, 0.16);
+        color: #EF4444;
+        border: 1px solid rgba(239, 68, 68, 0.45);
+    }}
+    .kpi-chip-neutral {{
+        background: #141E19;
+        color: #93AA9E;
+        border: 1px solid #223229;
+    }}
+    .pnl-hero {{
+        font-family: 'Sora', 'Inter', sans-serif;
+        font-weight: 800;
+        letter-spacing: -0.02em;
+    }}
+    .pnl-int {{
+        font-size: 1em;
+    }}
+    .pnl-dec {{
+        font-size: 0.68em;
+        opacity: 0.56;
+        font-weight: 700;
+    }}
+    .pnl-pos .pnl-int {{ color: #4ADE80; }}
+    .pnl-pos .pnl-dec {{ color: #4ADE80; }}
+    .pnl-neg .pnl-int {{ color: #EF4444; }}
+    .pnl-neg .pnl-dec {{ color: #EF4444; }}
+    .pnl-flat .pnl-int {{ color: #F1F5F2; }}
+    .pnl-flat .pnl-dec {{ color: #8FA39A; }}
+    /* Compact History list */
+    .history-row {{
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem;
+        background: linear-gradient(165deg, #141F1A 0%, #0F1713 100%);
+        border: 1px solid #203028;
+        border-radius: 12px;
+        padding: 0.65rem 0.85rem;
+        margin-bottom: 0.42rem;
+    }}
+    .history-main {{
+        min-width: 0;
+        flex: 1 1 auto;
+    }}
+    .history-match {{
+        font-size: 0.88rem;
+        font-weight: 700;
+        color: #F1F5F2;
+        line-height: 1.25;
+    }}
+    .history-sub {{
+        font-size: 0.77rem;
+        color: #9BB0A5;
+        margin-top: 0.14rem;
+    }}
+    .history-right {{
+        display: flex;
+        align-items: center;
+        gap: 0.45rem;
+        flex-shrink: 0;
+    }}
+    .history-odds {{
+        font-size: 0.8rem;
+        font-weight: 700;
+        color: #DCE8E1;
     }}
     @keyframes oddvaultGlowIn {{
         from {{ opacity: 0; transform: translateY(-4px); }}
@@ -302,8 +619,8 @@ st.markdown(
         animation: oddvaultRingIn 440ms cubic-bezier(0.22, 1, 0.36, 1) both;
     }}
     @keyframes oddvaultRingIn {{
-        from {{ opacity: 0.2; transform: scale(0.92); }}
-        to {{ opacity: 1; transform: scale(1); }}
+        from {{ opacity: 0.35; stroke-dashoffset: var(--ring-circ, 113.10); }}
+        to {{ opacity: 1; stroke-dashoffset: var(--ring-target, 0); }}
     }}
     .conf-ring-label {{
         position: absolute;
@@ -586,16 +903,108 @@ st.markdown(
         text-decoration: underline;
     }}
     @media (max-width: 640px) {{
-        .block-container {{
-            padding-top: 1rem;
-            padding-left: 0.85rem;
-            padding-right: 0.85rem;
+        *, *::before, *::after {{
+            box-sizing: border-box;
+        }}
+        html, body, .stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"],
+        section.main, [data-testid="stMainBlockContainer"], .block-container,
+        [data-testid="stVerticalBlock"], [data-testid="stElementContainer"],
+        [data-testid="stMarkdownContainer"], [data-testid="stColumn"] > div,
+        iframe, [data-testid="stIFrame"], [data-testid="stPlotlyChart"],
+        [data-testid="stDataFrame"], [data-testid="stAlert"] {{
+            max-width: 100% !important;
+            min-width: 0 !important;
+            width: 100% !important;
+            overflow-x: hidden !important;
+        }}
+        .block-container, [data-testid="stMainBlockContainer"] {{
+            padding-top: 0.72rem !important;
+            padding-left: 0.65rem !important;
+            padding-right: 0.65rem !important;
+            overflow-x: hidden !important;
         }}
         .brand-bar {{
             flex-wrap: wrap;
+            overflow: hidden;
+        }}
+        .brand-bar::before {{
+            left: 0;
+            right: 0;
+        }}
+        .brand-right {{
+            width: 100%;
+            justify-content: flex-start;
+        }}
+        .brand-mode-pill {{
+            white-space: normal;
+            font-size: 0.72rem;
+            padding: 0.24rem 0.55rem;
+            max-width: 100%;
+        }}
+        [data-testid="stHorizontalBlock"] {{
+            width: 100% !important;
+            max-width: 100% !important;
+            gap: 0.35rem !important;
+        }}
+        [data-testid="stHorizontalBlock"]:has(button):not(:has(.card)):not(:has([data-baseweb="select"])) {{
+            flex-direction: row !important;
+            flex-wrap: wrap !important;
+        }}
+        [data-testid="stHorizontalBlock"]:has(button):not(:has(.card)):not(:has([data-baseweb="select"])) > [data-testid="stColumn"] {{
+            width: calc(50% - 0.25rem) !important;
+            min-width: 0 !important;
+            max-width: calc(50% - 0.25rem) !important;
+            flex: 0 0 calc(50% - 0.25rem) !important;
+        }}
+        [data-testid="stHorizontalBlock"]:has([data-baseweb="select"]),
+        [data-testid="stHorizontalBlock"]:has(.kpi-card),
+        [data-testid="stHorizontalBlock"]:has(.card) {{
+            flex-direction: column !important;
+        }}
+        [data-testid="stHorizontalBlock"]:has([data-baseweb="select"]) > [data-testid="stColumn"],
+        [data-testid="stHorizontalBlock"]:has(.kpi-card) > [data-testid="stColumn"],
+        [data-testid="stHorizontalBlock"]:has(.card) > [data-testid="stColumn"] {{
+            width: 100% !important;
+            max-width: 100% !important;
+            flex: 1 1 100% !important;
+        }}
+        [data-testid="stHorizontalBlock"]:has(button):not(:has(.card)):not(:has([data-baseweb="select"])) button {{
+            padding: 0.36rem 0.4rem !important;
+            font-size: 0.8rem !important;
+            white-space: nowrap !important;
+            overflow: hidden !important;
+            text-overflow: ellipsis !important;
         }}
         .brand-title {{
-            font-size: 1.3rem;
+            font-size: 1.28rem;
+        }}
+        .match-row-head {{
+            gap: 0.28rem;
+        }}
+        .match-team-side {{
+            gap: 0.3rem;
+            min-width: 0;
+        }}
+        .match-team-name {{
+            font-size: 0.78rem;
+            word-break: break-word;
+            min-width: 0;
+        }}
+        .match-center-score {{
+            padding: 0.18rem 0.36rem;
+            font-size: 0.75rem;
+        }}
+        .card .avatar-team {{
+            width: 24px !important;
+            height: 24px !important;
+            font-size: 9px !important;
+        }}
+        .kpi-value {{
+            font-size: 1.35rem;
+        }}
+        .history-row {{
+            flex-wrap: wrap;
+            gap: 0.4rem;
         }}
     }}
     @media (prefers-reduced-motion: reduce) {{
@@ -807,12 +1216,22 @@ def render_top_nav() -> str:
         st.session_state["active_page"] = alias[str(qp).strip().lower()]
 
     user_ctx = get_current_user_plan()
+    greeting = time_greeting_wat()
     if not user_ctx["logged_in"]:
         plan_pill = f"Free Preview · {FREE_STARTER_TOKENS} free tokens"
+        greet_label = greeting
+        u_initials = "OV"
     elif user_ctx["unlimited"]:
         plan_pill = f"{user_ctx['caps']['name']} (Unlimited)"
+        handle = user_ctx["user"].email.split("@", 1)[0]
+        greet_label = f"{greeting}, {handle}"
+        u_initials = email_initials(user_ctx["user"].email)
     else:
         plan_pill = f"{user_ctx['caps']['name']} ({user_ctx['tokens_left']} tokens left)"
+        handle = user_ctx["user"].email.split("@", 1)[0]
+        greet_label = f"{greeting}, {handle}"
+        u_initials = email_initials(user_ctx["user"].email)
+    u_avatar = render_initials_circle_html(u_initials, variant="user", size=28)
     mode_lbl = "Online Snapshot" if is_online_readonly() else "Laptop Mode"
     logo_svg = _read_logo_svg()
     st.markdown(
@@ -825,7 +1244,10 @@ def render_top_nav() -> str:
                     <div class="brand-sub">Honest picks. Tested accuracy.</div>
                 </div>
             </div>
-            <div class="brand-mode-pill">{plan_pill} · {mode_lbl}</div>
+            <div class="brand-right">
+                <div class="greeting-pill">{u_avatar}<span>{greet_label}</span></div>
+                <div class="brand-mode-pill">{plan_pill} · {mode_lbl}</div>
+            </div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -877,6 +1299,44 @@ def render_sport_tabs(key_prefix: str) -> str:
     if prev_idx != cur_idx:
         st.session_state[f"{key_prefix}_prev_idx"] = cur_idx
     return st.session_state[f"{key_prefix}_sport"]
+
+
+def _get_sport_market_chips(sport: str, league: str = "") -> list:
+    """Return compact tested-accuracy chips for key markets in the given sport."""
+    short_labels = {
+        "match_winner": "Winner",
+        "double_chance": "Double Chance",
+        "over_under_25": "Goals O/U 2.5",
+        "btts": "BTTS",
+        "shots_on_target": "Shots",
+        "corners": "Corners",
+        "game_winner": "Winner",
+        "point_spread": "Spread",
+        "total_points": "Total Pts",
+    }
+    if sport == "Football":
+        bt = (load_ucl_backtest_results() if league == "Champions League" else load_backtest_results()) or {}
+        order = ("double_chance", "match_winner", "over_under_25", "btts")
+    elif sport == "Basketball":
+        bt = load_basketball_backtest_results() or {}
+        order = ("game_winner", "point_spread", "total_points")
+    else:
+        bt = load_nfl_backtest_results() or {}
+        order = ("game_winner", "point_spread", "total_points")
+
+    results = bt.get("results", {})
+    chips = []
+    for k in order:
+        info = results.get(k)
+        if not info:
+            continue
+        acc = info.get("accuracy")
+        chips.append({
+            "label": short_labels.get(k, format_bet_type_label(k)),
+            "accuracy": acc if (info.get("total", 0) > 0 and acc is not None and acc > 0) else None,
+            "qualified": bool(info.get("qualified")),
+        })
+    return chips
 
 
 # ============================================================
@@ -1029,21 +1489,35 @@ def _render_today_section(db_path: str, sport: str, user_plan: str = "free"):
             if view["next_dates"]
             else "None loaded"
         )
+        details_html = (
+            f"<strong>Next 7 days saved:</strong> {page_status['upcoming_count']} match(es) · "
+            f"<strong>With enough data:</strong> {page_status['with_data_count']} · "
+            f"<strong>Qualified markets:</strong> {qual_str} · "
+            f"<strong>Next matchdays:</strong> {next_str}"
+        )
         st.markdown(
-            f"""
-            <div class="card">
-                <div class="card-meta">No {sport} fixtures saved for {target_dt.strftime('%A %d %b')}</div>
-                <div class="card-title">{page_status['reason']}</div>
-                <div class="card-meta" style="margin-top:0.4rem;">
-                    <strong>Next 7 days saved:</strong> {page_status['upcoming_count']} match(es) ·
-                    <strong>With enough data:</strong> {page_status['with_data_count']} ·
-                    <strong>Qualified markets:</strong> {qual_str} ·
-                    <strong>Next matchdays:</strong> {next_str}
-                </div>
-            </div>
-            """,
+            render_empty_state_html(
+                icon_kind="matches",
+                title=f"No {sport} fixtures saved for {target_dt.strftime('%A %d %b')}",
+                reason=page_status["reason"],
+                details_html=details_html,
+            ),
             unsafe_allow_html=True,
         )
+        act_cols = st.columns([1.2, 1.2, 2])
+        with act_cols[0]:
+            if sport != "Football" and st.button("See Football matches", type="primary", key=f"empty_sw_fb_{sport}"):
+                st.session_state["picks_sport"] = "Football"
+                st.rerun()
+            elif st.button("Open Match Predictor", type="primary", key=f"empty_go_match_{sport}"):
+                st.session_state["active_page"] = "Match"
+                st.query_params["page"] = "match"
+                st.rerun()
+        with act_cols[1]:
+            if sport != "Football" and st.button("Open Match Predictor", key=f"empty_go_match2_{sport}"):
+                st.session_state["active_page"] = "Match"
+                st.query_params["page"] = "match"
+                st.rerun()
         return
 
     selected_id = st.session_state.get("selected_today_match_id")
@@ -1071,24 +1545,63 @@ def _render_today_section(db_path: str, sport: str, user_plan: str = "free"):
 
             if c["home_score"] is not None:
                 raw_score = f"{c['home_score']} - {c['away_score']}"
-                score_or_time = f'<span class="score-flash">{raw_score}</span>' if changed else raw_score
+                center_pill = f'<span class="score-flash">{raw_score}</span>' if changed else raw_score
             else:
-                score_or_time = c["kickoff_wat"]
+                center_pill = c["kickoff_wat"].replace(" WAT", "")
+
+            h_avatar = render_initials_circle_html(team_initials(c["home_team"]), variant="team", size=34)
+            a_avatar = render_initials_circle_html(team_initials(c["away_team"]), variant="team", size=34)
+            progress_html = render_match_progress_html(
+                state=c["state"],
+                kickoff_wat=c["kickoff_wat"],
+                progress_pct=c.get("progress_pct", 0.0),
+                status_label=c.get("progress_label", ""),
+            )
+
             best_txt = ""
             if c.get("best_pick"):
-                best_txt = f"Best look: {c['best_pick']['plain_pick']} ({c['best_pick']['confidence_label']})"
+                best_txt = f"Saved look: {c['best_pick']['plain_pick']} ({c['best_pick']['confidence_label']})"
             elif c["state"] in ("live", "finished") and c["saved_picks"]:
                 best_txt = f"Saved before kickoff: {c['saved_picks'][0]['plain_pick']}"
 
-            col_info, col_btn = st.columns([3.2, 1])
+            short_map = {
+                "double_chance": "Double Chance",
+                "match_winner": "Winner",
+                "over_under_25": "Goals O/U 2.5",
+                "btts": "BTTS",
+                "game_winner": "Winner",
+                "point_spread": "Spread",
+                "total_points": "Total Pts",
+            }
+            pred_chips = []
+            for p_item in (c.get("predictions") or []):
+                bt_k = p_item.get("bet_type", "")
+                if bt_k not in short_map:
+                    continue
+                acc_val = p_item.get("tested_accuracy")
+                pred_chips.append({
+                    "label": short_map[bt_k],
+                    "accuracy": acc_val if (p_item.get("sample_size") and acc_val is not None and acc_val > 0) else None,
+                    "qualified": bool(p_item.get("qualified")),
+                })
+            chips_html = render_market_chips_html(pred_chips)
+            featured_cls = "card-featured" if c.get("is_recommended") else ""
+
+            col_info, col_btn = st.columns([3.3, 1])
             with col_info:
                 st.markdown(
                     f"""
-                    <div class="card oddvault-enter" style="--stagger-i:{min(base_idx + g_idx, 5)};">
-                        <div class="card-meta">{c['league']} · {score_or_time}</div>
-                        <div class="card-title">{c['home_team']} vs {c['away_team']}</div>
+                    <div class="card {featured_cls} oddvault-enter" style="--stagger-i:{min(base_idx + g_idx, 5)};">
+                        <div class="card-meta">{c['league']} · {c['date']}</div>
+                        <div class="match-row-head">
+                            <div class="match-team-side">{h_avatar}<span class="match-team-name">{c['home_team']}</span></div>
+                            <div class="match-center-score">{center_pill}</div>
+                            <div class="match-team-side match-team-away"><span class="match-team-name">{c['away_team']}</span>{a_avatar}</div>
+                        </div>
+                        {progress_html}
                         <div>{badge_html}{val_badge_html}</div>
-                        {"<div class='card-meta' style='margin-top:0.35rem;'>" + best_txt + "</div>" if best_txt else ""}
+                        {"<div class='card-meta' style='margin-top:0.4rem;'>" + best_txt + "</div>" if best_txt else ""}
+                        {chips_html}
                     </div>
                     """,
                     unsafe_allow_html=True,
@@ -1142,21 +1655,35 @@ def _render_top5_cards(db_path: str, sport: str, user_plan: str = "free"):
     if not picks:
         st_info = get_picks_page_status(db_path=db_path, sport=sport, days_ahead=7)
         qual_str = ", ".join(st_info["qualified_labels"]) if st_info["qualified_labels"] else "None yet"
+        details_html = (
+            f"<strong>Upcoming matches (next 7 days):</strong> {st_info['upcoming_count']} · "
+            f"<strong>With enough data:</strong> {st_info['with_data_count']} · "
+            f"<strong>Qualified markets:</strong> {qual_str}"
+        )
         st.markdown(
-            f"""
-            <div class="card">
-                <div class="card-meta">Why Top Qualified Picks is empty ({sport})</div>
-                <div class="card-title">{st_info['reason']}</div>
-                <div class="card-meta" style="margin-top:0.4rem;">
-                    <strong>Upcoming matches (next 7 days):</strong> {st_info['upcoming_count']} ·
-                    <strong>With enough team data:</strong> {st_info['with_data_count']} ·
-                    <strong>Qualified bet types:</strong> {qual_str}
-                </div>
-            </div>
-            """,
+            render_empty_state_html(
+                icon_kind="picks",
+                title=f"No qualified {sport} Top Picks yet",
+                reason=st_info["reason"],
+                details_html=details_html,
+            ),
             unsafe_allow_html=True,
         )
+        cta_cols = st.columns([1.4, 2])
+        with cta_cols[0]:
+            if sport != "Football" and st_info["upcoming_count"] == 0:
+                if st.button("See today's matches", type="primary", key=f"top_empty_btn_{sport}"):
+                    st.session_state["picks_sport"] = "Football"
+                    st.rerun()
+            else:
+                if st.button("See today's matches", type="primary", key=f"top_empty_btn_{sport}"):
+                    st.session_state["active_page"] = "Match"
+                    st.query_params["page"] = "match"
+                    st.rerun()
         return
+
+    sport_chips = _get_sport_market_chips(sport)
+    chips_html = render_market_chips_html(sport_chips)
 
     for idx, pick in enumerate(picks, 1):
         teams = pick["match"].split(" vs ", 1)
@@ -1175,15 +1702,19 @@ def _render_top5_cards(db_path: str, sport: str, user_plan: str = "free"):
             sample_size=pick.get("sample_size", 0),
             is_premium_value=is_top_val,
         )
+        feat_cls = "card-featured" if (is_top_val or idx == 1) else ""
+        h_av = render_initials_circle_html(team_initials(home_t), variant="team", size=28)
+        a_av = render_initials_circle_html(team_initials(away_t), variant="team", size=28)
 
         st.markdown(
             f"""
-            <div class="card oddvault-enter" style="--stagger-i:{min(idx - 1, 5)};">
+            <div class="card {feat_cls} oddvault-enter" style="--stagger-i:{min(idx - 1, 5)};">
                 <div class="card-meta">{idx}. {pick.get('league', sport)} · {pick['date']} {pick.get('time') or ''}</div>
-                <div class="card-title">{pick['match']}</div>
+                <div class="card-title" style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">{h_av}<span>{home_t} vs {away_t}</span>{a_av}</div>
                 <div class="pick-line">{plain_pick} {rel_badge}{val_badge}</div>
                 <div class="card-meta">Confidence: <strong>{conf_lbl}</strong> · {odds_txt}</div>
                 {ring_html}
+                {chips_html}
             </div>
             """,
             unsafe_allow_html=True,
@@ -1371,14 +1902,24 @@ def _render_football_match_detail(db_path: str, league: str, home_team: str, awa
         sample_size=headline.get("sample_size", 0),
         is_premium_value=bool(val_headline_badge),
     )
+    h_av = render_initials_circle_html(team_initials(home_team), variant="team", size=34)
+    a_av = render_initials_circle_html(team_initials(away_team), variant="team", size=34)
+    mp_chips = render_market_chips_html(_get_sport_market_chips("Football", league))
+    feat_cls = "card-featured" if headline["qualified"] else ""
     st.markdown(
         f"""
-        <div class="card oddvault-enter" style="--stagger-i:0;">
+        <div class="card {feat_cls} oddvault-enter" style="--stagger-i:0;">
             <div class="card-meta">{league} · Quick Summary</div>
+            <div class="match-row-head" style="margin-bottom:0.4rem;">
+                <div class="match-team-side">{h_av}<span class="match-team-name">{home_team}</span></div>
+                <div class="match-center-score">VS</div>
+                <div class="match-team-side match-team-away"><span class="match-team-name">{away_team}</span>{a_av}</div>
+            </div>
             <div class="card-title">Favoured lean: {mw['plain_pick']}</div>
             <div class="pick-line">Best look: {headline['plain_pick']} {badge}{val_headline_badge}</div>
             <div class="card-meta">Confidence: <strong>{headline['conf_lbl']}</strong></div>
             {ring_html}
+            {mp_chips}
         </div>
         """,
         unsafe_allow_html=True,
@@ -1633,13 +2174,25 @@ def render_results_page():
         if last_run.get("ucl_progress"):
             st.info(f"Champions League progress: {last_run['ucl_progress']}")
 
-    period = st.radio(
-        "Show picks from",
-        ["All Time", "Last 7 Days", "Last 30 Days"],
-        horizontal=True,
-        key="results_period",
-    )
-    days_back = 7 if "7 Days" in period else (30 if "30 Days" in period else None)
+    # Range tabs for smooth accuracy-over-time chart + KPI view: 1W, 1M, 3M, All
+    if "results_chart_range" not in st.session_state:
+        st.session_state["results_chart_range"] = "All"
+    range_map = {"1W": 7, "1M": 30, "3M": 90, "All": None}
+    r_cols = st.columns(4)
+    for col, r_lbl in zip(r_cols, ("1W", "1M", "3M", "All")):
+        is_active = st.session_state["results_chart_range"] == r_lbl
+        with col:
+            if st.button(
+                r_lbl,
+                key=f"res_range_{r_lbl}",
+                type="primary" if is_active else "secondary",
+                use_container_width=True,
+            ):
+                st.session_state["results_chart_range"] = r_lbl
+                st.rerun()
+
+    sel_range = st.session_state["results_chart_range"]
+    days_back = range_map[sel_range]
 
     db_path = get_db_path()
     skel = st.empty()
@@ -1647,74 +2200,219 @@ def render_results_page():
     report = build_weekly_report(db_path=db_path, days_back=days_back)
     skel.empty()
     ov = report["overall"]
-
-    c1, c2, c3, c4 = st.columns(4)
-    with c1:
-        st.metric("Picks Made", ov["resolved"])
-    with c2:
-        st.metric("Right Picks", ov["correct"])
-    with c3:
-        st.metric("Real Accuracy", f"{ov['accuracy']:.1%}" if ov["resolved"] else "N/A")
-    with c4:
-        st.metric("Pending", ov["pending"])
-
-    # One simple chart
     vp = report["value_pnl"]
-    if vp["curve"]:
-        curve_df = pd.DataFrame(vp["curve"])
+    vlm = report.get("vs_last_month", {})
+
+    # 3 Layered KPI cards with vs-last-month delta chips + dimmed-decimal Units card
+    if vlm.get("accuracy_delta") is not None:
+        ad = vlm["accuracy_delta"]
+        acc_delta = f"{'▲' if ad >= 0 else '▼'} {ad:+.1f}% vs last mo"
+        acc_tone = "up" if ad > 0 else ("down" if ad < 0 else "neutral")
+    else:
+        acc_delta, acc_tone = "New window", "neutral"
+
+    if vlm.get("picks_delta") is not None:
+        pd_val = vlm["picks_delta"]
+        picks_delta = f"{'▲' if pd_val >= 0 else '▼'} {pd_val:+d} vs last mo"
+        picks_tone = "up" if pd_val > 0 else ("down" if pd_val < 0 else "neutral")
+    else:
+        picks_delta, picks_tone = f"{ov['pending']} pending", "neutral"
+
+    if vlm.get("profit_delta") is not None:
+        pfd = vlm["profit_delta"]
+        pnl_delta = f"{'▲' if pfd >= 0 else '▼'} {pfd:+.2f}u vs last mo"
+        pnl_tone = "up" if pfd > 0 else ("down" if pfd < 0 else "neutral")
+    else:
+        pnl_delta, pnl_tone = "1u flat stake", "neutral"
+
+    acc_val_html = count_up_span(ov["accuracy"] * 100.0, suffix="%", decimals=1) if ov["resolved"] else "N/A"
+    picks_val_html = count_up_span(float(ov["resolved"]), decimals=0)
+    pnl_val_html = format_pnl_split_html(vp["total_profit"], suffix="u")
+
+    k1, k2, k3 = st.columns(3)
+    with k1:
+        st.markdown(
+            render_kpi_card_html(
+                "Real Accuracy",
+                acc_val_html,
+                delta_text=acc_delta,
+                delta_tone=acc_tone,
+                subtext=f"{ov['correct']} right of {ov['resolved']} settled",
+                stagger_idx=0,
+            ),
+            unsafe_allow_html=True,
+        )
+    with k2:
+        st.markdown(
+            render_kpi_card_html(
+                "Picks Made",
+                picks_val_html,
+                delta_text=picks_delta,
+                delta_tone=picks_tone,
+                subtext=f"{ov['pending']} waiting for final score",
+                stagger_idx=1,
+            ),
+            unsafe_allow_html=True,
+        )
+    with k3:
+        st.markdown(
+            render_kpi_card_html(
+                "Units Won / Lost",
+                pnl_val_html,
+                delta_text=pnl_delta,
+                delta_tone=pnl_tone,
+                subtext=f"{vp['bets']} settled value bet(s)",
+                stagger_idx=2,
+            ),
+            unsafe_allow_html=True,
+        )
+
+    # Smooth running accuracy-over-time line chart
+    acc_series = report.get("accuracy_series", [])
+    if acc_series:
+        s_df = pd.DataFrame(acc_series)
         fig = go.Figure()
         fig.add_trace(
             go.Scatter(
-                x=curve_df["bet_number"],
-                y=curve_df["cumulative_profit"],
+                x=s_df["bet_number"],
+                y=s_df["running_accuracy"],
                 mode="lines+markers",
-                name="Profit / Loss (units)",
-                line=dict(color="#22C55E", width=3),
-                marker=dict(color="#4ADE80", size=7),
+                name="Real Accuracy (%)",
+                line=dict(color="#22C55E", width=3, shape="spline", smoothing=0.65),
+                fill="tozeroy",
+                fillcolor="rgba(34, 197, 94, 0.10)",
+                marker=dict(color="#4ADE80", size=8, line=dict(color="#0A0F0D", width=1.5)),
+                customdata=s_df[["date", "match", "pick", "status"]].values,
+                hovertemplate=(
+                    "<b>%{customdata[1]}</b><br>"
+                    "Date: %{customdata[0]} · Pick: %{customdata[2]} (%{customdata[3]})<br>"
+                    "Running Accuracy: <b>%{y:.1f}%</b><extra></extra>"
+                ),
             )
         )
-        fig.add_hline(y=0, line_dash="dash", line_color="#8FA39A", annotation_text="Break-even")
+        fig.add_hline(y=60, line_dash="dash", line_color="#F59E0B", annotation_text="60% target")
         fig.update_layout(
             height=300,
-            title="Running Value Picks Profit / Loss (1 unit stake)",
-            xaxis_title="Settled Value Bet #",
-            yaxis_title="Profit / Loss (units)",
-            paper_bgcolor="#121A16",
-            plot_bgcolor="#121A16",
-            font=dict(color="#F1F5F2", family="Inter, sans-serif"),
+            title=f"Running Real Accuracy Over Time ({sel_range})",
+            xaxis_title="Settled Forward Pick #",
+            yaxis_title="Accuracy (%)",
+            yaxis=dict(range=[0, 105], gridcolor="#1F2D26", zerolinecolor="#1F2D26"),
             xaxis=dict(gridcolor="#1F2D26", zerolinecolor="#1F2D26"),
-            yaxis=dict(gridcolor="#1F2D26", zerolinecolor="#1F2D26"),
+            hovermode="x unified",
+            paper_bgcolor="#111915",
+            plot_bgcolor="#111915",
+            font=dict(color="#F1F5F2", family="Inter, sans-serif"),
             margin=dict(t=46, b=34, l=24, r=24),
         )
         st.plotly_chart(fig, use_container_width=True)
     else:
-        chart_rows = []
-        for item in report["by_sport_bet"]:
-            if item["backtest_accuracy"] is not None:
-                chart_rows.append({
-                    "Category": f"{item['sport'].replace('_', ' ').title()} · {item['bet_type'].replace('_', ' ').title()}",
-                    "Backtest Accuracy": item["backtest_accuracy"],
-                })
-        if chart_rows:
-            fig = px.bar(
+        st.markdown(
+            render_empty_state_html(
+                icon_kind="results",
+                title=f"No settled forward picks in {sel_range} yet",
+                reason="Real accuracy plots automatically as logged pre-kickoff picks finish and get scored.",
+                details_html=f"<strong>Pending picks right now:</strong> {ov['pending']} waiting for full-time.",
+            ),
+            unsafe_allow_html=True,
+        )
+        if st.button("See today's picks", type="primary", key="res_empty_picks_btn"):
+            st.session_state["active_page"] = "Picks"
+            st.query_params["page"] = "picks"
+            st.rerun()
+
+    # Compact Pick History list (Profit/Loss dimmed decimals + Won / Lost / Pending chips)
+    st.markdown("**Compact Pick History**")
+    history_rows = report.get("history", [])
+    if history_rows:
+        pnl_big = format_pnl_split_html(vp["total_profit"], suffix="u")
+        st.markdown(
+            f"""
+            <div class="card" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0.6rem;">
+                <div>
+                    <div class="card-meta" style="margin-bottom:0.15rem;">Settled Value P&L (1u flat stake)</div>
+                    <div class="card-meta" style="margin-bottom:0;">{vp['wins']}/{vp['bets']} wins ({vp['win_rate']:.1%}) · ROI {vp['roi']:+.1%}</div>
+                </div>
+                <div style="font-size:1.7rem;">{pnl_big}</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        for h in history_rows[:20]:
+            st_raw = (h.get("status") or "pending").lower()
+            if st_raw == "correct":
+                chip = _badge_html("Won", "reliable")
+            elif st_raw == "incorrect":
+                chip = _badge_html("Lost", "loss")
+            else:
+                chip = _badge_html("Pending", "neutral")
+
+            teams_sp = str(h.get("match", "")).split(" vs ", 1)
+            plain_p = format_plain_english_pick(
+                h["bet_type"],
+                h["pick"],
+                teams_sp[0] if len(teams_sp) == 2 else "Home",
+                teams_sp[1] if len(teams_sp) == 2 else "Away",
+            )
+            odds_s = f"@ {h['odds']:.2f}" if h.get("odds") else "No odds"
+            pnl_s = f" · {h['profit']:+.2f}u" if h.get("profit") is not None else ""
+            st.markdown(
+                f"""
+                <div class="history-row">
+                    <div class="history-main">
+                        <div class="history-match">{h['match']}</div>
+                        <div class="history-sub">{h['date']} · {plain_p} ({format_bet_type_label(h['bet_type'])})</div>
+                    </div>
+                    <div class="history-right">
+                        <span class="history-odds">{odds_s}{pnl_s}</span>
+                        {chip}
+                    </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+    else:
+        st.markdown(
+            render_empty_state_html(
+                icon_kind="history",
+                title="No forward picks logged yet",
+                reason="Once picks are saved before kickoff, every match appears here with odds and a Won, Lost, or Pending chip.",
+            ),
+            unsafe_allow_html=True,
+        )
+        if st.button("Go to Picks", key="hist_empty_picks_btn"):
+            st.session_state["active_page"] = "Picks"
+            st.query_params["page"] = "picks"
+            st.rerun()
+
+    # Historical Backtest Reference Chart inside expander (keeps Results focused on real picks)
+    chart_rows = []
+    for item in report["by_sport_bet"]:
+        if item["backtest_accuracy"] is not None:
+            chart_rows.append({
+                "Category": f"{item['sport'].replace('_', ' ').title()} · {item['bet_type'].replace('_', ' ').title()}",
+                "Backtest Accuracy": item["backtest_accuracy"],
+            })
+    if chart_rows:
+        with st.expander("Historical Backtest Reference Chart"):
+            fig_bt = px.bar(
                 pd.DataFrame(chart_rows),
                 x="Category",
                 y="Backtest Accuracy",
-                title="Historical Backtest Accuracy by Qualified Bet Type (Live Forward Picks Populate Over Time)",
+                title="Out-of-Sample Backtest Accuracy by Qualified Market",
                 color_discrete_sequence=["#22C55E"],
             )
-            fig.add_hline(y=0.60, line_dash="dash", line_color="#EF4444", annotation_text="60% rule")
-            fig.update_layout(
-                height=300,
+            fig_bt.add_hline(y=0.60, line_dash="dash", line_color="#EF4444", annotation_text="60% rule")
+            fig_bt.update_layout(
+                height=290,
                 yaxis_tickformat=".0%",
-                paper_bgcolor="#121A16",
-                plot_bgcolor="#121A16",
+                paper_bgcolor="#111915",
+                plot_bgcolor="#111915",
                 font=dict(color="#F1F5F2", family="Inter, sans-serif"),
                 xaxis=dict(gridcolor="#1F2D26"),
                 yaxis=dict(gridcolor="#1F2D26"),
                 margin=dict(t=46, b=34, l=24, r=24),
             )
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig_bt, use_container_width=True)
 
     # Details table underneath (Real vs Backtest side-by-side)
     st.markdown("**Details: Real Accuracy vs. Backtest Accuracy**")
@@ -1866,7 +2564,75 @@ def render_about_page():
 # PAGE 5: ACCOUNT & TEST-MODE BILLING
 # ============================================================
 def render_account_page():
-    st.subheader("Account & Plans")
+    user_ctx = get_current_user_plan()
+    greeting = time_greeting_wat()
+    if user_ctx["logged_in"]:
+        u_obj = user_ctx["user"]
+        u_init = email_initials(u_obj.email)
+        u_name = u_obj.email
+        u_plan_badge = _badge_html(user_ctx["caps"]["name"], "value" if user_ctx["caps"].get("allow_value_edges") else "reliable")
+        tok_txt = "Unlimited tokens" if user_ctx["unlimited"] else f"{user_ctx['tokens_left']} token(s) remaining"
+    else:
+        u_init = "OV"
+        u_name = f"Guest Preview ({FREE_STARTER_TOKENS} free tokens)"
+        u_plan_badge = _badge_html("Free Preview", "neutral")
+        tok_txt = f"{user_ctx['tokens_left']} of {FREE_STARTER_TOKENS} free tokens left"
+
+    av_lg = render_initials_circle_html(u_init, variant="user", size=48)
+    st.markdown(
+        f"""
+        <div class="card card-featured oddvault-enter" style="--stagger-i:0;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0.85rem;">
+            <div style="display:flex;align-items:center;gap:0.85rem;">
+                {av_lg}
+                <div>
+                    <div class="card-meta" style="margin-bottom:0.1rem;">{greeting}</div>
+                    <div class="card-title" style="margin-bottom:0.15rem;">{u_name}</div>
+                    <div class="card-meta" style="margin-bottom:0;">{u_plan_badge} · {tok_txt}</div>
+                </div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    # Quick actions row
+    qa1, qa2, qa3 = st.columns(3)
+    with qa1:
+        if st.button("Today's Picks", use_container_width=True, key="qa_picks"):
+            st.session_state["active_page"] = "Picks"
+            st.query_params["page"] = "picks"
+            st.rerun()
+    with qa2:
+        if st.button("Match Predictor", use_container_width=True, key="qa_match"):
+            st.session_state["active_page"] = "Match"
+            st.query_params["page"] = "match"
+            st.rerun()
+    with qa3:
+        if st.button("Manage Subscription", type="primary", use_container_width=True, key="qa_manage_sub"):
+            st.session_state["acct_focus_billing"] = True
+            st.rerun()
+
+    # Notification Settings card
+    with st.expander("Notification Settings", expanded=True):
+        tg_state = load_telegram_state()
+        cur_enabled = bool(tg_state.get("enabled", True))
+        c_n1, c_n2, c_n3 = st.columns(3)
+        with c_n1:
+            daily_picks_on = st.toggle("Daily Top Picks (08:00 WAT)", value=cur_enabled, key="notif_morning")
+        with c_n2:
+            evening_recap_on = st.toggle("Evening Results Recap (22:30 WAT)", value=cur_enabled, key="notif_evening")
+        with c_n3:
+            live_alerts_on = st.toggle("Live Score Alerts", value=st.session_state.get("notif_live_pref", False), key="notif_live")
+            st.session_state["notif_live_pref"] = live_alerts_on
+
+        if not is_online_readonly() and (daily_picks_on != cur_enabled or evening_recap_on != cur_enabled):
+            if st.button("Save Notification Settings", type="primary", key="save_notif_btn"):
+                set_telegram_enabled(bool(daily_picks_on or evening_recap_on))
+                st.success("Notification preferences saved cleanly.")
+                st.rerun()
+        st.caption("Bot tokens and chat IDs remain stored privately in environment secrets and never appear in the UI.")
+
+    st.subheader("Plans & Billing")
     mode_tag = "TEST MODE ONLY (no real money moves)" if BILLING_TEST_MODE else "Live Mode"
     st.markdown(
         f'<div class="caution-banner"><strong>Billing Mode:</strong> {mode_tag}. '
@@ -1889,7 +2655,6 @@ def render_account_page():
     )
 
     # Display all 4 tiers in a clean 2x2 grid (Free + Starter $6 + Pro $15 + Vault $25)
-    tier_order = ("free", "starter", "pro", "vault")
     for row_pair in (("free", "starter"), ("pro", "vault")):
         cols = st.columns(2)
         for col, t_key in zip(cols, row_pair):
@@ -1902,13 +2667,14 @@ def render_account_page():
                 usd_note = f" (${cfg['price_usd']}/mo)" if selected_cur != "USD" else "/mo"
                 tok_lbl = "Unlimited" if cfg["unlimited"] else f"{cfg['tokens']} tokens/mo"
                 price_str = f"{local_p}{usd_note} · {tok_lbl}"
-            border_style = "border-color:#4ADE80;" if t_key == "vault" else ("border-color:#22C55E;" if t_key == "pro" else "")
+            feat_cls = "card-featured" if t_key == "vault" else ""
+            border_style = "border-color:#22C55E;" if t_key == "pro" else ""
             meta_color = "color:#4ADE80;" if t_key in ("pro", "vault") else ""
             sub_tag = "Starter Tier" if t_key == "free" else "Test Mode Subscription"
             with col:
                 st.markdown(
                     f"""
-                    <div class="card" style="{border_style}">
+                    <div class="card {feat_cls}" style="{border_style}">
                         <div class="card-meta" style="{meta_color}">{sub_tag}</div>
                         <div class="card-title">{cfg['name']} — {price_str}</div>
                         <ul style="margin:0.5rem 0 0 1.1rem; color:#F1F5F2; font-size:0.88rem;">{items_html}</ul>
@@ -1917,7 +2683,6 @@ def render_account_page():
                     unsafe_allow_html=True,
                 )
 
-    user_ctx = get_current_user_plan()
     if not user_ctx["logged_in"]:
         st.markdown("#### Sign in or Create Free Account (5 Tokens Included)")
         st.caption(
@@ -2133,7 +2898,7 @@ def main():
         render_about_page()
 
     render_footer()
-    components.html(COUNT_UP_JS_HTML, height=0)
+    components.html(COUNT_UP_JS_HTML, height=0, width=1)
 
 
 if __name__ == "__main__":

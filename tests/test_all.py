@@ -1379,7 +1379,7 @@ def test_today_matches_and_simplified_ui():
             at = AppTest.from_file(app_path, default_timeout=30)
             at.run()
             assert not at.exception, f"Picks page error (cloud={mode_cloud}): {at.exception}"
-            for page_name in ("Match", "Results", "About"):
+            for page_name in ("Match", "Results", "Account", "About"):
                 nav_btn = [b for b in at.button if b.label == page_name][0]
                 nav_btn.click().run()
                 assert not at.exception, f"{page_name} error (cloud={mode_cloud}): {at.exception}"
@@ -1405,17 +1405,58 @@ def test_today_matches_and_simplified_ui():
     for hex_c in ("#0A0F0D", "#121A16", "#22C55E", "#F1F5F2"):
         assert hex_c in cfg_txt, f"Missing theme colour {hex_c} in .streamlit/config.toml"
 
+    from src.core.today_matches import compute_match_progress
     from src.core.ui_motion import (
+        email_initials,
+        format_pnl_split_html,
         render_confidence_ring_html,
+        render_empty_state_html,
+        render_initials_circle_html,
+        render_kpi_card_html,
         render_live_badge_html,
+        render_market_chips_html,
+        render_match_progress_html,
         render_skeleton_cards_html,
         render_sport_slider_html,
+        team_initials,
+        time_greeting_wat,
     )
     ring = render_confidence_ring_html(0.74, 0.724, 1626)
     assert "74%" in ring and "1626" in ring and "<svg" in ring and "\n    " not in ring
     assert "live-dot-ring" in render_live_badge_html("Live")
     assert "skeleton-card" in render_skeleton_cards_html(2)
     assert "translateX(100%)" in render_sport_slider_html(1, 0)
+
+    # Verify redesigned UI helpers (greeting, initials, empty states, KO->FT progress, P&L decimals, KPI/market chips)
+    assert time_greeting_wat(datetime(2026, 12, 11, 9, 0)) == "Good morning"
+    assert time_greeting_wat(datetime(2026, 12, 11, 14, 0)) == "Good afternoon"
+    assert time_greeting_wat(datetime(2026, 12, 11, 20, 0)) == "Good evening"
+    assert email_initials("tunde.ade@example.com") == "TA"
+    assert email_initials(None) == "OV"
+    assert team_initials("Arsenal") == "ARS"
+    assert team_initials("AJ Auxerre") == "AJA"
+    assert team_initials("Manchester United") == "MU"
+    assert "avatar-user" in render_initials_circle_html("TA", variant="user", size=44)
+
+    empty_h = render_empty_state_html("picks", "No picks yet", "Need 60%+ tested accuracy.")
+    assert "<svg" in empty_h and "empty-title" in empty_h and "\n    " not in empty_h
+    prog_live = render_match_progress_html("live", "20:00 WAT", progress_pct=62.0, status_label="56'")
+    assert "progress-live-dot" in prog_live and "56&#x27;" in prog_live and "\n    " not in prog_live
+    prog_done = render_match_progress_html("finished", "20:00 WAT", progress_pct=100.0, status_label="FT")
+    assert "scaleX(1.000)" in prog_done and "progress-live-dot" not in prog_done
+    pnl_h = format_pnl_split_html(12.45, suffix="u")
+    assert "+12" in pnl_h and ".45u" in pnl_h and "pnl-dec" in pnl_h
+    kpi_h = render_kpi_card_html("Real Accuracy", "68.4%", delta_text="▲ +4.2% vs last mo", delta_tone="up")
+    assert "kpi-chip-up" in kpi_h and "68.4%" in kpi_h
+    chips_h = render_market_chips_html([{"label": "Double Chance", "accuracy": 0.724, "qualified": True}])
+    assert "72.4%" in chips_h and "market-chip-ok" in chips_h
+
+    class _DummyMatch:
+        fixture_status = "HT"
+        kickoff_utc = None
+    assert compute_match_progress(_DummyMatch(), "live", "Football") == (50.0, "HT")
+    assert compute_match_progress(_DummyMatch(), "finished", "Football") == (100.0, "FT")
+
     with open(app_path, "r", encoding="utf-8") as af:
         app_src = af.read()
     assert "prefers-reduced-motion: reduce" in app_src
