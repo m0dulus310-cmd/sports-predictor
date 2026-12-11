@@ -37,6 +37,79 @@ from src.db.billing_models import (
 )
 
 PAYSTACK_API_BASE = "https://api.paystack.co"
+DEV_TEST_USER_EMAIL = "dev-test-user@localhost.local"
+DEV_TEST_AUTH_PROVIDER = "dev_test_local"
+
+
+def get_or_create_dev_test_user(db_url: Optional[str] = None) -> UserAccount:
+    """Create or fetch the clearly labeled localhost-only developer test user row."""
+    init_billing_db(db_url)
+    session = get_billing_session(db_url)
+    try:
+        user = session.query(UserAccount).filter(UserAccount.email == DEV_TEST_USER_EMAIL).first()
+        now = utcnow_naive()
+        if not user:
+            user = UserAccount(
+                email=DEV_TEST_USER_EMAIL,
+                auth_provider=DEV_TEST_AUTH_PROVIDER,
+                plan="free",
+                status="free",
+                token_balance=FREE_STARTER_TOKENS,
+                tokens_used_total=0,
+                unlocked_matches_json="[]",
+                terms_accepted_at=now,
+            )
+            session.add(user)
+            session.commit()
+            session.refresh(user)
+        elif user.auth_provider != DEV_TEST_AUTH_PROVIDER:
+            user.auth_provider = DEV_TEST_AUTH_PROVIDER
+            session.commit()
+            session.refresh(user)
+        session.expunge(user)
+        return user
+    finally:
+        session.close()
+
+
+def set_dev_test_user_plan(mode: str = "free", db_url: Optional[str] = None) -> UserAccount:
+    """Toggle the localhost-only developer test user between 'free' and 'premium' without payment records."""
+    target = str(mode or "free").strip().lower()
+    if target not in ("free", "premium"):
+        raise ValueError(f"Unsupported dev test mode plan: {mode}")
+    init_billing_db(db_url)
+    session = get_billing_session(db_url)
+    try:
+        user = session.query(UserAccount).filter(UserAccount.email == DEV_TEST_USER_EMAIL).first()
+        now = utcnow_naive()
+        if not user:
+            user = UserAccount(
+                email=DEV_TEST_USER_EMAIL,
+                auth_provider=DEV_TEST_AUTH_PROVIDER,
+                unlocked_matches_json="[]",
+                tokens_used_total=0,
+                terms_accepted_at=now,
+            )
+            session.add(user)
+        user.auth_provider = DEV_TEST_AUTH_PROVIDER
+        if target == "premium":
+            user.plan = "vault"
+            user.status = "active"
+            user.current_period_start = now
+            user.current_period_end = now + timedelta(days=BILLING_PERIOD_DAYS)
+            user.grace_until = None
+        else:
+            user.plan = "free"
+            user.status = "free"
+            user.token_balance = FREE_STARTER_TOKENS
+            user.current_period_end = None
+            user.grace_until = None
+        session.commit()
+        session.refresh(user)
+        session.expunge(user)
+        return user
+    finally:
+        session.close()
 
 
 def verify_paystack_signature(raw_body: bytes, signature_header: Optional[str], secret_key: str) -> bool:
@@ -348,6 +421,14 @@ def create_checkout_session(
 
     try:
         clean_email = validate_email(user_email)
+        if clean_email == DEV_TEST_USER_EMAIL:
+            return {
+                "ok": False,
+                "error": (
+                    "Developer test user cannot create payment records. Use the Free / Premium "
+                    "toggle buttons in TEST MODE, or sign in with a normal test account to test Paystack checkout."
+                ),
+            }
         settings = reload_settings()
         sk = assert_test_mode_key(secret_key or settings.get_paystack_secret_key())
         cb_url = validate_url_https(callback_url or settings.BILLING_CALLBACK_URL, allow_localhost=True)
@@ -483,6 +564,12 @@ def process_paystack_webhook(
         user = None
         if raw_email:
             clean_email = validate_email(raw_email)
+            if clean_email == DEV_TEST_USER_EMAIL:
+                return {
+                    "ok": False,
+                    "status_code": 403,
+                    "error": "Developer test user cannot accept Paystack webhooks or payment records.",
+                }
             user = session.query(UserAccount).filter(UserAccount.email == clean_email).first()
             if not user and event_type in ("charge.success", "subscription.create"):
                 user = UserAccount(

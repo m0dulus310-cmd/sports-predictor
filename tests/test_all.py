@@ -1746,23 +1746,28 @@ def test_billing_security_and_legal():
         TERMS_OF_SERVICE_MD,
     )
     from src.core.paystack_billing import (
+        DEV_TEST_AUTH_PROVIDER,
+        DEV_TEST_USER_EMAIL,
         cancel_user_subscription,
         consume_prediction_token,
         create_checkout_session,
         delete_user_account,
         gate_picks_for_plan,
         get_effective_plan,
+        get_or_create_dev_test_user,
         get_or_create_user,
         process_paystack_webhook,
+        set_dev_test_user_plan,
     )
     from src.core.security import (
         RateLimiter,
         assert_test_mode_key,
         friendly_auth_error,
         inspect_auth_and_billing_health,
+        is_local_dev_test_login_enabled,
         verify_admin_password,
     )
-    from src.db.billing_models import UserAccount, get_billing_session, init_billing_db, utcnow_naive
+    from src.db.billing_models import UserAccount, WebhookEventLog, get_billing_session, init_billing_db, utcnow_naive
 
     assert BILLING_TEST_MODE is True, "Billing must default to TEST MODE ONLY"
 
@@ -2156,7 +2161,104 @@ def test_billing_security_and_legal():
         else:
             os.environ["ADMIN_PASSWORD"] = prev_apw
 
-    print("  [OK] Billing (test mode), auth health checks, Free/Premium/signed-out plan selection, Admin lock & popups verified")
+    # 9. Verify LOCAL-ONLY DEV_TEST_LOGIN security lock, DB label, payment guard & Free/Premium switching
+    prev_dtl = os.environ.get("DEV_TEST_LOGIN")
+    prev_cld = os.environ.get("STREAMLIT_CLOUD")
+    prev_shr = os.environ.get("STREAMLIT_SHARING_MODE")
+    prev_env = os.environ.get("STREAMLIT_RUNTIME_ENV")
+    try:
+        os.environ.pop("STREAMLIT_CLOUD", None)
+        os.environ.pop("STREAMLIT_SHARING_MODE", None)
+        os.environ.pop("STREAMLIT_RUNTIME_ENV", None)
+
+        # Must be False when unset / false (ignoring env_file so test is deterministic)
+        assert is_local_dev_test_login_enabled(host_header="localhost:8501", env_override="", env_file="") is False
+        assert is_local_dev_test_login_enabled(host_header="localhost:8501", env_override="false", env_file="") is False
+        # Must be True when explicitly true on localhost
+        assert is_local_dev_test_login_enabled(host_header="localhost:8501", env_override="true", env_file="") is True
+        assert is_local_dev_test_login_enabled(host_header="127.0.0.1:8501", env_override="true", env_file="") is True
+        # Must NEVER allow non-local hosts or cloud markers even when DEV_TEST_LOGIN=true
+        assert is_local_dev_test_login_enabled(host_header="oddvault.streamlit.app", env_override="true", env_file="") is False
+        assert is_local_dev_test_login_enabled(host_header="example.com", env_override="true", env_file="") is False
+        os.environ["STREAMLIT_CLOUD"] = "1"
+        assert is_local_dev_test_login_enabled(host_header="localhost:8501", env_override="true", env_file="") is False
+        os.environ.pop("STREAMLIT_CLOUD", None)
+        os.environ["STREAMLIT_SHARING_MODE"] = "1"
+        assert is_local_dev_test_login_enabled(host_header="localhost:8501", env_override="true", env_file="") is False
+        os.environ.pop("STREAMLIT_SHARING_MODE", None)
+
+        # Verify DB labeling & strict payment-record blocking for dev test user
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as dev_tmp:
+            dev_db = f"sqlite:///{os.path.join(dev_tmp, 'dev_test.db')}"
+            u_dev = get_or_create_dev_test_user(db_url=dev_db)
+            assert u_dev.email == DEV_TEST_USER_EMAIL and u_dev.auth_provider == DEV_TEST_AUTH_PROVIDER
+            u_p = set_dev_test_user_plan("premium", db_url=dev_db)
+            assert u_p.plan == "vault" and u_p.status == "active"
+            u_f = set_dev_test_user_plan("free", db_url=dev_db)
+            assert u_f.plan == "free" and u_f.status == "free"
+
+            # Must refuse real/Paystack payment records & webhooks
+            chk_block = create_checkout_session(DEV_TEST_USER_EMAIL, target_tier="pro", db_url=dev_db, secret_key=fake_sk)
+            assert chk_block["ok"] is False and "payment records" in chk_block["error"].lower()
+            hook_raw = json.dumps({"event": "charge.success", "data": {"id": 8881, "customer": {"email": DEV_TEST_USER_EMAIL}}}).encode("utf-8")
+            hook_sig = hmac.new(fake_sk.encode("utf-8"), hook_raw, hashlib.sha512).hexdigest()
+            hook_block = process_paystack_webhook(hook_raw, hook_sig, db_url=dev_db, secret_key=fake_sk)
+            assert hook_block["ok"] is False and hook_block["status_code"] == 403
+            s_chk = get_billing_session(dev_db)
+            assert s_chk.query(WebhookEventLog).count() == 0
+            s_chk.close()
+
+            # AppTest UI guarantees:
+            prev_burl = os.environ.get("BILLING_DATABASE_URL")
+            os.environ["BILLING_DATABASE_URL"] = dev_db
+            try:
+                # 9a. When DEV_TEST_LOGIN=false locally -> button NEVER appears
+                os.environ["DEV_TEST_LOGIN"] = "false"
+                at_no_dev = AppTest.from_file(app_path, default_timeout=30)
+                at_no_dev.run()
+                [b for b in at_no_dev.button if b.label == "Account"][0].click().run()
+                assert not any("Continue as test user" in b.label for b in at_no_dev.button)
+
+                # 9b. When STREAMLIT_CLOUD=1 even with DEV_TEST_LOGIN=true -> button NEVER appears
+                os.environ["DEV_TEST_LOGIN"] = "true"
+                os.environ["STREAMLIT_CLOUD"] = "1"
+                at_cloud_dev = AppTest.from_file(app_path, default_timeout=30)
+                at_cloud_dev.run()
+                [b for b in at_cloud_dev.button if b.label == "Account"][0].click().run()
+                assert not any("Continue as test user" in b.label for b in at_cloud_dev.button)
+                os.environ.pop("STREAMLIT_CLOUD", None)
+
+                # 9c. When DEV_TEST_LOGIN=true on localhost -> Continue as test user + RED TEST MODE banner + Free/Premium switch
+                at_dev = AppTest.from_file(app_path, default_timeout=30)
+                at_dev.run()
+                [b for b in at_dev.button if b.label == "Account"][0].click().run()
+                [b for b in at_dev.button if b.label == "Continue as test user"][0].click().run()
+                dev_md = "\n".join(m.value for m in at_dev.markdown)
+                assert "TEST MODE" in dev_md and DEV_TEST_USER_EMAIL in dev_md and DEV_TEST_AUTH_PROVIDER in dev_md
+                [b for b in at_dev.button if b.key == "dev_banner_prem_btn"][0].click().run()
+                assert "Premium (Vault)" in "\n".join(m.value for m in at_dev.markdown)
+                [b for b in at_dev.button if b.key == "dev_banner_free_btn"][0].click().run()
+                assert "Current view: <strong>Free</strong>" in "\n".join(m.value for m in at_dev.markdown)
+                [b for b in at_dev.button if b.key == "dev_banner_exit_btn"][0].click().run()
+                assert any(b.label == "Continue as test user" for b in at_dev.button)
+            finally:
+                if prev_burl is None:
+                    os.environ.pop("BILLING_DATABASE_URL", None)
+                else:
+                    os.environ["BILLING_DATABASE_URL"] = prev_burl
+    finally:
+        for k, v in (
+            ("DEV_TEST_LOGIN", prev_dtl),
+            ("STREAMLIT_CLOUD", prev_cld),
+            ("STREAMLIT_SHARING_MODE", prev_shr),
+            ("STREAMLIT_RUNTIME_ENV", prev_env),
+        ):
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    print("  [OK] Billing (test mode), auth health checks, Free/Premium/signed-out plan selection, dev test lock & popups verified")
 
 
 def main():

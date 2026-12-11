@@ -273,3 +273,59 @@ def friendly_auth_error(exc: Exception, health: Optional[Dict] = None) -> str:
     if "metadata" in raw or "connect" in raw or "timeout" in raw:
         return "Could not reach Google sign-in right now. Check `server_metadata_url` and your internet connection."
     return "Sign-in could not start right now. Please verify your `[auth]` secrets and Google redirect URL."
+
+
+def _is_cloud_environment() -> bool:
+    """Return True if any Streamlit Community Cloud / hosted runtime marker is present."""
+    if os.getenv("STREAMLIT_CLOUD") == "1":
+        return True
+    if os.getenv("IS_STREAMLIT_CLOUD") == "1":
+        return True
+    if os.getenv("STREAMLIT_SHARING_MODE"):
+        return True
+    if str(os.getenv("STREAMLIT_RUNTIME_ENV", "")).strip().lower() == "cloud":
+        return True
+    if os.path.exists("/mount/src"):
+        return True
+    return False
+
+
+def _is_localhost_host(host_header: Optional[str]) -> bool:
+    """Validate that a Host header belongs strictly to localhost / loopback."""
+    if host_header is None or str(host_header).strip() == "":
+        return True
+    raw = str(host_header).strip().lower()
+    if raw.startswith("["):
+        host = raw.split("]", 1)[0].lstrip("[")
+    else:
+        host = raw.split(":", 1)[0]
+    return host in ("localhost", "127.0.0.1", "::1")
+
+
+def is_local_dev_test_login_enabled(
+    host_header: Optional[str] = None,
+    env_override: Optional[str] = None,
+    env_file: Optional[str] = None,
+) -> bool:
+    """Strictly allow DEV_TEST_LOGIN=true ONLY on localhost via environment/.env, NEVER via st.secrets or online."""
+    if _is_cloud_environment():
+        return False
+    if not _is_localhost_host(host_header):
+        return False
+
+    if env_override is not None:
+        raw_val = str(env_override).strip().lower()
+    elif "DEV_TEST_LOGIN" in os.environ:
+        raw_val = str(os.environ.get("DEV_TEST_LOGIN", "")).strip().lower()
+    else:
+        raw_val = ""
+        target_env = os.path.join(PROJECT_ROOT, ".env") if env_file is None else env_file
+        if target_env and os.path.exists(target_env):
+            try:
+                from dotenv import dotenv_values
+                vals = dotenv_values(target_env)
+                raw_val = str(vals.get("DEV_TEST_LOGIN") or "").strip().lower()
+            except Exception:
+                raw_val = ""
+
+    return raw_val in ("true", "1", "yes")

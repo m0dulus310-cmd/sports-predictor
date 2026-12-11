@@ -43,6 +43,8 @@ from src.core.legal_texts import (
     TERMS_OF_SERVICE_MD,
 )
 from src.core.paystack_billing import (
+    DEV_TEST_AUTH_PROVIDER,
+    DEV_TEST_USER_EMAIL,
     accept_user_terms,
     cancel_user_subscription,
     consume_prediction_token,
@@ -50,14 +52,17 @@ from src.core.paystack_billing import (
     delete_user_account,
     gate_picks_for_plan,
     get_effective_plan,
+    get_or_create_dev_test_user,
     get_or_create_user,
     get_tier_capabilities,
+    set_dev_test_user_plan,
     sync_user_expiry,
 )
 from src.core.security import (
     RateLimiter,
     friendly_auth_error,
     inspect_auth_and_billing_health,
+    is_local_dev_test_login_enabled,
     verify_admin_password,
 )
 from src.core.settings import reload_settings
@@ -820,6 +825,30 @@ st.markdown(
     .caution-banner strong {{
         color: #F59E0B;
     }}
+    .dev-test-banner {{
+        background: linear-gradient(135deg, rgba(239, 68, 68, 0.20) 0%, rgba(127, 29, 29, 0.22) 100%);
+        border: 1.5px solid #EF4444;
+        border-left: 5px solid #EF4444;
+        border-radius: 12px;
+        padding: 0.78rem 1rem;
+        margin: 0.4rem 0 0.75rem 0;
+        color: #FEE2E2;
+        font-size: 0.9rem;
+        line-height: 1.45;
+    }}
+    .dev-test-pill {{
+        display: inline-block;
+        background-color: #EF4444;
+        color: #140505;
+        font-family: 'Sora', 'Inter', sans-serif;
+        font-size: 0.72rem;
+        font-weight: 800;
+        letter-spacing: 0.04em;
+        padding: 0.14rem 0.5rem;
+        border-radius: 999px;
+        margin-right: 0.45rem;
+        text-transform: uppercase;
+    }}
     /* Primary & secondary buttons */
     button[kind="primary"], button[kind="secondary"] {{
         transition: transform 120ms ease, opacity 120ms ease !important;
@@ -1136,6 +1165,22 @@ def _format_missing_auth_message(health: dict) -> str:
     return "Google Sign-In is ready."
 
 
+def _current_request_host() -> Optional[str]:
+    """Safely read request Host header from st.context without failing outside HTTP context."""
+    try:
+        hdrs = getattr(st.context, "headers", None)
+        if hdrs:
+            return hdrs.get("Host") or hdrs.get("host")
+    except Exception:
+        pass
+    return None
+
+
+def is_dev_login_allowed() -> bool:
+    """Strictly allow localhost developer test login ONLY when DEV_TEST_LOGIN=true locally."""
+    return is_local_dev_test_login_enabled(host_header=_current_request_host())
+
+
 def _safe_start_login(health: dict):
     """Invoke st.login() and catch OIDC configuration errors with plain-English messages (never expose secrets)."""
     try:
@@ -1158,9 +1203,27 @@ def get_signed_in_email() -> str:
 def get_current_user_plan() -> dict:
     """Resolve current user's effective tier, token balance, and capabilities strictly from DB state."""
     email = get_signed_in_email()
+    is_dev_test = False
     if not email:
+        if st.session_state.get("dev_test_user_active"):
+            if is_dev_login_allowed():
+                user = get_or_create_dev_test_user()
+                eff = get_effective_plan(user)
+                caps = get_tier_capabilities(eff)
+                return {
+                    "logged_in": True,
+                    "is_dev_test": True,
+                    "email": user.email,
+                    "plan": eff,
+                    "tokens_left": None if caps.get("unlimited") else int(user.token_balance or 0),
+                    "unlimited": bool(caps.get("unlimited")),
+                    "caps": caps,
+                    "user": user,
+                }
+            st.session_state.pop("dev_test_user_active", None)
         return {
             "logged_in": False,
+            "is_dev_test": False,
             "email": "",
             "plan": "free",
             "tokens_left": FREE_STARTER_TOKENS,
@@ -1175,6 +1238,7 @@ def get_current_user_plan() -> dict:
     caps = get_tier_capabilities(eff)
     return {
         "logged_in": True,
+        "is_dev_test": is_dev_test,
         "email": email,
         "plan": eff,
         "tokens_left": None if caps.get("unlimited") else int(user.token_balance or 0),
@@ -1286,7 +1350,11 @@ def open_plans_popup():
             unsafe_allow_html=True,
         )
         if prem_c["show_subscribe_button"]:
-            if user_ctx["logged_in"]:
+            if user_ctx.get("is_dev_test"):
+                if st.button("Switch to Premium (Test User)", type="primary", use_container_width=True, key="plans_pop_dev_prem_btn"):
+                    set_dev_test_user_plan("premium")
+                    st.rerun()
+            elif user_ctx["logged_in"]:
                 if not health["paystack_secret_ready"]:
                     st.button(
                         f"Subscribe — {prem_c['tier_name']} (Test Key Missing)",
@@ -1317,10 +1385,20 @@ def open_plans_popup():
                         key="plans_pop_signin_disabled_btn",
                     )
         else:
-            if st.button("Manage Subscription", type="secondary", use_container_width=True, key="plans_pop_manage_btn"):
+            if user_ctx.get("is_dev_test"):
+                if st.button("Switch to Free (Test User)", type="secondary", use_container_width=True, key="plans_pop_dev_free_btn"):
+                    set_dev_test_user_plan("free")
+                    st.rerun()
+            elif st.button("Manage Subscription", type="secondary", use_container_width=True, key="plans_pop_manage_btn"):
                 st.session_state["active_page"] = "Account"
                 st.query_params["page"] = "account"
                 st.rerun()
+
+    if (not user_ctx["logged_in"]) and is_dev_login_allowed():
+        if st.button("Continue as test user", use_container_width=True, key="plans_pop_dev_login_btn"):
+            get_or_create_dev_test_user()
+            st.session_state["dev_test_user_active"] = True
+            st.rerun()
 
     if st.session_state.get("popup_checkout_url") and not is_paid:
         st.link_button(
@@ -1420,6 +1498,11 @@ def _render_signin_gate_card(action_label: str = "unlock this prediction", key_s
     with c2:
         if st.button("View Plans ($6 · $15 · $25)", use_container_width=True, key=f"gate_plans_{key_suffix}"):
             open_plans_popup()
+    if is_dev_login_allowed():
+        if st.button("Continue as test user", use_container_width=True, key=f"gate_dev_login_{key_suffix}"):
+            get_or_create_dev_test_user()
+            st.session_state["dev_test_user_active"] = True
+            st.rerun()
 
 
 def _unlock_match_access(match_key: str, action_label: str = "unlock this prediction", key_suffix: str = "m") -> dict:
@@ -1597,6 +1680,43 @@ def render_top_nav() -> str:
     with cols[6]:
         if st.button("Terms", key="nav_open_terms", use_container_width=True):
             _trigger_terms_popup("Terms of Use")
+
+    if user_ctx.get("is_dev_test") and is_dev_login_allowed():
+        cur_mode_lbl = "Free" if user_ctx["plan"] == "free" else f"Premium ({user_ctx['caps']['name']})"
+        st.markdown(
+            f"""
+            <div class="dev-test-banner">
+                <span class="dev-test-pill">TEST MODE</span>
+                Local developer test user active (<strong>{user_ctx['email']}</strong> · labelled <code>{DEV_TEST_AUTH_PROVIDER}</code>) ·
+                Current view: <strong>{cur_mode_lbl}</strong>. No real payment records are created.
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        tb1, tb2, tb3 = st.columns(3)
+        with tb1:
+            if st.button(
+                "Switch to Free",
+                disabled=(user_ctx["plan"] == "free"),
+                use_container_width=True,
+                key="dev_banner_free_btn",
+            ):
+                set_dev_test_user_plan("free")
+                st.rerun()
+        with tb2:
+            if st.button(
+                "Switch to Premium",
+                type="primary",
+                disabled=(user_ctx["plan"] != "free"),
+                use_container_width=True,
+                key="dev_banner_prem_btn",
+            ):
+                set_dev_test_user_plan("premium")
+                st.rerun()
+        with tb3:
+            if st.button("Exit Test User", use_container_width=True, key="dev_banner_exit_btn"):
+                st.session_state.pop("dev_test_user_active", None)
+                st.rerun()
 
     return st.session_state["active_page"]
 
@@ -3015,6 +3135,12 @@ def render_account_page():
         login_lbl = "Sign in with Google" if health["oidc_ready"] else "Sign in with Google (Secrets Needed)"
         if st.button(login_lbl, type="primary", disabled=not can_login, key="google_login_btn"):
             _safe_start_login(health)
+
+        if is_dev_login_allowed():
+            if st.button("Continue as test user", use_container_width=True, key="acct_dev_test_login_btn"):
+                get_or_create_dev_test_user()
+                st.session_state["dev_test_user_active"] = True
+                st.rerun()
     else:
         user = user_ctx["user"]
         eff_plan = user_ctx["plan"]
@@ -3022,16 +3148,32 @@ def render_account_page():
         tok_txt = "Unlimited tokens" if user_ctx["unlimited"] else f"{user_ctx['tokens_left']} prediction token(s) left"
         badge_tone = "value" if caps.get("allow_value_edges") else ("reliable" if eff_plan != "free" else "neutral")
         badge = _badge_html(caps["name"], badge_tone)
+        acct_role_lbl = f"Local Developer Test Account ({DEV_TEST_AUTH_PROVIDER})" if user_ctx.get("is_dev_test") else "Signed in account"
         st.markdown(
             f"""
             <div class="card">
-                <div class="card-meta">Signed in account</div>
+                <div class="card-meta">{acct_role_lbl}</div>
                 <div class="pick-line">{user.email} {badge}</div>
                 <div class="card-meta">Tokens: <strong>{tok_txt}</strong> · Status: <strong>{user.status}</strong></div>
             </div>
             """,
             unsafe_allow_html=True,
         )
+
+        if user_ctx.get("is_dev_test"):
+            st.info(
+                "Developer test login is active on localhost only. Real payment records and Paystack webhooks "
+                "are blocked for this account—use the two buttons below to inspect Free vs. Premium views."
+            )
+            dt1, dt2 = st.columns(2)
+            with dt1:
+                if st.button("Use Free Plan", disabled=(eff_plan == "free"), use_container_width=True, key="acct_dev_free_btn"):
+                    set_dev_test_user_plan("free")
+                    st.rerun()
+            with dt2:
+                if st.button("Use Premium Plan", type="primary", disabled=(eff_plan != "free"), use_container_width=True, key="acct_dev_prem_btn"):
+                    set_dev_test_user_plan("premium")
+                    st.rerun()
 
         if user.status == "past_due" and user.grace_until:
             st.markdown(
@@ -3050,52 +3192,53 @@ def render_account_page():
                     accept_user_terms(user.email)
                     st.rerun()
 
-        st.markdown("#### Upgrade or Switch Plan (Paystack Test Mode)")
-        acct_health = _auth_health()
-        if not acct_health["paystack_secret_ready"]:
-            st.warning(
-                "Plan upgrades are disabled because Paystack's test secret key (`PAYSTACK_SECRET_KEY`) "
-                "is missing from `.env` (laptop) or Streamlit Cloud Secrets (online)."
-            )
-        u_cols = st.columns(len(PAID_TIERS))
-        for col, t_key in zip(u_cols, PAID_TIERS):
-            cfg = TIER_CONFIGS[t_key]
-            is_cur = (eff_plan == t_key)
-            btn_lbl = (
-                f"Current: {cfg['name']}"
-                if is_cur
-                else (
-                    f"Upgrade: {cfg['name']} (${cfg['price_usd']})"
-                    if acct_health["paystack_secret_ready"]
-                    else f"{cfg['name']} (${cfg['price_usd']}) · Key Missing"
+        if not user_ctx.get("is_dev_test"):
+            st.markdown("#### Upgrade or Switch Plan (Paystack Test Mode)")
+            acct_health = _auth_health()
+            if not acct_health["paystack_secret_ready"]:
+                st.warning(
+                    "Plan upgrades are disabled because Paystack's test secret key (`PAYSTACK_SECRET_KEY`) "
+                    "is missing from `.env` (laptop) or Streamlit Cloud Secrets (online)."
                 )
-            )
-            with col:
-                if st.button(
-                    btn_lbl,
-                    type="primary" if t_key == "pro" else "secondary",
-                    disabled=(is_cur or not acct_health["paystack_secret_ready"]),
-                    use_container_width=True,
-                    key=f"checkout_tier_{t_key}",
-                ):
-                    lim = RateLimiter(max_attempts=5, window_seconds=60)
-                    if not lim.check_and_record(f"checkout:{user.email}"):
-                        st.warning("Too many checkout attempts. Please wait a minute and try again.")
-                    else:
-                        res = create_checkout_session(user_email=user.email, target_tier=t_key)
-                        if res.get("ok"):
-                            st.session_state["paystack_checkout_url"] = res["authorization_url"]
-                            st.session_state["paystack_checkout_tier"] = cfg["name"]
+            u_cols = st.columns(len(PAID_TIERS))
+            for col, t_key in zip(u_cols, PAID_TIERS):
+                cfg = TIER_CONFIGS[t_key]
+                is_cur = (eff_plan == t_key)
+                btn_lbl = (
+                    f"Current: {cfg['name']}"
+                    if is_cur
+                    else (
+                        f"Upgrade: {cfg['name']} (${cfg['price_usd']})"
+                        if acct_health["paystack_secret_ready"]
+                        else f"{cfg['name']} (${cfg['price_usd']}) · Key Missing"
+                    )
+                )
+                with col:
+                    if st.button(
+                        btn_lbl,
+                        type="primary" if t_key == "pro" else "secondary",
+                        disabled=(is_cur or not acct_health["paystack_secret_ready"]),
+                        use_container_width=True,
+                        key=f"checkout_tier_{t_key}",
+                    ):
+                        lim = RateLimiter(max_attempts=5, window_seconds=60)
+                        if not lim.check_and_record(f"checkout:{user.email}"):
+                            st.warning("Too many checkout attempts. Please wait a minute and try again.")
                         else:
-                            st.warning(res.get("error") or "Could not start test checkout.")
+                            res = create_checkout_session(user_email=user.email, target_tier=t_key)
+                            if res.get("ok"):
+                                st.session_state["paystack_checkout_url"] = res["authorization_url"]
+                                st.session_state["paystack_checkout_tier"] = cfg["name"]
+                            else:
+                                st.warning(res.get("error") or "Could not start test checkout.")
 
-        if st.session_state.get("paystack_checkout_url"):
-            sel_name = st.session_state.get("paystack_checkout_tier", "Paid Tier")
-            st.link_button(
-                f"Open Paystack Hosted Checkout — {sel_name} (Test Mode)",
-                st.session_state["paystack_checkout_url"],
-                type="primary",
-            )
+            if st.session_state.get("paystack_checkout_url"):
+                sel_name = st.session_state.get("paystack_checkout_tier", "Paid Tier")
+                st.link_button(
+                    f"Open Paystack Hosted Checkout — {sel_name} (Test Mode)",
+                    st.session_state["paystack_checkout_url"],
+                    type="primary",
+                )
 
         sub_pop1, sub_pop2 = st.columns(2)
         with sub_pop1:
@@ -3105,7 +3248,7 @@ def render_account_page():
             if st.button("Read Terms & Refunds", use_container_width=True, key="sub_terms_pop_btn"):
                 _trigger_terms_popup("Terms of Use")
 
-        if eff_plan != "free":
+        if eff_plan != "free" and not user_ctx.get("is_dev_test"):
             st.markdown("#### Manage Subscription")
             if user.current_period_end:
                 st.caption(f"Current period ends: {user.current_period_end.strftime('%Y-%m-%d %H:%M UTC')}")
@@ -3118,7 +3261,11 @@ def render_account_page():
                     st.warning(c_res.get("error") or "Could not cancel subscription.")
 
         if st.button("Log out", key="logout_btn"):
-            st.logout()
+            if user_ctx.get("is_dev_test"):
+                st.session_state.pop("dev_test_user_active", None)
+                st.rerun()
+            else:
+                st.logout()
 
         with st.expander("Delete My Account & Data (Privacy / NDPA)"):
             st.caption("This permanently deletes your account row and subscription metadata from OddVault.")
