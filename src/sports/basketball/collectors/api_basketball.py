@@ -3,7 +3,7 @@
 import os
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
 import requests
 from loguru import logger
@@ -25,9 +25,11 @@ class ApiBasketballCollector:
         self.session.headers.update({"x-apisports-key": self.api_key})
         self.request_count = 0
         self.rate_limit_wait = 6.5  # Free tier: 10 requests/minute
+        self.last_error: Optional[str] = None
 
     def _get(self, endpoint: str, params: dict = None, respect_rate_limit: bool = True) -> Optional[Dict]:
         url = f"{self.BASE_URL}{endpoint}"
+        self.last_error = None
         try:
             if respect_rate_limit and self.request_count > 0:
                 time.sleep(self.rate_limit_wait)
@@ -44,11 +46,13 @@ class ApiBasketballCollector:
             data = response.json()
 
             if data.get("errors"):
+                self.last_error = str(data["errors"])
                 logger.error(f"API errors on {endpoint}: {data['errors']}")
                 return None
 
             return data
         except requests.exceptions.RequestException as e:
+            self.last_error = str(e)
             logger.error(f"Request failed for {endpoint}: {e}")
             return None
 
@@ -84,6 +88,10 @@ class ApiBasketballCollector:
         if not data or not data.get("response"):
             return []
         return data["response"]
+
+    def get_games_by_date(self, date_str: str) -> Optional[Dict]:
+        """Get all basketball games across leagues for a specific YYYY-MM-DD date (1 request)."""
+        return self._get("/games", params={"date": date_str})
 
     def get_game_team_stats(self, game_id: int) -> Optional[List[Dict]]:
         """Get team box-score statistics for a single game."""
@@ -137,17 +145,25 @@ def parse_basketball_game(game: Dict, team_stats: List[Dict] = None) -> Dict:
 
     match_date = None
     match_time = None
+    kickoff_utc = None
     if game.get("date"):
         try:
-            dt = datetime.fromisoformat(game["date"].replace("Z", "+00:00"))
-            match_date = dt.date()
-            match_time = dt.strftime("%H:%M")
+            dt = datetime.fromisoformat(str(game["date"]).replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            dt_utc = dt.astimezone(timezone.utc).replace(tzinfo=None)
+            dt_wat = dt.astimezone(timezone(timedelta(hours=1)))
+            match_date = dt_wat.date()
+            match_time = dt_wat.strftime("%H:%M")
+            kickoff_utc = dt_utc
         except ValueError:
             pass
 
-    league_info = game.get("league", {})
-    league_name = league_info.get("name", "NBA")
-    season = str(league_info.get("season", ""))
+    league_info = game.get("league", {}) or {}
+    league_name = "NBA" if league_info.get("id") == 12 else (league_info.get("name") or "NBA")
+    raw_season = str(league_info.get("season") or "")
+    season = f"{raw_season[:4]}-{raw_season[7:]}" if ("-" in raw_season and len(raw_season) == 9) else raw_season
+    fixture_status = (game.get("status") or {}).get("short")
 
     parsed = {
         "external_id": f"apibball_{game.get('id')}",
@@ -156,6 +172,8 @@ def parse_basketball_game(game: Dict, team_stats: List[Dict] = None) -> Dict:
         "season_type": game.get("stage") or "Regular Season",
         "match_date": match_date,
         "match_time": match_time,
+        "kickoff_utc": kickoff_utc,
+        "fixture_status": fixture_status,
         "home_team": normalize_nba_team_name(home.get("name")),
         "away_team": normalize_nba_team_name(away.get("name")),
         "home_score": home_total,

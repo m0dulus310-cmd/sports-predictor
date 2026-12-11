@@ -3,7 +3,7 @@
 import json
 import os
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Dict, List
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))))
@@ -49,7 +49,7 @@ def find_top_basketball_picks(
     total_line = backtest_data.get("total_line", DEFAULT_TOTAL_LINE)
 
     session = get_session(db_path)
-    today = date.today()
+    today = (datetime.now(timezone.utc) + timedelta(hours=1)).date()
     upcoming = (
         session.query(BasketballMatch)
         .filter(

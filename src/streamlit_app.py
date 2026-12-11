@@ -186,13 +186,21 @@ def _ensure_app_db_initialized(db_path: str) -> bool:
 
 
 @st.cache_data(ttl=120, show_spinner=False)
-def _cached_today_view(db_path: str, sport: str, target_date_iso: str, allow_log: bool, db_sig: str) -> dict:
+def _cached_today_view(
+    db_path: str,
+    sport: str,
+    target_date_iso: str,
+    allow_log: bool,
+    db_sig: str,
+    window_hours: Optional[int] = None,
+) -> dict:
     return build_today_matches_view(
         db_path=db_path,
         sport=sport,
         target_date=date.fromisoformat(target_date_iso),
         league_filter=None,
         allow_log=allow_log,
+        window_hours=window_hours,
     )
 
 
@@ -2472,15 +2480,16 @@ def _filter_today_view_by_league(view: dict, chosen_league: Optional[str]) -> di
 def _render_today_section(db_path: str, sport: str, user_plan: str = "free"):
     today_wat = now_wat().date()
     day_options = {
-        f"Today ({today_wat.strftime('%a %d %b')})": today_wat,
-        f"Tomorrow ({(today_wat + timedelta(days=1)).strftime('%a %d %b')})": today_wat + timedelta(days=1),
-        f"Day after ({(today_wat + timedelta(days=2)).strftime('%a %d %b')})": today_wat + timedelta(days=2),
+        "Today (Next 36h WAT)": (today_wat, 36),
+        "Next 3 Days (72h WAT)": (today_wat, 72),
+        f"Tomorrow ({(today_wat + timedelta(days=1)).strftime('%a %d %b')})": (today_wat + timedelta(days=1), None),
+        f"Day after ({(today_wat + timedelta(days=2)).strftime('%a %d %b')})": (today_wat + timedelta(days=2), None),
     }
 
     c_day, c_league = st.columns([1.2, 1.3])
     with c_day:
-        chosen_day_lbl = st.selectbox("Day", list(day_options.keys()), key="picks_day_sel")
-    target_dt = day_options[chosen_day_lbl]
+        chosen_day_lbl = st.selectbox("Window / Day", list(day_options.keys()), key="picks_day_sel")
+    target_dt, chosen_window_h = day_options[chosen_day_lbl]
 
     db_sig = _db_mtime_sig(db_path)
     full_view = _cached_today_view(
@@ -2489,6 +2498,7 @@ def _render_today_section(db_path: str, sport: str, user_plan: str = "free"):
         target_date_iso=target_dt.isoformat(),
         allow_log=not is_online_readonly(),
         db_sig=db_sig,
+        window_hours=chosen_window_h,
     )
     league_choices = ["All Leagues"] + full_view["leagues"]
     with c_league:
@@ -2496,7 +2506,7 @@ def _render_today_section(db_path: str, sport: str, user_plan: str = "free"):
 
     view = _filter_today_view_by_league(full_view, chosen_league)
 
-    st.subheader("Today's Matches")
+    st.subheader("Today's Matches" if chosen_window_h else "Matches")
     if not view["all_cards"]:
         page_status = _cached_picks_status(db_path=db_path, sport=sport, days_ahead=7, db_sig=db_sig)
         qual_str = ", ".join(page_status["qualified_labels"]) if page_status["qualified_labels"] else "None yet"
@@ -2505,6 +2515,7 @@ def _render_today_section(db_path: str, sport: str, user_plan: str = "free"):
             if view["next_dates"]
             else "None loaded"
         )
+        win_lbl = chosen_day_lbl if chosen_window_h else target_dt.strftime("%A %d %b")
         details_html = (
             f"<strong>Next 7 days saved:</strong> {page_status['upcoming_count']} match(es) · "
             f"<strong>With enough data:</strong> {page_status['with_data_count']} · "
@@ -2514,7 +2525,7 @@ def _render_today_section(db_path: str, sport: str, user_plan: str = "free"):
         st.markdown(
             render_empty_state_html(
                 icon_kind="matches",
-                title=f"No {sport} fixtures saved for {target_dt.strftime('%A %d %b')}",
+                title=f"No {sport} fixtures in {win_lbl}",
                 reason=page_status["reason"],
                 details_html=details_html,
             ),
@@ -2556,99 +2567,109 @@ def _render_today_section(db_path: str, sport: str, user_plan: str = "free"):
         if not group_cards:
             return
         st.markdown(f"**{title}**")
-        for g_idx, c in enumerate(group_cards):
-            if c.get("badge_tone") == "live":
-                badge_html = render_live_badge_html(c["badge"])
-            else:
-                badge_html = _badge_html(c["badge"], c["badge_tone"])
-            val_badge_html = (
-                _badge_html("Top value", "value")
-                if (get_tier_capabilities(user_plan).get("allow_value_edges") and c.get("has_value"))
-                else ""
-            )
+        card_counter = 0
+        for bucket in ("Tonight", "Tomorrow", "Later"):
+            bucket_cards = [c for c in group_cards if c.get("time_bucket", "Later") == bucket]
+            if not bucket_cards:
+                continue
+            st.caption(f"**{bucket}** · {len(bucket_cards)} match(es)")
+            for c in bucket_cards:
+                g_idx = card_counter
+                card_counter += 1
+                if c.get("badge_tone") == "live":
+                    badge_html = render_live_badge_html(c["badge"])
+                else:
+                    badge_html = _badge_html(c["badge"], c["badge_tone"])
+                val_badge_html = (
+                    _badge_html("Top value", "value")
+                    if (get_tier_capabilities(user_plan).get("allow_value_edges") and c.get("has_value"))
+                    else ""
+                )
 
-            m_key = f"{sport}:{c['match_id']}"
-            cur_sc = (c.get("home_score"), c.get("away_score"))
-            changed = m_key in prev_scores and prev_scores[m_key] != cur_sc and cur_sc[0] is not None
-            prev_scores[m_key] = cur_sc
+                m_key = f"{sport}:{c['match_id']}"
+                cur_sc = (c.get("home_score"), c.get("away_score"))
+                changed = m_key in prev_scores and prev_scores[m_key] != cur_sc and cur_sc[0] is not None
+                prev_scores[m_key] = cur_sc
 
-            if c["home_score"] is not None:
-                raw_score = f"{c['home_score']} - {c['away_score']}"
-                center_pill = f'<span class="score-flash">{raw_score}</span>' if changed else raw_score
-            else:
-                center_pill = c["kickoff_wat"].replace(" WAT", "")
+                if c["home_score"] is not None:
+                    raw_score = f"{c['home_score']} - {c['away_score']}"
+                    center_pill = f'<span class="score-flash">{raw_score}</span>' if changed else raw_score
+                else:
+                    center_pill = c["kickoff_wat"].replace(" WAT", "")
 
-            h_avatar = render_initials_circle_html(team_initials(c["home_team"]), variant="team", size=34)
-            a_avatar = render_initials_circle_html(team_initials(c["away_team"]), variant="team", size=34)
-            progress_html = render_match_progress_html(
-                state=c["state"],
-                kickoff_wat=c["kickoff_wat"],
-                progress_pct=c.get("progress_pct", 0.0),
-                status_label=c.get("progress_label", ""),
-            )
+                h_avatar = render_initials_circle_html(team_initials(c["home_team"]), variant="team", size=34)
+                a_avatar = render_initials_circle_html(team_initials(c["away_team"]), variant="team", size=34)
+                progress_html = render_match_progress_html(
+                    state=c["state"],
+                    kickoff_wat=c["kickoff_wat"],
+                    progress_pct=c.get("progress_pct", 0.0),
+                    status_label=c.get("progress_label", ""),
+                )
 
-            best_txt = ""
-            if c.get("best_pick"):
-                best_txt = f"Saved look: {c['best_pick']['plain_pick']} ({c['best_pick']['confidence_label']})"
-            elif c["state"] in ("live", "finished") and c["saved_picks"]:
-                best_txt = f"Saved before kickoff: {c['saved_picks'][0]['plain_pick']}"
+                best_txt = ""
+                if c.get("best_pick"):
+                    best_txt = f"Saved look: {c['best_pick']['plain_pick']} ({c['best_pick']['confidence_label']})"
+                elif c["state"] in ("live", "finished") and c["saved_picks"]:
+                    best_txt = f"Saved before kickoff: {c['saved_picks'][0]['plain_pick']}"
 
-            short_map = {
-                "double_chance": "Double Chance",
-                "match_winner": "Winner",
-                "over_under_25": "Goals O/U 2.5",
-                "btts": "BTTS",
-                "game_winner": "Winner",
-                "point_spread": "Spread",
-                "total_points": "Total Pts",
-            }
-            pred_chips = []
-            for p_item in (c.get("predictions") or []):
-                bt_k = p_item.get("bet_type", "")
-                if bt_k not in short_map:
-                    continue
-                acc_val = p_item.get("tested_accuracy")
-                pred_chips.append({
-                    "label": short_map[bt_k],
-                    "accuracy": acc_val if (p_item.get("sample_size") and acc_val is not None and acc_val > 0) else None,
-                    "qualified": bool(p_item.get("qualified")),
-                })
-            chips_html = render_market_chips_html(pred_chips)
-            featured_cls = "card-featured" if c.get("is_recommended") else ""
+                short_map = {
+                    "double_chance": "Double Chance",
+                    "match_winner": "Winner",
+                    "over_under_25": "Goals O/U 2.5",
+                    "btts": "BTTS",
+                    "game_winner": "Winner",
+                    "point_spread": "Spread",
+                    "total_points": "Total Pts",
+                }
+                pred_chips = []
+                for p_item in (c.get("predictions") or []):
+                    bt_k = p_item.get("bet_type", "")
+                    if bt_k not in short_map:
+                        continue
+                    acc_val = p_item.get("tested_accuracy")
+                    pred_chips.append({
+                        "label": short_map[bt_k],
+                        "accuracy": acc_val if (p_item.get("sample_size") and acc_val is not None and acc_val > 0) else None,
+                        "qualified": bool(p_item.get("qualified")),
+                    })
+                chips_html = render_market_chips_html(pred_chips)
+                featured_cls = "card-featured" if c.get("is_recommended") else ""
 
-            col_info, col_btn = st.columns([3.3, 1])
-            with col_info:
-                st.markdown(
-                    f"""
-                    <div class="card {featured_cls} {enter_cls}" style="--stagger-i:{min(base_idx + g_idx, 3)};">
-                        <div class="card-meta">{c['league']} · {c['date']}</div>
-                        <div class="match-row-head">
-                            <div class="match-team-side">{h_avatar}<span class="match-team-name">{c['home_team']}</span></div>
-                            <div class="match-center-score">{center_pill}</div>
-                            <div class="match-team-side match-team-away"><span class="match-team-name">{c['away_team']}</span>{a_avatar}</div>
+                col_info, col_btn = st.columns([3.3, 1])
+                with col_info:
+                    st.markdown(
+                        f"""
+                        <div class="card {featured_cls} {enter_cls}" style="--stagger-i:{min(base_idx + g_idx, 3)};">
+                            <div class="card-meta">{c['league']} · {c['date']} · {c['kickoff_wat']}</div>
+                            <div class="match-row-head">
+                                <div class="match-team-side">{h_avatar}<span class="match-team-name">{c['home_team']}</span></div>
+                                <div class="match-center-score">{center_pill}</div>
+                                <div class="match-team-side match-team-away"><span class="match-team-name">{c['away_team']}</span>{a_avatar}</div>
+                            </div>
+                            {progress_html}
+                            <div>{badge_html}{val_badge_html}</div>
+                            {"<div class='card-meta' style='margin-top:0.4rem;'>" + best_txt + "</div>" if best_txt else ""}
+                            {chips_html}
                         </div>
-                        {progress_html}
-                        <div>{badge_html}{val_badge_html}</div>
-                        {"<div class='card-meta' style='margin-top:0.4rem;'>" + best_txt + "</div>" if best_txt else ""}
-                        {chips_html}
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-            with col_btn:
-                is_open = selected_id == (sport, c["match_id"])
-                lbl = "Hide" if is_open else "Open"
-                st.button(
-                    lbl,
-                    key=f"open_{sport}_{c['match_id']}",
-                    use_container_width=True,
-                    on_click=_toggle_today_match,
-                    args=(sport, c["match_id"]),
-                )
+                        """,
+                        unsafe_allow_html=True,
+                    )
+                with col_btn:
+                    is_open = selected_id == (sport, c["match_id"])
+                    lbl = "Hide" if is_open else "Open"
+                    st.button(
+                        lbl,
+                        key=f"open_{sport}_{c['match_id']}",
+                        use_container_width=True,
+                        on_click=_toggle_today_match,
+                        args=(sport, c["match_id"]),
+                    )
 
-            if selected_id == (sport, c["match_id"]):
-                _render_match_detail_panel(c, user_plan=user_plan)
+                if selected_id == (sport, c["match_id"]):
+                    _render_match_detail_panel(c, user_plan=user_plan)
 
+    if not view["recommended"] and view["other"] and view.get("recommended_empty_reason"):
+        st.info(view["recommended_empty_reason"])
     _draw_match_group("Recommended", view["recommended"], base_idx=0)
     _draw_match_group("Other matches", view["other"], base_idx=len(view["recommended"]))
 

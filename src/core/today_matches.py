@@ -61,6 +61,45 @@ def now_wat() -> datetime:
     return datetime.now(WAT_TZ)
 
 
+def kickoff_wat_datetime(match) -> Optional[datetime]:
+    """Return timezone-aware WAT datetime for a match (using UTC kickoff or date/time fallback)."""
+    kickoff_utc = getattr(match, "kickoff_utc", None)
+    if kickoff_utc is not None:
+        return kickoff_utc.replace(tzinfo=timezone.utc).astimezone(WAT_TZ)
+    md = getattr(match, "match_date", None)
+    if md is None:
+        return None
+    mt = (getattr(match, "match_time", None) or "").strip()
+    hh, mm = 12, 0
+    if mt and ":" in mt:
+        try:
+            parts = mt.split(":", 1)
+            hh = max(0, min(23, int(parts[0])))
+            mm = max(0, min(59, int(parts[1][:2])))
+        except ValueError:
+            hh, mm = 12, 0
+    return datetime(md.year, md.month, md.day, hh, mm, tzinfo=WAT_TZ)
+
+
+def classify_wat_time_bucket(kickoff_dt_wat: Optional[datetime], ref_wat: datetime) -> str:
+    """Group a WAT kickoff datetime into 'Tonight', 'Tomorrow', or 'Later'.
+
+    'Tonight' runs through 05:59:59 WAT the following morning so US evening games
+    (00:00–04:30 WAT) stay grouped with Tonight.
+    """
+    if kickoff_dt_wat is None:
+        return "Later"
+    today_date = ref_wat.date()
+    tomorrow_date = today_date + timedelta(days=1)
+    tonight_end = datetime(tomorrow_date.year, tomorrow_date.month, tomorrow_date.day, 5, 59, 59, tzinfo=WAT_TZ)
+    tomorrow_end = datetime(tomorrow_date.year, tomorrow_date.month, tomorrow_date.day, 23, 59, 59, tzinfo=WAT_TZ)
+    if kickoff_dt_wat <= tonight_end:
+        return "Tonight"
+    if kickoff_dt_wat <= tomorrow_end:
+        return "Tomorrow"
+    return "Later"
+
+
 def format_kickoff_wat(match) -> str:
     """Return kickoff time formatted in Nigeria time (WAT), e.g. '20:00 WAT'."""
     kickoff_utc = getattr(match, "kickoff_utc", None)
@@ -221,27 +260,68 @@ def _football_cards(
     allow_log: bool,
     current_utc: datetime,
     paused_fb: set,
+    window_hours: Optional[int] = None,
 ) -> Dict:
     session = get_session(db_path)
-    q = session.query(Match).filter(Match.match_date == target_date)
-    if league_filter and league_filter != "All Leagues":
-        q = q.filter(Match.league == league_filter)
-    matches = q.order_by(Match.kickoff_utc.asc(), Match.match_time.asc(), Match.id.asc()).all()
+    ref_wat = current_utc.replace(tzinfo=timezone.utc).astimezone(WAT_TZ)
+    if window_hours is not None:
+        win_start_utc = current_utc - timedelta(hours=3)
+        win_end_utc = current_utc + timedelta(hours=int(window_hours))
+        win_start_d = (win_start_utc.replace(tzinfo=timezone.utc).astimezone(WAT_TZ)).date() - timedelta(days=1)
+        win_end_d = (win_end_utc.replace(tzinfo=timezone.utc).astimezone(WAT_TZ)).date() + timedelta(days=1)
+        q = session.query(Match).filter(Match.match_date >= win_start_d, Match.match_date <= win_end_d)
+        if league_filter and league_filter != "All Leagues":
+            q = q.filter(Match.league == league_filter)
+        candidates = q.order_by(Match.kickoff_utc.asc(), Match.match_date.asc(), Match.match_time.asc(), Match.id.asc()).all()
+        matches = []
+        for m in candidates:
+            k_wat = kickoff_wat_datetime(m)
+            if k_wat is None:
+                continue
+            k_utc = k_wat.astimezone(timezone.utc).replace(tzinfo=None)
+            if win_start_utc <= k_utc <= win_end_utc:
+                matches.append(m)
+        matches.sort(key=lambda m: (kickoff_wat_datetime(m) or datetime.max.replace(tzinfo=WAT_TZ), m.id))
+        leagues_rows = session.query(Match.league).filter(Match.match_date >= win_start_d).distinct().all()
+    else:
+        q = session.query(Match).filter(Match.match_date == target_date)
+        if league_filter and league_filter != "All Leagues":
+            q = q.filter(Match.league == league_filter)
+        matches = q.order_by(Match.kickoff_utc.asc(), Match.match_time.asc(), Match.id.asc()).all()
+        leagues_rows = session.query(Match.league).filter(Match.match_date >= target_date - timedelta(days=1)).distinct().all()
 
-    leagues_rows = session.query(Match.league).filter(Match.match_date >= target_date - timedelta(days=1)).distinct().all()
     available_leagues = sorted({r[0] for r in leagues_rows if r[0]})
 
     next_dates = []
     if not matches:
-        next_q = (
-            session.query(Match.match_date)
-            .filter(Match.match_date > target_date)
-            .order_by(Match.match_date.asc())
-            .distinct()
-            .limit(5)
-            .all()
-        )
-        next_dates = [r[0] for r in next_q if r[0] is not None]
+        if window_hours is not None:
+            win_end_utc = current_utc + timedelta(hours=int(window_hours))
+            later_rows = (
+                session.query(Match)
+                .filter(Match.match_date >= ref_wat.date())
+                .order_by(Match.match_date.asc(), Match.kickoff_utc.asc())
+                .limit(250)
+                .all()
+            )
+            seen_d = []
+            for m in later_rows:
+                kw = kickoff_wat_datetime(m)
+                ku = kw.astimezone(timezone.utc).replace(tzinfo=None) if kw else None
+                if ku is not None and ku > win_end_utc and m.match_date not in seen_d:
+                    seen_d.append(m.match_date)
+                    if len(seen_d) >= 5:
+                        break
+            next_dates = seen_d
+        else:
+            next_q = (
+                session.query(Match.match_date)
+                .filter(Match.match_date > target_date)
+                .order_by(Match.match_date.asc())
+                .distinct()
+                .limit(5)
+                .all()
+            )
+            next_dates = [r[0] for r in next_q if r[0] is not None]
 
     if not matches:
         session.close()
@@ -277,6 +357,7 @@ def _football_cards(
             "leg": getattr(match, "leg", None),
             "date": str(match.match_date),
             "kickoff_wat": format_kickoff_wat(match),
+            "time_bucket": classify_wat_time_bucket(kickoff_wat_datetime(match), ref_wat),
             "home_team": match.home_team,
             "away_team": match.away_team,
             "home_score": match.home_score,
@@ -439,6 +520,7 @@ def _basketball_or_nfl_cards(
     allow_log: bool,
     current_utc: datetime,
     paused_set: set,
+    window_hours: Optional[int] = None,
 ) -> Dict:
     is_bb = (sport == "Basketball")
     match_cls = BasketballMatch if is_bb else AmericanFootballMatch
@@ -446,25 +528,64 @@ def _basketball_or_nfl_cards(
     log_cls = BasketballPredictionLog if is_bb else AmericanFootballPredictionLog
 
     session = get_session(db_path)
-    q = session.query(match_cls).filter(match_cls.match_date == target_date)
-    if league_filter and league_filter != "All Leagues":
-        q = q.filter(match_cls.league == league_filter)
-    matches = q.order_by(match_cls.match_time.asc(), match_cls.id.asc()).all()
+    ref_wat = current_utc.replace(tzinfo=timezone.utc).astimezone(WAT_TZ)
+    if window_hours is not None:
+        win_start_utc = current_utc - timedelta(hours=3)
+        win_end_utc = current_utc + timedelta(hours=int(window_hours))
+        win_start_d = (win_start_utc.replace(tzinfo=timezone.utc).astimezone(WAT_TZ)).date() - timedelta(days=1)
+        win_end_d = (win_end_utc.replace(tzinfo=timezone.utc).astimezone(WAT_TZ)).date() + timedelta(days=1)
+        q = session.query(match_cls).filter(match_cls.match_date >= win_start_d, match_cls.match_date <= win_end_d)
+        if league_filter and league_filter != "All Leagues":
+            q = q.filter(match_cls.league == league_filter)
+        candidates = q.order_by(match_cls.kickoff_utc.asc(), match_cls.match_date.asc(), match_cls.match_time.asc(), match_cls.id.asc()).all()
+        matches = []
+        for m in candidates:
+            k_wat = kickoff_wat_datetime(m)
+            if k_wat is None:
+                continue
+            k_utc = k_wat.astimezone(timezone.utc).replace(tzinfo=None)
+            if win_start_utc <= k_utc <= win_end_utc:
+                matches.append(m)
+        matches.sort(key=lambda m: (kickoff_wat_datetime(m) or datetime.max.replace(tzinfo=WAT_TZ), m.id))
+    else:
+        q = session.query(match_cls).filter(match_cls.match_date == target_date)
+        if league_filter and league_filter != "All Leagues":
+            q = q.filter(match_cls.league == league_filter)
+        matches = q.order_by(match_cls.match_time.asc(), match_cls.id.asc()).all()
 
     available_leagues = sorted({r[0] for r in session.query(match_cls.league).distinct().all() if r[0]})
     next_dates = []
     if not matches:
-        next_q = (
-            session.query(match_cls.match_date)
-            .filter(match_cls.match_date > target_date)
-            .order_by(match_cls.match_date.asc())
-            .distinct()
-            .limit(5)
-            .all()
-        )
-        next_dates = [r[0] for r in next_q if r[0] is not None]
+        if window_hours is not None:
+            win_end_utc = current_utc + timedelta(hours=int(window_hours))
+            later_rows = (
+                session.query(match_cls)
+                .filter(match_cls.match_date >= ref_wat.date())
+                .order_by(match_cls.match_date.asc(), match_cls.kickoff_utc.asc())
+                .limit(250)
+                .all()
+            )
+            seen_d = []
+            for m in later_rows:
+                kw = kickoff_wat_datetime(m)
+                ku = kw.astimezone(timezone.utc).replace(tzinfo=None) if kw else None
+                if ku is not None and ku > win_end_utc and m.match_date not in seen_d:
+                    seen_d.append(m.match_date)
+                    if len(seen_d) >= 5:
+                        break
+            next_dates = seen_d
+        else:
+            next_q = (
+                session.query(match_cls.match_date)
+                .filter(match_cls.match_date > target_date)
+                .order_by(match_cls.match_date.asc())
+                .distinct()
+                .limit(5)
+                .all()
+            )
+            next_dates = [r[0] for r in next_q if r[0] is not None]
         session.close()
-        return {"cards": [], "leagues": available_leagues, "next_dates": next_dates}
+        return {"cards": [], "leagues": available_leagues, "next_dates": next_dates, "qualified_types": []}
 
     bt_data = (load_basketball_backtest_results() if is_bb else load_nfl_backtest_results()) or {}
     acc_results = bt_data.get("results", {})
@@ -492,6 +613,7 @@ def _basketball_or_nfl_cards(
             "leg": None,
             "date": str(match.match_date),
             "kickoff_wat": format_kickoff_wat(match),
+            "time_bucket": classify_wat_time_bucket(kickoff_wat_datetime(match), ref_wat),
             "home_team": match.home_team,
             "away_team": match.away_team,
             "home_score": match.home_score,
@@ -607,7 +729,12 @@ def _basketball_or_nfl_cards(
     calc.close()
     engine.close()
     session.close()
-    return {"cards": cards, "leagues": available_leagues, "next_dates": next_dates}
+    return {
+        "cards": cards,
+        "leagues": available_leagues,
+        "next_dates": next_dates,
+        "qualified_types": sorted(qualified_types),
+    }
 
 
 def build_today_matches_view(
@@ -618,9 +745,12 @@ def build_today_matches_view(
     allow_log: bool = False,
     current_utc: Optional[datetime] = None,
     overrides_path: str = DEFAULT_OVERRIDES_PATH,
+    window_hours: Optional[int] = None,
 ) -> Dict:
-    """Build Recommended and Other match cards for the selected sport and day."""
+    """Build Recommended and Other match cards for the selected sport and day or WAT window."""
     ref_utc = current_utc or now_utc()
+    if window_hours is None and target_date is None:
+        window_hours = 36
     if target_date is None:
         target_date = ref_utc.replace(tzinfo=timezone.utc).astimezone(WAT_TZ).date()
 
@@ -629,9 +759,13 @@ def build_today_matches_view(
     paused_set = {bt for sp, bt in paused_all if sp == sport_key}
 
     if sport == "Football":
-        raw = _football_cards(db_path, target_date, league_filter, allow_log, ref_utc, paused_set)
+        raw = _football_cards(
+            db_path, target_date, league_filter, allow_log, ref_utc, paused_set, window_hours=window_hours
+        )
     else:
-        raw = _basketball_or_nfl_cards(db_path, sport, target_date, league_filter, allow_log, ref_utc, paused_set)
+        raw = _basketball_or_nfl_cards(
+            db_path, sport, target_date, league_filter, allow_log, ref_utc, paused_set, window_hours=window_hours
+        )
 
     recommended = [c for c in raw["cards"] if c["is_recommended"]]
     recommended.sort(
@@ -640,14 +774,34 @@ def build_today_matches_view(
     )
     other = [c for c in raw["cards"] if not c["is_recommended"]]
 
+    recommended_empty_reason = None
+    if not recommended and other:
+        qual_types = raw.get("qualified_types")
+        if qual_types is None:
+            # Check football backtest results for plain-English context
+            fb_res = (load_backtest_results() or {}).get("results", {})
+            qual_types = [k for k, v in fb_res.items() if v.get("qualified") and k not in paused_set]
+        if not qual_types:
+            recommended_empty_reason = (
+                f"No {sport.lower()} bet type has reached 60% tested accuracy yet. "
+                "Here are today's games anyway — labelled 'Not reliable yet'."
+            )
+        else:
+            recommended_empty_reason = (
+                f"None of these {len(other)} {sport.lower()} game(s) currently have a qualified pick "
+                "meeting the minimum 55% model confidence (or enough prior games). Showing them below anyway."
+            )
+
     return {
         "sport": sport,
         "target_date": target_date,
+        "window_hours": window_hours,
         "leagues": raw["leagues"],
         "recommended": recommended,
         "other": other,
         "all_cards": recommended + other,
         "next_dates": raw["next_dates"],
+        "recommended_empty_reason": recommended_empty_reason,
     }
 
 
@@ -702,10 +856,15 @@ def get_picks_page_status(
         session.close()
 
     if upcoming_count == 0:
-        if sport in ("Basketball", "American Football"):
+        if sport == "American Football":
             reason = (
                 f"No upcoming {sport} fixtures are saved for the next {days_ahead} days "
-                "(API-Sports free plans restrict NBA and NFL access to historical 2022–2024 seasons)."
+                "(API-Sports free plans restrict NFL access to historical 2022–2024 seasons)."
+            )
+        elif sport == "Basketball":
+            reason = (
+                f"No upcoming {sport} games are saved for the next {days_ahead} days. "
+                "Run the daily refresh on your laptop (free API-Basketball plans cover yesterday, today, and tomorrow)."
             )
         else:
             reason = (

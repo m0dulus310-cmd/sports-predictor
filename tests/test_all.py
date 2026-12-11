@@ -2449,6 +2449,262 @@ def test_token_ledger_security_and_dashboard_ui():
     print("  [OK] Append-only ledger, atomic non-negative concurrency, refunds, pack webhooks, refills & Dashboard verified")
 
 
+def test_basketball_today_matches_and_wat_window():
+    """Verify basketball upcoming downloader, 36h WAT window, Tonight/Tomorrow/Later & empty reason."""
+    print("\nTesting basketball upcoming fixtures, 36h WAT window & groupings...")
+    import tempfile
+    from datetime import date, datetime, timedelta
+    from src.core.today_matches import (
+        WAT_TZ,
+        build_today_matches_view,
+        classify_wat_time_bucket,
+        get_picks_page_status,
+        kickoff_wat_datetime,
+    )
+    from src.daily_refresh import run_daily_refresh
+    from src.db.models import BasketballMatch, Match, get_session, init_db
+    from src.download_basketball import download_upcoming_basketball_fixtures
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+        db_path = os.path.join(tmpdir, "bb_window.db")
+        bb_usage_path = os.path.join(tmpdir, "bb_usage.json")
+        fb_usage_path = os.path.join(tmpdir, "fb_usage.json")
+        snap_path = os.path.join(tmpdir, "snap.db")
+        log_path = os.path.join(tmpdir, "daily.log")
+        status_path = os.path.join(tmpdir, "status.json")
+        engine = init_db(db_path)
+
+        # 1. Mocked basketball collector returning NBA + non-NBA + free-plan limit on 3rd date
+        class MockBBCollector:
+            def __init__(self):
+                self.calls = []
+                self.last_error = None
+
+            def get_games_by_date(self, date_str: str):
+                self.calls.append(date_str)
+                if len(self.calls) == 3:
+                    self.last_error = "Free plans do not have access to this date, try from 2026-12-10 to 2026-12-12."
+                    return None
+                self.last_error = None
+                if len(self.calls) == 1:
+                    return {
+                        "response": [
+                            {
+                                "id": 990001,
+                                "date": f"{date_str}T23:30:00+00:00",
+                                "league": {"id": 12, "name": "NBA", "season": "2026-2027"},
+                                "teams": {
+                                    "home": {"id": 1, "name": "Boston Celtics"},
+                                    "away": {"id": 2, "name": "Miami Heat"},
+                                },
+                                "status": {"short": "NS"},
+                                "scores": {"home": {"total": None}, "away": {"total": None}},
+                            },
+                            {
+                                "id": 990002,
+                                "date": f"{date_str}T19:00:00+00:00",
+                                "league": {"id": 120, "name": "Euroleague", "season": "2026-2027"},
+                                "teams": {
+                                    "home": {"id": 3, "name": "Club A"},
+                                    "away": {"id": 4, "name": "Club B"},
+                                },
+                                "status": {"short": "NS"},
+                                "scores": {"home": {"total": None}, "away": {"total": None}},
+                            },
+                        ]
+                    }
+                return {"response": []}
+
+        mock_bb = MockBBCollector()
+        dl_res = download_upcoming_basketball_fixtures(
+            db_path=db_path,
+            days_ahead=3,
+            usage_file=bb_usage_path,
+            daily_limit=90,
+            collector=mock_bb,
+        )
+        assert dl_res["requests_used"] == 3
+        assert dl_res["new_games"] == 1, f"Expected only supported NBA game saved, got {dl_res['new_games']}"
+        assert dl_res["errors"] == [], f"Free-plan date restriction should not fail hard: {dl_res['errors']}"
+        assert len(dl_res["warnings"]) == 1
+
+        # Also check picks page status message no longer claims 2022-2024 NBA restriction
+        sess_chk = get_session(db_path)
+        sess_chk.query(BasketballMatch).delete()
+        sess_chk.commit()
+        sess_chk.close()
+        empty_status = get_picks_page_status(db_path, sport="Basketball", days_ahead=7)
+        assert "2022–2024" not in empty_status["reason"], f"Stale NBA message: {empty_status['reason']}"
+
+        # 2. Verify 36-hour WAT rolling window and Tonight / Tomorrow / Later buckets for BOTH sports
+        # Reference: 2026-12-11 14:00 UTC = 15:00 WAT (Dec 11)
+        ref_utc = datetime(2026, 12, 11, 14, 0, 0)
+        ref_wat = ref_utc.replace(tzinfo=datetime.now().astimezone().tzinfo)  # placeholder replaced below
+        ref_wat = datetime(2026, 12, 11, 15, 0, 0, tzinfo=WAT_TZ)
+
+        sess = get_session(db_path)
+        # Basketball: US evening Tonight (02:30 WAT Dec 12), Tomorrow afternoon (17:00 WAT Dec 12),
+        # Later overnight (02:00 WAT Dec 13 = +35h), and Outside 36h (19:00 WAT Dec 13 = +52h)
+        bb_tonight = BasketballMatch(
+            external_id="wat_bb_tonight",
+            league="NBA",
+            season="2026-27",
+            match_date=date(2026, 12, 12),
+            match_time="02:30",
+            kickoff_utc=datetime(2026, 12, 12, 1, 30, 0),
+            fixture_status="NS",
+            home_team="Boston Celtics",
+            away_team="New York Knicks",
+        )
+        bb_tomorrow = BasketballMatch(
+            external_id="wat_bb_tomorrow",
+            league="NBA",
+            season="2026-27",
+            match_date=date(2026, 12, 12),
+            match_time="17:00",
+            kickoff_utc=datetime(2026, 12, 12, 16, 0, 0),
+            fixture_status="NS",
+            home_team="Chicago Bulls",
+            away_team="Miami Heat",
+        )
+        bb_later = BasketballMatch(
+            external_id="wat_bb_later",
+            league="NBA",
+            season="2026-27",
+            match_date=date(2026, 12, 13),
+            match_time="02:00",
+            kickoff_utc=datetime(2026, 12, 13, 1, 0, 0),
+            fixture_status="NS",
+            home_team="Los Angeles Lakers",
+            away_team="Denver Nuggets",
+        )
+        bb_outside = BasketballMatch(
+            external_id="wat_bb_outside",
+            league="NBA",
+            season="2026-27",
+            match_date=date(2026, 12, 13),
+            match_time="19:00",
+            kickoff_utc=datetime(2026, 12, 13, 18, 0, 0),
+            fixture_status="NS",
+            home_team="Golden State Warriors",
+            away_team="Phoenix Suns",
+        )
+        # Football equivalent
+        fb_tonight = Match(
+            external_id="wat_fb_tonight",
+            league="Premier League",
+            season="2026",
+            match_date=date(2026, 12, 11),
+            match_time="21:00",
+            kickoff_utc=datetime(2026, 12, 11, 20, 0, 0),
+            fixture_status="NS",
+            home_team="Arsenal",
+            away_team="Chelsea",
+        )
+        fb_tomorrow = Match(
+            external_id="wat_fb_tomorrow",
+            league="Premier League",
+            season="2026",
+            match_date=date(2026, 12, 12),
+            match_time="16:00",
+            kickoff_utc=datetime(2026, 12, 12, 15, 0, 0),
+            fixture_status="NS",
+            home_team="Liverpool",
+            away_team="Everton",
+        )
+        fb_later = Match(
+            external_id="wat_fb_later",
+            league="Premier League",
+            season="2026",
+            match_date=date(2026, 12, 13),
+            match_time="01:30",
+            kickoff_utc=datetime(2026, 12, 13, 0, 30, 0),
+            fixture_status="NS",
+            home_team="Team X",
+            away_team="Team Y",
+        )
+        fb_outside = Match(
+            external_id="wat_fb_outside",
+            league="Premier League",
+            season="2026",
+            match_date=date(2026, 12, 13),
+            match_time="17:30",
+            kickoff_utc=datetime(2026, 12, 13, 16, 30, 0),
+            fixture_status="NS",
+            home_team="Team Z",
+            away_team="Team W",
+        )
+        sess.add_all([bb_tonight, bb_tomorrow, bb_later, bb_outside, fb_tonight, fb_tomorrow, fb_later, fb_outside])
+        sess.commit()
+
+        assert classify_wat_time_bucket(kickoff_wat_datetime(bb_tonight), ref_wat) == "Tonight"
+        assert classify_wat_time_bucket(kickoff_wat_datetime(bb_tomorrow), ref_wat) == "Tomorrow"
+        assert classify_wat_time_bucket(kickoff_wat_datetime(bb_later), ref_wat) == "Later"
+        sess.close()
+
+        bb_view = build_today_matches_view(
+            db_path=db_path,
+            sport="Basketball",
+            target_date=date(2026, 12, 11),
+            allow_log=False,
+            current_utc=ref_utc,
+            window_hours=36,
+        )
+        bb_buckets = {c["home_team"]: c["time_bucket"] for c in bb_view["all_cards"]}
+        assert "Boston Celtics" in bb_buckets and bb_buckets["Boston Celtics"] == "Tonight"
+        assert "Chicago Bulls" in bb_buckets and bb_buckets["Chicago Bulls"] == "Tomorrow"
+        assert "Los Angeles Lakers" in bb_buckets and bb_buckets["Los Angeles Lakers"] == "Later"
+        assert "Golden State Warriors" not in bb_buckets, "52h game should be outside 36h window"
+        # Empty recommended still keeps games in Other matches + friendly explanation
+        assert len(bb_view["recommended"]) == 0
+        assert len(bb_view["other"]) == 3
+        assert bb_view["recommended_empty_reason"], "Expected plain-English reason when Recommended is empty"
+
+        fb_view = build_today_matches_view(
+            db_path=db_path,
+            sport="Football",
+            target_date=date(2026, 12, 11),
+            allow_log=False,
+            current_utc=ref_utc,
+            window_hours=36,
+        )
+        fb_buckets = {c["home_team"]: c["time_bucket"] for c in fb_view["all_cards"]}
+        assert fb_buckets == {
+            "Arsenal": "Tonight",
+            "Liverpool": "Tomorrow",
+            "Team X": "Later",
+        }, f"Unexpected Football 36h buckets: {fb_buckets}"
+
+        # 3. Daily refresh invokes basketball downloader hook cleanly without real network calls
+        bb_called = {"ok": False}
+
+        def fake_fb_dl(**kwargs):
+            return {"requests_used": 0, "used_today": 0, "limit_reached": False, "new_fixtures": 0, "updated_scores": 0, "odds_updated": 0}
+
+        def fake_bb_dl(**kwargs):
+            bb_called["ok"] = True
+            return {"requests_used": 3, "used_today": 3, "limit_reached": False, "new_fixtures": 2, "updated_scores": 0}
+
+        dr = run_daily_refresh(
+            db_path=db_path,
+            snapshot_path=snap_path,
+            push_to_github=False,
+            log_path=log_path,
+            status_path=status_path,
+            usage_file=fb_usage_path,
+            basketball_usage_file=bb_usage_path,
+            download_fn=fake_fb_dl,
+            basketball_download_fn=fake_bb_dl,
+            telegram_mode="none",
+        )
+        assert bb_called["ok"] is True
+        assert dr["record"]["basketball_requests_used"] == 3
+        assert dr["record"]["basketball_matches_added"] == 2
+        engine.dispose()
+
+    print("  [OK] Basketball upcoming fixtures, 36h WAT window, Tonight/Tomorrow/Later & daily integration verified")
+
+
 def main():
     """Run all tests."""
     print("="*60)
@@ -2487,6 +2743,7 @@ def main():
         ("Telegram Notifications & Dedup", test_telegram_notifications_and_dedup),
         ("Billing Security & Legal", test_billing_security_and_legal),
         ("Token Ledger & Dashboard UI", test_token_ledger_security_and_dashboard_ui),
+        ("Basketball Today & 36h WAT Window", test_basketball_today_matches_and_wat_window),
     ]
     
     passed = 0
