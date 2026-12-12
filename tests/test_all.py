@@ -3067,6 +3067,45 @@ def test_brand_consistency_and_placeholders_report():
     assert APP_BRAND_NAME == "OddVault", "Brand must be OddVault (not Oddmark)"
 
 
+def test_past_meetings_data_layer():
+    """Past meetings: pair filtering, dedup, result chips, summary."""
+    from src.core.past_meetings import get_past_meetings, compute_summary, result_chip
+
+    meetings = get_past_meetings(None, "Arsenal", "Real Madrid")
+    # Only meetings between these two teams (no double counting)
+    for m in meetings:
+        assert {m["home"], m["away"]} == {"Arsenal", "Real Madrid"}, f"Unexpected teams: {m['home']} vs {m['away']}"
+    assert len(meetings) >= 1
+    # newest first
+    dates = [m["date"] for m in meetings]
+    assert dates == sorted(dates, reverse=True)
+    # result chips from home team POV
+    for m in meetings:
+        chip = result_chip(m)
+        hs, as_ = m["home_score"], m["away_score"]
+        expected = "Won" if hs > as_ else ("Drew" if hs == as_ else "Lost")
+        assert chip == expected, f"chip {chip} != {expected} for {m}"
+    # last_n filter
+    m5 = get_past_meetings(None, "Arsenal", "Real Madrid", last_n="5")
+    assert len(m5) <= 5
+    # same_venue filter: Arsenal must be home
+    m_sv = get_past_meetings(None, "Arsenal", "Real Madrid", same_venue=True)
+    for m in m_sv:
+        assert m["home"] == "Arsenal", f"same_venue violation: {m['home']} vs {m['away']}"
+    # competition substring filter
+    m_c = get_past_meetings(None, "Arsenal", "Real Madrid", competition="Premier")
+    for m in m_c:
+        assert "Premier" in (m["competition"] or "")
+    # since_year filter
+    m_y = get_past_meetings(None, "Arsenal", "Real Madrid", since_year=2025)
+    for m in m_y:
+        assert m["date"].year >= 2025
+    # summary on the full set
+    s = compute_summary(meetings)
+    assert s["total"] == len(meetings)
+    assert s["home_record"].endswith("L") or "D" in s["home_record"]
+
+
     tests = [
         ("API Key Loading", test_api_key_loading),
         (".env Gitignored", test_env_gitignored),
@@ -3107,6 +3146,7 @@ def test_brand_consistency_and_placeholders_report():
         ("Injury CSV Importer", test_injury_csv_importer),
         ("Prediction Cards Hero Cards", test_prediction_cards_hero_cards),
         ("Brand Consistency & Placeholders", test_brand_consistency_and_placeholders_report),
+        ("Past Meetings Data Layer", test_past_meetings_data_layer),
     ]
     
     passed = 0

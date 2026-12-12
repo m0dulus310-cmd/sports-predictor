@@ -129,6 +129,11 @@ from src.core.prediction_cards import (
     render_pair_bars_html,
     render_expected_total_vs_line_html,
 )
+from src.core.past_meetings import (
+    compute_summary,
+    get_past_meetings,
+    result_chip,
+)
 from src.core.weekly_report import (
     DRIFT_THRESHOLD,
     MIN_FORWARD_SAMPLES_TO_FLAG,
@@ -1992,6 +1997,113 @@ def _render_contact_feedback_form(key_prefix: str = "contact_pop", prefill_email
                 st.error(f"Error in form: {exc}")
 
 
+def _record_bar_html(rec: str) -> str:
+    """Three-part record bar (W/D/L counts) for a record like '1W-0D-1L'."""
+    parts = (rec or "").split("-")
+    if len(parts) != 3:
+        return ""
+    nums = []
+    for p in parts:
+        digits = "".join(ch for ch in p if ch.isdigit())
+        if not digits:
+            return ""
+        nums.append(int(digits))
+    if sum(nums) <= 0:
+        return ""
+    colors = ("#2e7d32", "#f9a825", "#c62828")
+    spans = "".join(
+        f'<span style="flex:1;background:{colors[i]};min-width:4px;">{nums[i]}</span>'
+        for i in range(3)
+    )
+    return f'<div style="display:flex;gap:2px;">{spans}</div>'
+
+
+def _fmt_pair(vals) -> str:
+    if vals is None:
+        return "n/a"
+    if isinstance(vals, (list, tuple)) and len(vals) == 2:
+        if all(v is None for v in vals):
+            return "n/a"
+        return f"{vals[0]} - {vals[1]}"
+    return str(vals)
+
+
+@st.dialog("Past Meetings", width="large", dismissible=True)
+def open_past_meetings_popup(db_path, home_team, away_team):
+    """Head-to-head history between two teams (football, basketball, NFL rows)."""
+    home_team = (home_team or "").strip()
+    away_team = (away_team or "").strip()
+
+    last_n_choice = st.selectbox("Show last N", ["all", "5", "10"], index=0, key="pm_last_n")
+    same_venue = st.checkbox(f"Only when {home_team} is home", value=False)
+    comp_input = st.text_input("Competition contains", value="").strip()
+    since_txt = st.text_input("Since year (blank = any)").strip()
+    since_year = int(since_txt) if since_txt.isdigit() else None
+
+    meetings = get_past_meetings(
+        db_path,
+        home_team,
+        away_team,
+        last_n=last_n_choice,
+        same_venue=same_venue,
+        competition=comp_input or None,
+        since_year=since_year,
+    )
+
+    s = compute_summary(meetings)
+    st.caption(f"Head-to-head between {home_team} and {away_team} (newest first)")
+
+    lines = []
+    lines.append(f"Total meetings: {s['total']}")
+    if s["date_range"]:
+        lines.append(f"Date range: {s['date_range']}")
+    lines.append(f"Home record: {s['home_record']}")
+    lines.append(f"Away record: {s['away_record']}")
+    if s["avg_total_goals"] is not None:
+        lines.append(f"Average total goals: {s['avg_total_goals']}")
+    if s["btts_freq"] is not None:
+        lines.append(f"BTTS frequency: {s['btts_freq']:.0%}")
+    if s["over_2_5_freq"] is not None:
+        lines.append(f"Over 2.5 frequency: {s['over_2_5_freq']:.0%}")
+    if s["avg_corners"] is not None:
+        lines.append(f"Average corners: {s['avg_corners']}")
+    if s["avg_cards"] is not None:
+        lines.append(f"Average cards: {s['avg_cards']}")
+    st.write("\n".join(lines))
+
+    for side in ("Home", "Away"):
+        rec = s[f"{side.lower()}_record"]
+        bar = _record_bar_html(rec)
+        if bar:
+            st.markdown(
+                f'<div style="margin:0.5rem 0;">'
+                f"<span style=\"font-weight:600;\">{side} record: {rec}</span>{bar}</div>",
+                unsafe_allow_html=True,
+            )
+
+    st.subheader(f"Matches ({len(meetings)})")
+    if not meetings:
+        st.write("No past meetings found for these filters.")
+    for m in meetings:
+        chip = result_chip(m)
+        with st.expander(f"{m['date']} · {m['home']} vs {m['away']} · {chip}"):
+            if m["home_score"] is not None and m["away_score"] is not None:
+                st.write(f"Full time: {m['home_score']} - {m['away_score']}")
+            if m["ht_home"] is not None or m["ht_away"] is not None:
+                st.write(f"Half time: {m['ht_home']} - {m['ht_away']}")
+            st.write(f"Shots: {_fmt_pair(m.get('shots'))}")
+            st.write(f"Shots on target: {_fmt_pair(m.get('sot'))}")
+            st.write(f"Corners: {_fmt_pair(m.get('corners'))}")
+            st.write(f"Fouls: {_fmt_pair(m.get('fouls'))}")
+            st.write(f"Yellow cards: {_fmt_pair(m.get('yellow'))}")
+            st.write(f"Red cards: {_fmt_pair(m.get('red'))}")
+            odds_txt = _fmt_pair([m.get("home_odds"), m.get("away_odds")])
+            if odds_txt != "n/a":
+                st.write(f"Odds: {odds_txt}")
+    if st.button("Close", use_container_width=True, key="pm_close_btn"):
+        st.rerun()
+
+
 @st.dialog("Terms, Privacy & Legal Info", width="large", dismissible=True)
 def open_terms_popup():
     """Focused 8-document Legal, Privacy, Cookie, Refund, Responsible Gambling, Accessibility & Contact popup."""
@@ -3480,6 +3592,9 @@ def _render_football_match_detail(db_path: str, league: str, home_team: str, awa
             (f"{away_team} avg goals for", as_.l5_goals_for),
         ]), unsafe_allow_html=True)
         st.caption(f"Records: {home_team} {hs.l5_wins}W-{hs.l5_draws}D-{hs.l5_losses}L · {away_team} {as_.l5_wins}W-{as_.l5_draws}D-{as_.l5_losses}L")
+
+    if st.button("Past meetings", use_container_width=True, key="fm_h2h_pm_btn"):
+        open_past_meetings_popup(db_path, home_team, away_team)
 
     with st.expander("Head-to-Head"):
         if h2h:
