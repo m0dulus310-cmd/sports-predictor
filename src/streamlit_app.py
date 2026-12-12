@@ -4888,7 +4888,7 @@ def main():
         render_about_page()
 
     render_footer()
-    components.html(COUNT_UP_JS_HTML + NAV_KEYBOARD_JS_HTML, height=0, width=1)
+    components.html(COUNT_UP_JS_HTML + NAV_KEYBOARD_JS_HTML, height=1, width=1)
 
 
 if __name__ == "__main__":
