@@ -2922,6 +2922,151 @@ def main():
     print("ODDVAULT - TEST SUITE")
     print("="*60)
     
+def test_injury_model_and_lookup():
+    """PlayerInjury table: active injuries as-of a match date, no future leakage."""
+    import tempfile
+    from datetime import date, timedelta
+    from src.db.models import PlayerInjury, init_db, get_session
+    from src.core.injuries import get_team_injuries
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+        db_path = os.path.join(tmpdir, "injuries.db")
+        init_db(db_path)
+        sess = get_session(db_path)
+        as_of = date(2026, 2, 15)
+        # Out injury reported before match, not returned -> active
+        sess.add(PlayerInjury(
+            sport="basketball", team_name="Lakers", player_name="LeBron James",
+            position="SF", injury="ankle", status="out",
+            reported_date=date(2026, 2, 10), expected_return_date=date(2026, 2, 18),
+        ))
+        # Already returned before match -> not active
+        sess.add(PlayerInjury(
+            sport="basketball", team_name="Lakers", player_name="A. Davis",
+            position="PF", injury="foot", status="out",
+            reported_date=date(2026, 2, 1), expected_return_date=date(2026, 2, 10),
+        ))
+        # Reported after match -> not active (no future leakage)
+        sess.add(PlayerInjury(
+            sport="basketball", team_name="Lakers", player_name="R. Hachimura",
+            position="PF", injury="knee", status="out",
+            reported_date=date(2026, 2, 20),
+        ))
+        # Different sport/team -> not returned
+        sess.add(PlayerInjury(
+            sport="american_football", team_name="Lakers", player_name="X",
+            position="QB", injury="ankle", status="out",
+            reported_date=date(2026, 2, 10),
+        ))
+        sess.commit()
+        active = get_team_injuries(sess, "basketball", "Lakers", as_of)
+        sess.close()
+        assert len(active) == 1, f"Expected 1 active injury, got {len(active)}: {active}"
+        assert active[0]["player_name"] == "LeBron James"
+        print(f"  [OK] Injury lookup returns {len(active)} active injury as-of match date, excludes recovered/future/different-sport")
+
+
+def test_injury_margin_adjustment():
+    """Injury margin penalty scales with status and key position."""
+    from src.core.injuries import injury_margin_adjustment, KEY_POSITIONS
+
+    out_qb = [{"player_name": "P. Mahomes", "position": "QB", "status": "out"}]
+    doubtful_qb = [{"player_name": "P. Mahomes", "position": "QB", "status": "doubtful"}]
+    out_nonkey = [{"player_name": "Bench Player", "position": "GK", "status": "out"}]
+
+    adj_out_qb = injury_margin_adjustment(out_qb, "american_football")
+    adj_doubtful_qb = injury_margin_adjustment(doubtful_qb, "american_football")
+    adj_nonkey = injury_margin_adjustment(out_nonkey, "american_football")
+
+    assert adj_out_qb > adj_doubtful_qb > 0, "out should penalize more than doubtful"
+    assert adj_out_qb == 0.8, f"QB out penalty should be 0.8, got {adj_out_qb}"
+    assert adj_nonkey == 0.4, f"Non-key out penalty should be 0.4 (half weight), got {adj_nonkey}"
+    assert "QB" in KEY_POSITIONS["american_football"]
+    print(f"  [OK] Margin penalties: out-QB={adj_out_qb}, doubtful-QB={adj_doubtful_qb}, non-key-out={adj_nonkey}")
+
+
+def test_injury_csv_importer():
+    """CSV importer loads injury records into the database."""
+    import tempfile
+    from src.db.models import PlayerInjury, init_db, get_session
+    from src.core.injuries import load_injuries_from_csv
+
+    csv_content = (
+        "sport,team_name,player_name,position,injury,status,reported_date,expected_return_date,source\n"
+        "basketball,Lakers,LeBron James,SF,ankle,out,2026-02-10,2026-02-18,sample\n"
+        "american_football,Chiefs,Patrick Mahomes,QB,ankle,out,2026-10-14,2026-10-19,sample\n"
+    )
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+        db_path = os.path.join(tmpdir, "injuries.db")
+        csv_path = os.path.join(tmpdir, "injuries.csv")
+        with open(csv_path, "w", encoding="utf-8") as f:
+            f.write(csv_content)
+        init_db(db_path)
+        sess = get_session(db_path)
+        n = load_injuries_from_csv(sess, csv_path)
+        total = sess.query(PlayerInjury).count()
+        sess.close()
+        assert n == 2, f"Expected 2 inserted, got {n}"
+        assert total == 2, f"Expected 2 total rows, got {total}"
+        print(f"  [OK] CSV importer inserted {n} records, {total} total in DB")
+
+
+def test_prediction_cards_hero_cards():
+    """Bet-type hero cards: honest words, max 3 numbers, sr-only text, per-type icons."""
+    from src.core.prediction_cards import (
+        render_bet_type_card_html,
+        render_pair_bars_html,
+        bet_type_icon_svg,
+    )
+
+    item_not_qual = {
+        "type": "double_chance",
+        "bet_label": "Double Chance",
+        "plain_pick": "1X",
+        "qualified": False,
+        "tested_accuracy": 0.58,
+        "sample_size": 58,
+        "odds": None,
+        "reasons": ["Model favours Home or Draw"],
+    }
+    html_out = render_bet_type_card_html(item_not_qual)
+    assert "Not reliable yet" in html_out, "Not-qualified card must say 'Not reliable yet'"
+    assert "Tested accuracy" in html_out and "58.0%" in html_out
+    assert "58 games" in html_out
+    assert html_out.count('class="bet-card-num"') <= 3, "Max 3 numbers visible per card"
+    assert "below the 60 percent bar, not reliable yet" in html_out, "sr-only text equivalent"
+    assert "bet-progress-marker" in html_out, "progress bar with 60% marker"
+    assert "M " in html_out, "double chance ring arc present"
+    assert "Why this pick?" in html_out
+
+    item_qual = dict(item_not_qual, qualified=True)
+    html_qual = render_bet_type_card_html(item_qual)
+    assert "Reliable" in html_qual
+    assert "qualified (60 percent bar met)" in html_qual
+
+    btts_svg = bet_type_icon_svg("btts")
+    assert btts_svg.count("<circle") == 2, "BTTS: two overlapping circles"
+    ou_svg = bet_type_icon_svg("over_under_25")
+    assert "circle" in ou_svg, "O/U: horizontal bar with marker at line"
+    mw_svg = bet_type_icon_svg("match_winner", lit_side="home")
+    assert 'stroke="#4ADE80"' in mw_svg, "match winner: one lit segment"
+    co_svg = bet_type_icon_svg("corners")
+    assert "path" in co_svg, "corners: corner-flag shape"
+    sot_svg = bet_type_icon_svg("shots_on_target")
+    assert sot_svg.count("<circle") >= 3, "shots on target: target (concentric circles)"
+
+    pair_html = render_pair_bars_html([("Home", 3.2), ("Away", 2.1)])
+    assert "pair-bar-row" in pair_html
+    assert "3.2" in pair_html and "2.1" in pair_html
+
+
+def test_brand_consistency_and_placeholders_report():
+    from src.core.business_config import get_missing_business_placeholders, APP_BRAND_NAME
+    missing = get_missing_business_placeholders()
+    assert isinstance(missing, list), "Placeholder report must return a list"
+    assert APP_BRAND_NAME == "OddVault", "Brand must be OddVault (not Oddmark)"
+
+
     tests = [
         ("API Key Loading", test_api_key_loading),
         (".env Gitignored", test_env_gitignored),
@@ -2957,6 +3102,11 @@ def main():
         ("Basketball Today & 36h WAT Window", test_basketball_today_matches_and_wat_window),
         ("Compliance, Consent & Accessibility", test_compliance_privacy_consent_and_accessibility),
         ("Sidebar Nav, Lucide & Settings", test_sidebar_navigation_lucide_and_settings_popup),
+        ("Player Injury Model & Lookup", test_injury_model_and_lookup),
+        ("Injury Margin Adjustment", test_injury_margin_adjustment),
+        ("Injury CSV Importer", test_injury_csv_importer),
+        ("Prediction Cards Hero Cards", test_prediction_cards_hero_cards),
+        ("Brand Consistency & Placeholders", test_brand_consistency_and_placeholders_report),
     ]
     
     passed = 0

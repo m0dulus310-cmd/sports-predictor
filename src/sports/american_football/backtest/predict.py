@@ -17,6 +17,7 @@ from src.db.models import (
     get_session,
     init_db,
 )
+from src.core.injuries import get_team_injuries, injury_margin_adjustment
 
 DEFAULT_NFL_SPREAD_LINE = 2.5
 DEFAULT_NFL_TOTAL_LINE = 44.5
@@ -86,6 +87,7 @@ class AmericanFootballPredictionEngine:
         self,
         home_stats: AmericanFootballTeamGameStats,
         away_stats: AmericanFootballTeamGameStats,
+        match_date: Optional[date] = None,
     ) -> Tuple[float, List[str]]:
         """Estimate Home - Away expected point margin using strictly same-season earlier stats."""
         h_pf = _blend_nfl(home_stats.l3_pts_for, home_stats.l5_pts_for, home_stats.season_pts_for, 22.0)
@@ -119,8 +121,21 @@ class AmericanFootballPredictionEngine:
             elif away_stats.rest_days <= 5 and home_stats.rest_days >= 7:
                 rest_adj += 1.0
 
+        # Injury adjustment: an absent key player weakens the injured team.
+        inj_adj = 0.0
+        home_injuries = []
+        away_injuries = []
+        if match_date is not None:
+            home_injuries = get_team_injuries(self.session, "american_football", home_stats.team_name, match_date)
+            away_injuries = get_team_injuries(self.session, "american_football", away_stats.team_name, match_date)
+            home_injury_adj = injury_margin_adjustment(home_injuries, "american_football")
+            away_injury_adj = injury_margin_adjustment(away_injuries, "american_football")
+            inj_adj = away_injury_adj - home_injury_adj
+
         # NFL home field advantage (~1.8 pts)
-        expected_margin = 1.8 + 0.45 * (h_net - a_net) + yds_adj + to_adj + split_adj + rest_adj
+        expected_margin = (
+            1.8 + 0.45 * (h_net - a_net) + yds_adj + to_adj + split_adj + rest_adj + inj_adj
+        )
 
         reasons = [
             f"Home season record: {home_stats.season_wins}W-{home_stats.season_losses}L (avg {h_pf:.1f} for / {h_pa:.1f} allowed, {h_yds:.0f} yds)",
@@ -128,12 +143,23 @@ class AmericanFootballPredictionEngine:
             f"Turnovers avg — Home: {h_to:.2f}, Away: {a_to:.2f}",
             f"Rest days — Home: {home_stats.rest_days if home_stats.rest_days is not None else 'N/A'}d, Away: {away_stats.rest_days if away_stats.rest_days is not None else 'N/A'}d",
         ]
+        if home_injuries:
+            names = ", ".join(i["player_name"] for i in home_injuries[:3])
+            reasons.append(f"Home injuries — {names} ({len(home_injuries)}): -{injury_margin_adjustment(home_injuries, 'american_football')} pts")
+        if away_injuries:
+            names = ", ".join(i["player_name"] for i in away_injuries[:3])
+            reasons.append(f"Away injuries — {names} ({len(away_injuries)}): +{injury_margin_adjustment(away_injuries, 'american_football')} pts for home")
         return expected_margin, reasons
 
     def predict_game_winner(
-        self, home_stats: AmericanFootballTeamGameStats, away_stats: AmericanFootballTeamGameStats
+        self,
+        home_stats: AmericanFootballTeamGameStats,
+        away_stats: AmericanFootballTeamGameStats,
+        match_date: Optional[date] = None,
     ) -> Dict:
-        expected_margin, reasons = self._estimate_expected_margin(home_stats, away_stats)
+        expected_margin, reasons = self._estimate_expected_margin(
+            home_stats, away_stats, match_date=match_date
+        )
         pick = "H" if expected_margin >= 0 else "A"
         confidence = min(0.75, 0.50 + abs(expected_margin) * 0.025)
         reasons.append(f"Projected margin (Home - Away): {expected_margin:+.1f} pts")
@@ -149,8 +175,11 @@ class AmericanFootballPredictionEngine:
         home_stats: AmericanFootballTeamGameStats,
         away_stats: AmericanFootballTeamGameStats,
         spread_line: float = DEFAULT_NFL_SPREAD_LINE,
+        match_date: Optional[date] = None,
     ) -> Dict:
-        expected_margin, reasons = self._estimate_expected_margin(home_stats, away_stats)
+        expected_margin, reasons = self._estimate_expected_margin(
+            home_stats, away_stats, match_date=match_date
+        )
         home_covers = expected_margin > spread_line
         pick = _format_spread_pick(home_covers, spread_line)
         confidence = min(0.70, 0.50 + abs(expected_margin - spread_line) * 0.02)
@@ -168,6 +197,7 @@ class AmericanFootballPredictionEngine:
         home_stats: AmericanFootballTeamGameStats,
         away_stats: AmericanFootballTeamGameStats,
         total_line: float = DEFAULT_NFL_TOTAL_LINE,
+        match_date: Optional[date] = None,
     ) -> Dict:
         h_pf = _blend_nfl(home_stats.l3_pts_for, home_stats.l5_pts_for, home_stats.season_pts_for, 22.0)
         h_pa = _blend_nfl(home_stats.l3_pts_against, home_stats.l5_pts_against, home_stats.season_pts_against, 22.0)
@@ -197,11 +227,12 @@ class AmericanFootballPredictionEngine:
         away_stats: AmericanFootballTeamGameStats,
         spread_line: float = DEFAULT_NFL_SPREAD_LINE,
         total_line: float = DEFAULT_NFL_TOTAL_LINE,
+        match_date: Optional[date] = None,
     ) -> List[Dict]:
         return [
-            self.predict_game_winner(home_stats, away_stats),
-            self.predict_point_spread(home_stats, away_stats, spread_line=spread_line),
-            self.predict_total_points(home_stats, away_stats, total_line=total_line),
+            self.predict_game_winner(home_stats, away_stats, match_date=match_date),
+            self.predict_point_spread(home_stats, away_stats, spread_line=spread_line, match_date=match_date),
+            self.predict_total_points(home_stats, away_stats, total_line=total_line, match_date=match_date),
         ]
 
     @staticmethod
@@ -348,7 +379,9 @@ class AmericanFootballBacktestEngine:
             for match, hs, as_ in test_games:
                 s_line = match.spread_line if match.spread_line is not None else DEFAULT_NFL_SPREAD_LINE
                 t_line = match.total_line if match.total_line is not None else DEFAULT_NFL_TOTAL_LINE
-                preds = self.predictor.make_all_predictions(hs, as_, spread_line=s_line, total_line=t_line)
+                preds = self.predictor.make_all_predictions(
+                    hs, as_, spread_line=s_line, total_line=t_line, match_date=match.match_date
+                )
                 pred = next((p for p in preds if p["type"] == bt), None)
                 if pred and pred["confidence"] >= 0.55:
                     outcome = self.predictor.evaluate_prediction(pred, match)

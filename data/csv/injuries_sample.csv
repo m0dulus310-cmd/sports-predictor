@@ -1,0 +1,7 @@
+sport,team_name,player_name,position,injury,status,reported_date,expected_return_date,source
+basketball,Los Angeles Lakers,LeBron James,SF,ankle,out,2026-02-10,2026-02-18,sample
+basketball,Los Angeles Lakers,Anthony Davis,PF,foot,questionable,2026-02-19,2026-02-21,sample
+basketball,Boston Celtics,Jayson Tatum,SF,knee,doubtful,2026-03-01,,sample
+american_football,Kansas City Chiefs,Patrick Mahomes,QB,ankle,out,2026-10-14,2026-10-19,sample
+american_football,Baltimore Ravens,Lamar Jackson,QB,knee,out,2026-11-04,2026-11-09,sample
+american_football,San Francisco 49ers,Brock Purdy,QB,shoulder,questionable,2026-11-11,2026-11-16,sample

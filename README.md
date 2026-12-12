@@ -202,7 +202,7 @@ Get-Content logs/daily_refresh.log -Tail 25
 
 ## Roadmap
 
-- [ ] **Player & lineup context:** Factor in key injuries (especially NFL QBs and NBA starters) and rest advantages.
+- [x] **Player & lineup context:** Key injuries (NFL QBs, NBA starters) tracked via `player_injuries` table + CSV importer (`src/core/injuries.py`) and wired into Basketball & NFL expected-margin predictions; rest days already in `Team*GameStats.days_rest` and prediction adjustments.
 - [ ] **Live NBA & NFL odds + current-season feeds:** Integrate upcoming fixtures and pre-game odds across Basketball and NFL just like Football.
 - [ ] **Better probability calibration:** Compare logistic regression / gradient-boosted calibration against rolling heuristics using Brier score.
 - [x] **Daily Top 5 alerts:** Morning & evening Telegram digest for qualified logged picks with duplicate and error guards.

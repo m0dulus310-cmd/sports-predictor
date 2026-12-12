@@ -547,6 +547,36 @@ class AmericanFootballPredictionLog(Base):
         return f"<AmericanFootballPredictionLog {self.bet_type}: {self.pick} ({self.status})>"
 
 
+class PlayerInjury(Base):
+    """Tracks player injuries that can affect a team's upcoming match.
+
+    Kept strictly historical for backtesting: an injury only counts for a match
+    if it was reported on or before the match date and the player had not yet
+    returned (expected_return_date is NULL or on/after the match date).
+    """
+
+    __tablename__ = 'player_injuries'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    sport = Column(String(30), nullable=False, index=True)  # football, basketball, american_football
+    team_name = Column(String(100), nullable=False, index=True)
+    player_name = Column(String(100), nullable=False)
+    position = Column(String(40))  # e.g. QB, PG, ST
+    injury = Column(String(120))   # e.g. hamstring, ACL, concussion
+    status = Column(String(20), nullable=False)  # out, doubtful, questionable
+    reported_date = Column(Date, nullable=False, index=True)
+    expected_return_date = Column(Date)
+    source = Column(String(60))  # e.g. csv, api, manual
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    __table_args__ = (
+        Index('ix_player_injuries_sport_team_date', 'sport', 'team_name', 'reported_date'),
+    )
+
+    def __repr__(self):
+        return f"<PlayerInjury {self.player_name} {self.team_name} {self.sport} {self.status}>"
+
+
 def ensure_schema(engine):
     """Add any new columns to existing SQLite tables without losing data."""
     expected_columns = {

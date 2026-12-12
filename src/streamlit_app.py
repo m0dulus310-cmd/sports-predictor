@@ -124,6 +124,11 @@ from src.core.ui_motion import (
     team_initials,
     time_greeting_wat,
 )
+from src.core.prediction_cards import (
+    render_bet_type_cards_html,
+    render_pair_bars_html,
+    render_expected_total_vs_line_html,
+)
 from src.core.weekly_report import (
     DRIFT_THRESHOLD,
     MIN_FORWARD_SAMPLES_TO_FLAG,
@@ -2432,7 +2437,7 @@ def _badge_html(text: str, tone: str = "neutral") -> str:
 def render_footer():
     st.markdown(
         f"""
-        <footer class="footer-box" role="contentinfo" aria-label="Site disclaimers and legal notice">
+        <footer class="footer-box" role="contentinfo" aria-label="Site disclaimers">
             <div class="footer-brand">{APP_BRAND_NAME} — {APP_TAGLINE}</div>
             <div>
                 <strong>18+ Responsible Gambling &amp; Disclaimer:</strong> Picks are statistical information and opinion only,
@@ -2440,32 +2445,10 @@ def render_footer():
                 Support in Nigeria:
                 <a href="{NLRC_HELP_URL}" target="_blank" rel="noopener noreferrer">National Lottery Regulatory Commission (NLRC)</a>.
             </div>
-            <div class="card-meta" style="margin-top:0.45rem;margin-bottom:0.2rem;">
-                <strong>Privacy &amp; Storage:</strong> {ESSENTIAL_STORAGE_NOTICE}
-            </div>
-            <div class="card-meta" style="margin-bottom:0;">
-                <strong>Operator:</strong> {BUSINESS_DETAILS['legal_name']} ({BUSINESS_DETAILS['trading_name']}) ·
-                {BUSINESS_DETAILS['registered_address']} · Contact: {BUSINESS_DETAILS['contact_email']}
-            </div>
         </footer>
         """,
         unsafe_allow_html=True,
     )
-    f1, f2, f3, f4, f5 = st.columns([1.0, 1.15, 1.0, 1.0, 0.9])
-    with f1:
-        if st.button("View Plans", use_container_width=True, key="footer_plans_btn"):
-            open_plans_popup()
-    with f2:
-        if st.button("Terms & Privacy", use_container_width=True, key="footer_terms_btn"):
-            _trigger_terms_popup("Terms of Use")
-    with f3:
-        if st.button("Cookies & Refunds", use_container_width=True, key="footer_cookie_btn"):
-            _trigger_terms_popup("Cookie Policy")
-    with f4:
-        if st.button("Accessibility", use_container_width=True, key="footer_a11y_btn"):
-            _trigger_terms_popup("Accessibility Statement")
-    with f5:
-        st.button("Admin", use_container_width=True, key="footer_admin_btn", on_click=_nav_to, args=("Admin", "admin"))
 
 
 def _render_floating_token_pill(user_ctx: dict) -> None:
@@ -3489,38 +3472,14 @@ def _render_football_match_detail(db_path: str, league: str, home_team: str, awa
     )
 
     with st.expander("All bet types & reasoning"):
-        for item in enriched:
-            b_html = _badge_html("Reliable", "reliable") if item["qualified"] else _badge_html("Not reliable yet", "neutral")
-            v_html = (
-                _badge_html("Top value", "value")
-                if (allow_val and item["qualified"] and item.get("edge") is not None and item["edge"] >= VALUE_THRESHOLD)
-                else ""
-            )
-            odds_txt = f" · Odds {item['odds']:.2f}" if item["odds"] else ""
-            st.markdown(
-                f"**{item['bet_label']}:** {item['plain_pick']} {b_html}{v_html} — Confidence {item['conf_lbl']}{odds_txt}",
-                unsafe_allow_html=True,
-            )
-            st.caption(f"Tested accuracy: {item['tested_accuracy']:.1%} ({item['sample_size']} games) · Baseline: {item['baseline']:.1%}")
-            for r in item["reasons"]:
-                st.markdown(f"- {r}")
+        st.markdown(render_bet_type_cards_html(enriched), unsafe_allow_html=True)
 
     with st.expander("Team form & stats (last 5 games across all competitions)"):
-        c1, c2 = st.columns(2)
-        with c1:
-            st.markdown(f"**{home_team} (Home)**")
-            st.write(f"Record: {hs.l5_wins}W-{hs.l5_draws}D-{hs.l5_losses}L")
-            st.write(f"Avg goals: {(hs.l5_goals_for or 0):.2f} for / {(hs.l5_goals_against or 0):.2f} against")
-            st.write(f"Avg shots on target: {(hs.l5_shots_on_target_for or 0):.1f}")
-            if getattr(hs, "days_rest", None) is not None:
-                st.write(f"Rest since last match: {hs.days_rest} day(s)")
-        with c2:
-            st.markdown(f"**{away_team} (Away)**")
-            st.write(f"Record: {as_.l5_wins}W-{as_.l5_draws}D-{as_.l5_losses}L")
-            st.write(f"Avg goals: {(as_.l5_goals_for or 0):.2f} for / {(as_.l5_goals_against or 0):.2f} against")
-            st.write(f"Avg shots on target: {(as_.l5_shots_on_target_for or 0):.1f}")
-            if getattr(as_, "days_rest", None) is not None:
-                st.write(f"Rest since last match: {as_.days_rest} day(s)")
+        st.markdown(render_pair_bars_html([
+            (f"{home_team} avg goals for", hs.l5_goals_for),
+            (f"{away_team} avg goals for", as_.l5_goals_for),
+        ]), unsafe_allow_html=True)
+        st.caption(f"Records: {home_team} {hs.l5_wins}W-{hs.l5_draws}D-{hs.l5_losses}L · {away_team} {as_.l5_wins}W-{as_.l5_draws}D-{as_.l5_losses}L")
 
     with st.expander("Head-to-Head"):
         if h2h:
@@ -3614,26 +3573,26 @@ def _render_basketball_match_detail(db_path: str, league: str, home_team: str, a
     )
 
     with st.expander("All bet types & reasoning"):
+        card_items = []
         for p in preds:
             res = results.get(p["type"], {})
-            b_html = _badge_html("Reliable", "reliable") if res.get("qualified") else _badge_html("Not reliable yet", "neutral")
-            st.markdown(
-                f"**{format_bet_type_label(p['type'])}:** {format_plain_english_pick(p['type'], p['pick'], home_team, away_team)} {b_html} — Confidence {format_confidence_label(p['confidence'])}",
-                unsafe_allow_html=True,
-            )
-            for r in p["reasons"]:
-                st.markdown(f"- {r}")
+            card_items.append({
+                "type": p["type"],
+                "bet_label": format_bet_type_label(p["type"]),
+                "plain_pick": format_plain_english_pick(p["type"], p["pick"], home_team, away_team),
+                "qualified": bool(res.get("qualified")),
+                "tested_accuracy": res.get("accuracy"),
+                "sample_size": res.get("total"),
+                "reasons": p.get("reasons") or [],
+            })
+        st.markdown(render_bet_type_cards_html(card_items), unsafe_allow_html=True)
 
     with st.expander("Team form & box score averages (Last 5 games)"):
-        c1, c2 = st.columns(2)
-        with c1:
-            st.markdown(f"**{home_team}**")
-            st.write(f"Record: {hs.l5_wins}W-{hs.l5_losses}L | PTS: {hs.l5_pts_for or 0:.1f} for / {hs.l5_pts_against or 0:.1f} against")
-            st.write(f"FG%: {(hs.l5_fg_pct or 0):.1%} | 3P%: {(hs.l5_3p_pct or 0):.1%}")
-        with c2:
-            st.markdown(f"**{away_team}**")
-            st.write(f"Record: {as_.l5_wins}W-{as_.l5_losses}L | PTS: {as_.l5_pts_for or 0:.1f} for / {as_.l5_pts_against or 0:.1f} against")
-            st.write(f"FG%: {(as_.l5_fg_pct or 0):.1%} | 3P%: {(as_.l5_3p_pct or 0):.1%}")
+        st.markdown(render_pair_bars_html([
+            (f"{home_team} avg pts for", hs.l5_pts_for),
+            (f"{away_team} avg pts for", as_.l5_pts_for),
+        ]), unsafe_allow_html=True)
+        st.caption(f"Records: {home_team} {hs.l5_wins}W-{hs.l5_losses}L · {away_team} {as_.l5_wins}W-{as_.l5_losses}L")
 
 
     if unlock.get("charged"):
@@ -3718,26 +3677,26 @@ def _render_nfl_match_detail(db_path: str, league: str, home_team: str, away_tea
     )
 
     with st.expander("All bet types & reasoning"):
+        card_items = []
         for p in preds:
             res = results.get(p["type"], {})
-            b_html = _badge_html("Reliable", "reliable") if res.get("qualified") else _badge_html("Not reliable yet", "neutral")
-            st.markdown(
-                f"**{format_bet_type_label(p['type'])}:** {format_plain_english_pick(p['type'], p['pick'], home_team, away_team)} {b_html} — Confidence {format_confidence_label(p['confidence'])}",
-                unsafe_allow_html=True,
-            )
-            for r in p["reasons"]:
-                st.markdown(f"- {r}")
+            card_items.append({
+                "type": p["type"],
+                "bet_label": format_bet_type_label(p["type"]),
+                "plain_pick": format_plain_english_pick(p["type"], p["pick"], home_team, away_team),
+                "qualified": bool(res.get("qualified")),
+                "tested_accuracy": res.get("accuracy"),
+                "sample_size": res.get("total"),
+                "reasons": p.get("reasons") or [],
+            })
+        st.markdown(render_bet_type_cards_html(card_items), unsafe_allow_html=True)
 
     with st.expander("Team stats (Same season, prior games only)"):
-        c1, c2 = st.columns(2)
-        with c1:
-            st.markdown(f"**{home_team}**")
-            st.write(f"Season: {hs.season_wins}W-{hs.season_losses}L | L3 PTS: {hs.l3_pts_for or 0:.1f} for / {hs.l3_pts_against or 0:.1f} against")
-            st.write(f"L5 Total Yards: {hs.l5_total_yards or 0:.0f}")
-        with c2:
-            st.markdown(f"**{away_team}**")
-            st.write(f"Season: {as_.season_wins}W-{as_.season_losses}L | L3 PTS: {as_.l3_pts_for or 0:.1f} for / {as_.l3_pts_against or 0:.1f} against")
-            st.write(f"L5 Total Yards: {as_.l5_total_yards or 0:.0f}")
+        st.markdown(render_pair_bars_html([
+            (f"{home_team} L3 pts for", hs.l3_pts_for),
+            (f"{away_team} L3 pts for", as_.l3_pts_for),
+        ]), unsafe_allow_html=True)
+        st.caption(f"Seasons: {home_team} {hs.season_wins}W-{hs.season_losses}L · {away_team} {as_.season_wins}W-{as_.season_losses}L")
 
     if unlock.get("charged"):
         st.rerun(scope="app")
@@ -4876,8 +4835,35 @@ def render_admin_page():
 # ============================================================
 # MAIN
 # ============================================================
+EXTRA_CSS = """
+/* Bet-type hero cards & paired bar visuals (redesigned match results) */
+.bet-card { display:flex; gap:0.5rem; align-items:flex-start; background-color:#0E1512; border:1px solid #1F3329; border-radius:12px; padding:0.6rem; margin-bottom:0.5rem; }
+.bet-card-icon { flex-shrink:0; }
+.bet-card-body { flex:1; min-width:0; }
+.bet-card-title { font-weight:700; color:#F1F5F2; margin-bottom:0.15rem; }
+.bet-card-badge { margin-bottom:0.2rem; }
+.bet-card-num { color:#C9D6D0; font-size:0.85rem; margin-bottom:0.15rem; }
+.bet-progress-track { position:relative; height:6px; background-color:#1F3329; border-radius:3px; margin:0.3rem 0; overflow:hidden; }
+.bet-progress-fill { height:100%; border-radius:3px; }
+.bet-progress-marker { position:absolute; top:0; bottom:0; width:2px; background-color:#C9D6D0; }
+.bet-card-why summary { cursor:pointer; color:#8FA39A; font-size:0.85rem; }
+.bet-card-why-list { margin:0.3rem 0 0 1rem; }
+.pair-bars { margin-top:0.25rem; }
+.pair-bar-row { display:flex; align-items:center; gap:0.4rem; margin-bottom:0.25rem; }
+.pair-bar-label { color:#C9D6D0; font-size:0.85rem; min-width:6rem; }
+.pair-bar-track { flex:1; height:8px; background-color:#1F3329; border-radius:4px; overflow:hidden; }
+.pair-bar-fill { height:100%; background-color:#4ADE80; }
+.pair-bar-value { color:#F1F5F2; font-size:0.85rem; min-width:3rem; text-align:right; }
+.expected-total-wrap { margin-top:0.5rem; }
+.expected-total-num { font-size:1.6rem; font-weight:700; color:#F1F5F2; }
+.expected-total-vs { color:#8FA39A; font-size:0.85rem; }
+.sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
+"""
+
+
 def main():
     _invalidate_user_plan_cache()
+    st.markdown(f"<style>{EXTRA_CSS}</style>", unsafe_allow_html=True)
     db_path = get_db_path()
     _ensure_app_db_initialized(db_path)
 

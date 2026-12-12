@@ -17,6 +17,7 @@ from src.db.models import (
     get_session,
     init_db,
 )
+from src.core.injuries import get_team_injuries, injury_margin_adjustment
 
 DEFAULT_SPREAD_LINE = 3.5
 DEFAULT_TOTAL_LINE = 224.5
@@ -73,9 +74,12 @@ class BasketballPredictionEngine:
         )
 
     def _estimate_expected_margin(
-        self, home_stats: BasketballTeamGameStats, away_stats: BasketballTeamGameStats
+        self,
+        home_stats: BasketballTeamGameStats,
+        away_stats: BasketballTeamGameStats,
+        match_date: Optional[date] = None,
     ) -> Tuple[float, List[str]]:
-        """Estimate Home - Away expected point margin using only prior stats + rest."""
+        """Estimate Home - Away expected point margin using only prior stats + rest + injuries."""
         h_diff_l5 = (home_stats.l5_pts_for or 0) - (home_stats.l5_pts_against or 0)
         h_diff_l10 = (home_stats.l10_pts_for or 0) - (home_stats.l10_pts_against or 0)
         a_diff_l5 = (away_stats.l5_pts_for or 0) - (away_stats.l5_pts_against or 0)
@@ -105,14 +109,37 @@ class BasketballPredictionEngine:
         elif a_rest is not None and a_rest <= 1 and (h_rest is None or h_rest >= 2):
             rest_adj += 2.0
 
+        # Injury adjustment: an absent key player weakens the injured team.
+        inj_adj = 0.0
+        if match_date is not None:
+            home_injuries = get_team_injuries(self.session, "basketball", home_stats.team_name, match_date)
+            away_injuries = get_team_injuries(self.session, "basketball", away_stats.team_name, match_date)
+            home_injury_adj = injury_margin_adjustment(home_injuries, "basketball")
+            away_injury_adj = injury_margin_adjustment(away_injuries, "basketball")
+            # margin = home - away, so away injuries help home, home injuries hurt home
+            inj_adj = away_injury_adj - home_injury_adj
+        else:
+            home_injuries = []
+            away_injuries = []
+
         # NBA home court advantage (~2.5 pts)
-        expected_margin = 2.5 + 0.55 * (h_net - a_net) + split_adj + box_adj + rest_adj
+        expected_margin = 2.5 + 0.55 * (h_net - a_net) + split_adj + box_adj + rest_adj + inj_adj
 
         reasons = [
             f"Home L5: {home_stats.l5_wins}W-{home_stats.l5_losses}L (avg net {h_diff_l5:+.1f} pts) | Home record (L10): {home_stats.home_l10_wins}W-{home_stats.home_l10_losses}L",
             f"Away L5: {away_stats.l5_wins}W-{away_stats.l5_losses}L (avg net {a_diff_l5:+.1f} pts) | Away record (L10): {away_stats.away_l10_wins}W-{away_stats.away_l10_losses}L",
             f"Rest days — Home: {h_rest if h_rest is not None else 'N/A'}d, Away: {a_rest if a_rest is not None else 'N/A'}d",
         ]
+        if home_injuries:
+            names = ", ".join(i["player_name"] for i in home_injuries[:3])
+            reasons.append(
+                f"Home injuries — {names} ({len(home_injuries)}): -{home_injury_adj} pts"
+            )
+        if away_injuries:
+            names = ", ".join(i["player_name"] for i in away_injuries[:3])
+            reasons.append(
+                f"Away injuries — {names} ({len(away_injuries)}): +{away_injury_adj} pts for home"
+            )
         if home_stats.l5_fg_pct is not None and away_stats.l5_fg_pct is not None:
             reasons.append(
                 f"L5 FG% — Home: {home_stats.l5_fg_pct:.1%}, Away: {away_stats.l5_fg_pct:.1%}"
@@ -125,10 +152,15 @@ class BasketballPredictionEngine:
         return expected_margin, reasons
 
     def predict_game_winner(
-        self, home_stats: BasketballTeamGameStats, away_stats: BasketballTeamGameStats
+        self,
+        home_stats: BasketballTeamGameStats,
+        away_stats: BasketballTeamGameStats,
+        match_date: Optional[date] = None,
     ) -> Dict:
         """Predict game winner (H or A — no draws)."""
-        expected_margin, reasons = self._estimate_expected_margin(home_stats, away_stats)
+        expected_margin, reasons = self._estimate_expected_margin(
+            home_stats, away_stats, match_date=match_date
+        )
         pick = "H" if expected_margin >= 0 else "A"
         confidence = min(0.78, 0.50 + abs(expected_margin) * 0.025)
         reasons.append(f"Projected margin (Home - Away): {expected_margin:+.1f} pts")
@@ -144,9 +176,12 @@ class BasketballPredictionEngine:
         home_stats: BasketballTeamGameStats,
         away_stats: BasketballTeamGameStats,
         spread_line: float = DEFAULT_SPREAD_LINE,
+        match_date: Optional[date] = None,
     ) -> Dict:
         """Predict point spread: Home winning by more than spread_line vs Away covering."""
-        expected_margin, reasons = self._estimate_expected_margin(home_stats, away_stats)
+        expected_margin, reasons = self._estimate_expected_margin(
+            home_stats, away_stats, match_date=match_date
+        )
         if expected_margin > spread_line:
             pick = f"Home -{spread_line}"
         else:
@@ -165,6 +200,7 @@ class BasketballPredictionEngine:
         home_stats: BasketballTeamGameStats,
         away_stats: BasketballTeamGameStats,
         total_line: float = DEFAULT_TOTAL_LINE,
+        match_date: Optional[date] = None,
     ) -> Dict:
         """Predict total combined points Over or Under total_line."""
         h_pf = _blend(home_stats.l5_pts_for, home_stats.l10_pts_for, 112.0)
@@ -204,11 +240,12 @@ class BasketballPredictionEngine:
         away_stats: BasketballTeamGameStats,
         spread_line: float = DEFAULT_SPREAD_LINE,
         total_line: float = DEFAULT_TOTAL_LINE,
+        match_date: Optional[date] = None,
     ) -> List[Dict]:
         return [
-            self.predict_game_winner(home_stats, away_stats),
-            self.predict_point_spread(home_stats, away_stats, spread_line=spread_line),
-            self.predict_total_points(home_stats, away_stats, total_line=total_line),
+            self.predict_game_winner(home_stats, away_stats, match_date=match_date),
+            self.predict_point_spread(home_stats, away_stats, spread_line=spread_line, match_date=match_date),
+            self.predict_total_points(home_stats, away_stats, total_line=total_line, match_date=match_date),
         ]
 
     @staticmethod
@@ -341,7 +378,7 @@ class BasketballBacktestEngine:
             total = 0
             for match, hs, as_ in test_games:
                 preds = self.predictor.make_all_predictions(
-                    hs, as_, spread_line=spread_line, total_line=total_line
+                    hs, as_, spread_line=spread_line, total_line=total_line, match_date=match.match_date
                 )
                 pred = next((p for p in preds if p["type"] == bt), None)
                 if pred and pred["confidence"] >= 0.55:
