@@ -1,8 +1,9 @@
 """OddVault — Honest picks. Tested accuracy. (Mobile-First Web App: Picks, Match, Results, About)."""
 
 import base64
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 import functools
+import html
 import json
 import logging
 import os
@@ -62,6 +63,13 @@ from src.core.legal_texts import (
 )
 from src.core.json_safe import restore_chart_dates, to_json_safe
 from src.core.lucide_icons import lucide_svg
+from src.core.match_row_ui import (
+    MATCH_POPUP_CSS,
+    build_match_uid,
+    build_teams_match_uid,
+    parse_match_uid,
+    render_clickable_match_row_html,
+)
 from src.core.nav_sidebar import (
     NAV_KEYBOARD_JS_HTML,
     SIDEBAR_NAV_CSS,
@@ -2127,6 +2135,228 @@ def open_past_meetings_popup(db_path, home_team, away_team):
         st.rerun()
 
 
+def open_match_popup(match_uid: str) -> None:
+    if not match_uid:
+        return
+    st.session_state["active_match_popup"] = str(match_uid)
+    try:
+        st.query_params["match"] = str(match_uid)
+    except Exception:
+        pass
+
+
+def close_match_popup() -> None:
+    st.session_state.pop("active_match_popup", None)
+    try:
+        if "match" in st.query_params:
+            del st.query_params["match"]
+    except Exception:
+        pass
+    st.session_state["_restore_match_focus"] = True
+
+
+def _toggle_bookmark_match(match_uid: str) -> None:
+    bm = st.session_state.setdefault("bookmarked_matches", [])
+    if match_uid in bm:
+        bm.remove(match_uid)
+    else:
+        bm.append(match_uid)
+
+
+def _load_match_popup_payload(match_uid: str, db_path: str) -> Optional[dict]:
+    parsed = parse_match_uid(match_uid)
+    if not parsed:
+        return None
+    session = get_session(db_path)
+    try:
+        if parsed["kind"] == "id":
+            sp = parsed["sport"]
+            mid = parsed["match_id"]
+            if sp == "Football":
+                m = session.query(Match).filter(Match.id == mid).first()
+            elif sp == "Basketball":
+                m = session.query(BasketballMatch).filter(BasketballMatch.id == mid).first()
+            elif sp == "Ice Hockey":
+                m = session.query(IceHockeyMatch).filter(IceHockeyMatch.id == mid).first()
+            else:
+                m = session.query(AmericanFootballMatch).filter(AmericanFootballMatch.id == mid).first()
+            if not m:
+                return None
+            return {
+                "uid": match_uid,
+                "sport": sp,
+                "match_id": m.id,
+                "league": m.league,
+                "date": str(m.match_date),
+                "kickoff_wat": getattr(m, "match_time", None) or "TBD",
+                "home_team": m.home_team,
+                "away_team": m.away_team,
+                "home_score": getattr(m, "home_score", None),
+                "away_score": getattr(m, "away_score", None),
+                "status": getattr(m, "fixture_status", None) or ("FT" if getattr(m, "home_score", None) is not None else "NS"),
+                "home_odds": getattr(m, "home_odds", None),
+                "draw_odds": getattr(m, "draw_odds", None),
+                "away_odds": getattr(m, "away_odds", None),
+            }
+        return {
+            "uid": match_uid,
+            "sport": parsed["sport"],
+            "match_id": None,
+            "league": parsed["league"],
+            "date": "",
+            "kickoff_wat": "",
+            "home_team": parsed["home_team"],
+            "away_team": parsed["away_team"],
+            "home_score": None,
+            "away_score": None,
+            "status": "Preview",
+            "home_odds": None,
+            "draw_odds": None,
+            "away_odds": None,
+        }
+    finally:
+        session.close()
+
+
+@st.dialog("Match Details", width="large", dismissible=True)
+def open_match_detail_popup(match_uid: str):
+    """Large desktop popup / full-screen mobile sheet with remembered tabs."""
+    top_c1, top_c2 = st.columns([4, 1])
+    with top_c2:
+        if st.button("← Back", key="match_popup_close_btn", use_container_width=True):
+            close_match_popup()
+            st.rerun()
+
+    skel_slot = st.empty()
+    if st.session_state.get("_match_popup_loading") == match_uid:
+        skel_slot.markdown(render_skeleton_cards_html(1), unsafe_allow_html=True)
+        st.session_state.pop("_match_popup_loading", None)
+
+    db_path = get_db_path()
+    payload = _load_match_popup_payload(match_uid, db_path)
+    skel_slot.empty()
+
+    if not payload:
+        st.warning("That match could not be found in the current database.")
+        return
+
+    with top_c1:
+        st.markdown(f"### {payload['home_team']} vs {payload['away_team']}")
+        score_part = f" · Score: **{payload['home_score']} - {payload['away_score']}**" if payload.get("home_score") is not None else ""
+        st.caption(f"{payload['sport']} · {payload['league']} · {payload['date']} {payload['kickoff_wat']}{score_part}")
+
+    user_ctx = get_current_user_plan()
+    user_plan = user_ctx["plan"]
+
+    # Verdict / main prediction card always visible at top without scrolling
+    bm_list = st.session_state.setdefault("bookmarked_matches", [])
+    is_bm = match_uid in bm_list
+    v_col1, v_col2 = st.columns([3.5, 1])
+    with v_col1:
+        st.markdown(
+            f'<div class="card card-featured" style="padding:0.75rem 1rem; margin-bottom:0.65rem;">'
+            f'<div class="card-meta">Match Verdict</div>'
+            f'<div><strong>{html.escape(payload["home_team"])} vs {html.escape(payload["away_team"])}</strong> · Status: {html.escape(str(payload["status"]))}</div>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+    with v_col2:
+        if st.button("★ Saved" if is_bm else "☆ Bookmark", key="popup_bm_btn", use_container_width=True):
+            _toggle_bookmark_match(match_uid)
+            st.rerun()
+
+    tab_choices = ["Prediction", "Form", "Past meetings", "Stats"]
+    has_odds = any(payload.get(k) is not None for k in ("home_odds", "draw_odds", "away_odds"))
+    if has_odds:
+        tab_choices.append("Odds")
+
+    if st.session_state.get("match_popup_tab") not in tab_choices:
+        st.session_state["match_popup_tab"] = "Prediction"
+
+    active_tab = st.radio(
+        "Match sections",
+        tab_choices,
+        horizontal=True,
+        key="match_popup_tab",
+        label_visibility="collapsed",
+    )
+
+    if active_tab == "Prediction":
+        if not user_ctx["logged_in"] and payload["sport"] != "Football":
+            _render_signin_gate_card("view full match predictions", key_suffix="popup_pred_gate")
+        else:
+            if payload["sport"] == "Football":
+                _render_football_match_detail(db_path, payload["league"], payload["home_team"], payload["away_team"])
+            elif payload["sport"] == "Basketball":
+                _render_basketball_match_detail(db_path, payload["league"], payload["home_team"], payload["away_team"])
+            elif payload["sport"] == "Ice Hockey":
+                _render_ice_hockey_match_detail(db_path, payload["league"], payload["home_team"], payload["away_team"])
+            else:
+                _render_nfl_match_detail(db_path, payload["league"], payload["home_team"], payload["away_team"])
+    elif active_tab == "Form":
+        st.markdown(f"**{payload['home_team']} vs {payload['away_team']} — Recent Form**")
+        if payload["sport"] == "Football":
+            hs = get_team_stats_before_match(payload["home_team"], datetime.now().date(), db_path=db_path)
+            as_ = get_team_stats_before_match(payload["away_team"], datetime.now().date(), db_path=db_path)
+            if hs and as_:
+                st.write(f"- **{payload['home_team']}** (last 5): {hs.get('form_last_5', 'N/A')} · {hs.get('days_rest', 'N/A')} rest day(s)")
+                st.write(f"- **{payload['away_team']}** (last 5): {as_.get('form_last_5', 'N/A')} · {as_.get('days_rest', 'N/A')} rest day(s)")
+            else:
+                st.info("Not enough recent matches saved yet for form.")
+        else:
+            st.info(f"Recent form summary is shown inside the Prediction view for {payload['sport']}.")
+    elif active_tab == "Past meetings":
+        from src.core.past_meetings import get_past_meetings_summary
+        pm = get_past_meetings_summary(db_path, payload["home_team"], payload["away_team"], sport=payload["sport"])
+        if not pm or not pm.get("meetings"):
+            st.info("No past meetings between these two sides are saved yet.")
+        else:
+            st.write(
+                f"Last {len(pm['meetings'])} meetings: "
+                f"**{payload['home_team']}** {pm.get('home_wins', 0)}W · "
+                f"Draws {pm.get('draws', 0)} · "
+                f"**{payload['away_team']}** {pm.get('away_wins', 0)}W"
+            )
+            for m in pm["meetings"][:10]:
+                h_n = m.get("home_team", payload["home_team"])
+                a_n = m.get("away_team", payload["away_team"])
+                sub_uid = build_teams_match_uid(payload["sport"], payload["league"], h_n, a_n)
+                st.markdown(
+                    render_clickable_match_row_html(
+                        match_uid=sub_uid,
+                        home_team=h_n,
+                        away_team=a_n,
+                        meta_line=f"{m.get('date', '')} · {m.get('league', payload['league'])}",
+                        center_pill=f"{m.get('home_score', '-')} - {m.get('away_score', '-')}",
+                        show_actions=False,
+                    ),
+                    unsafe_allow_html=True,
+                )
+    elif active_tab == "Stats":
+        if payload["sport"] == "Football":
+            hs = get_team_stats_before_match(payload["home_team"], datetime.now().date(), db_path=db_path)
+            as_ = get_team_stats_before_match(payload["away_team"], datetime.now().date(), db_path=db_path)
+            if hs and as_:
+                st.markdown(render_pair_bars_html([
+                    (f"{payload['home_team']} goals/game", hs.get("goals_scored_avg")),
+                    (f"{payload['away_team']} goals/game", as_.get("goals_scored_avg")),
+                    (f"{payload['home_team']} conceded/game", hs.get("goals_conceded_avg")),
+                    (f"{payload['away_team']} conceded/game", as_.get("goals_conceded_avg")),
+                ]), unsafe_allow_html=True)
+            else:
+                st.info("Not enough stats saved yet.")
+        else:
+            st.info(f"Detailed stats are shown in the Prediction tab for {payload['sport']}.")
+    elif active_tab == "Odds":
+        if has_odds:
+            o1, o2, o3 = st.columns(3)
+            o1.metric("Home odds", f"{payload['home_odds']:.2f}" if payload.get("home_odds") else "N/A")
+            o2.metric("Draw odds", f"{payload['draw_odds']:.2f}" if payload.get("draw_odds") else "N/A")
+            o3.metric("Away odds", f"{payload['away_odds']:.2f}" if payload.get("away_odds") else "N/A")
+        else:
+            st.info("Bookmaker odds are not saved for this match.")
+
+
 @st.dialog("Terms, Privacy & Legal Info", width="large", dismissible=True)
 def open_terms_popup():
     """Focused 8-document Legal, Privacy, Cookie, Refund, Responsible Gambling, Accessibility & Contact popup."""
@@ -2691,11 +2921,20 @@ def render_top_nav() -> str:
     elif qp and alias.get(str(qp).strip().lower()) in all_valid:
         st.session_state["active_page"] = alias[str(qp).strip().lower()]
 
+    qp_match = st.query_params.get("match", "")
+    if isinstance(qp_match, list):
+        qp_match = qp_match[0] if qp_match else ""
+    if qp_match and st.session_state.get("active_match_popup") != str(qp_match):
+        st.session_state["active_match_popup"] = str(qp_match)
+        st.session_state["_match_popup_loading"] = str(qp_match)
+
     user_ctx = get_current_user_plan()
     if st.session_state.pop("_open_plans_requested", False):
         open_plans_popup()
     if st.session_state.pop("_open_settings_requested", False):
         open_settings_popup()
+    if st.session_state.get("active_match_popup"):
+        open_match_detail_popup(st.session_state["active_match_popup"])
 
     # Apply server/session Appearance preferences cleanly via CSS rules
     rm_on = bool(
@@ -2772,6 +3011,21 @@ def render_top_nav() -> str:
                     st.logout()
         st.button("More", key="nav_bridge_More", on_click=_toggle_more_drawer, args=(None,))
         st.button("Close More", key="nav_bridge_MoreClose", on_click=_toggle_more_drawer, args=(False,))
+        st.text_input("Match UID", key="ov_match_uid_bridge", label_visibility="collapsed")
+        if st.button("Open Match Popup", key="nav_bridge_MatchOpen"):
+            uid_val = st.session_state.get("ov_match_uid_bridge", "").strip()
+            if uid_val:
+                st.session_state["_match_popup_loading"] = uid_val
+                open_match_popup(uid_val)
+                st.rerun()
+        if st.button("Bookmark Match", key="nav_bridge_MatchBookmark"):
+            uid_val = st.session_state.get("ov_match_uid_bridge", "").strip()
+            if uid_val:
+                _toggle_bookmark_match(uid_val)
+                st.rerun()
+        if st.button("Close Match Popup", key="nav_bridge_MatchClose"):
+            close_match_popup()
+            st.rerun()
 
     pill_slot = st.empty()
     with pill_slot.container():
@@ -3277,39 +3531,25 @@ def _render_today_section(db_path: str, sport: str, user_plan: str = "free"):
                     })
                 chips_html = render_market_chips_html(pred_chips)
                 featured_cls = "card-featured" if c.get("is_recommended") else ""
-
-                col_info, col_btn = st.columns([3.3, 1])
-                with col_info:
-                    st.markdown(
-                        f"""
-                        <div class="card {featured_cls} {enter_cls}" style="--stagger-i:{min(base_idx + g_idx, 3)};">
-                            <div class="card-meta">{c['league']} · {c['date']} · {c['kickoff_wat']}</div>
-                            <div class="match-row-head">
-                                <div class="match-team-side">{h_avatar}<span class="match-team-name">{c['home_team']}</span></div>
-                                <div class="match-center-score">{center_pill}</div>
-                                <div class="match-team-side match-team-away"><span class="match-team-name">{c['away_team']}</span>{a_avatar}</div>
-                            </div>
-                            {progress_html}
-                            <div>{badge_html}{val_badge_html}</div>
-                            {"<div class='card-meta' style='margin-top:0.4rem;'>" + best_txt + "</div>" if best_txt else ""}
-                            {chips_html}
-                        </div>
-                        """,
-                        unsafe_allow_html=True,
-                    )
-                with col_btn:
-                    is_open = selected_id == (sport, c["match_id"])
-                    lbl = "Hide" if is_open else "Open"
-                    st.button(
-                        lbl,
-                        key=f"open_{sport}_{c['match_id']}",
-                        use_container_width=True,
-                        on_click=_toggle_today_match,
-                        args=(sport, c["match_id"]),
-                    )
-
-                if selected_id == (sport, c["match_id"]):
-                    _render_match_detail_panel(c, user_plan=user_plan)
+                m_uid = build_match_uid(sport, c["match_id"])
+                bm_list = st.session_state.get("bookmarked_matches", [])
+                row_html = render_clickable_match_row_html(
+                    match_uid=m_uid,
+                    home_team=c["home_team"],
+                    away_team=c["away_team"],
+                    meta_line=f"{c['league']} · {c['date']} · {c['kickoff_wat']}",
+                    center_pill=center_pill,
+                    badges_html=f"{badge_html}{val_badge_html}",
+                    sub_line=best_txt,
+                    extra_html=f"{progress_html}{chips_html}",
+                    h_avatar_html=h_avatar,
+                    a_avatar_html=a_avatar,
+                    is_featured=bool(featured_cls),
+                    is_bookmarked=(m_uid in bm_list),
+                    show_actions=True,
+                    aria_when=f"{c['date']} {c['kickoff_wat']}",
+                )
+                st.markdown(row_html, unsafe_allow_html=True)
 
     if not view["recommended"] and view["other"] and view.get("recommended_empty_reason"):
         st.info(view["recommended_empty_reason"])
@@ -3409,20 +3649,29 @@ def _render_top5_cards(db_path: str, sport: str, user_plan: str = "free"):
         feat_cls = "card-featured" if (is_top_val or idx == 1) else ""
         h_av = render_initials_circle_html(team_initials(home_t), variant="team", size=28)
         a_av = render_initials_circle_html(team_initials(away_t), variant="team", size=28)
-
-        st.markdown(
-            f"""
-            <div class="card {feat_cls} {enter_cls}" style="--stagger-i:{min(idx - 1, 3)};">
-                <div class="card-meta">{idx}. {pick.get('league', sport)} · {pick['date']} {pick.get('time') or ''}</div>
-                <div class="card-title" style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">{h_av}<span>{home_t} vs {away_t}</span>{a_av}</div>
-                <div class="pick-line">{plain_pick} {rel_badge}{val_badge}</div>
-                <div class="card-meta">Confidence: <strong>{conf_lbl}</strong> · {odds_txt}</div>
-                {ring_html}
-                {chips_html}
-            </div>
-            """,
-            unsafe_allow_html=True,
+        pick_uid = (
+            build_match_uid(sport, pick["match_id"])
+            if pick.get("match_id")
+            else build_teams_match_uid(sport, pick.get("league", sport), home_t, away_t)
         )
+        bm_list = st.session_state.get("bookmarked_matches", [])
+        pick_row_html = render_clickable_match_row_html(
+            match_uid=pick_uid,
+            home_team=home_t,
+            away_team=away_t,
+            meta_line=f"{idx}. {pick.get('league', sport)} · {pick['date']} {pick.get('time') or ''}",
+            center_pill=f"{pick['odds']:.2f}" if pick.get("odds") else "VS",
+            badges_html=f"{rel_badge}{val_badge}",
+            sub_line=f"{plain_pick} · Confidence: {conf_lbl}",
+            extra_html=f"{ring_html}{chips_html}",
+            h_avatar_html=h_av,
+            a_avatar_html=a_av,
+            is_featured=bool(feat_cls),
+            is_bookmarked=(pick_uid in bm_list),
+            show_actions=True,
+            aria_when=f"{pick['date']} {pick.get('time') or ''}",
+        )
+        st.markdown(pick_row_html, unsafe_allow_html=True)
         with st.expander("Why this pick?"):
             st.markdown(
                 f"- **Tested accuracy:** {pick['tested_accuracy']:.1%} ({pick['sample_size']} historical games)",
@@ -4283,19 +4532,20 @@ def _results_dashboard_fragment():
             )
             odds_s = f"@ {h['odds']:.2f}" if h.get("odds") else "No odds"
             pnl_s = f" · {h['profit']:+.2f}u" if h.get("profit") is not None else ""
+            h_home = teams_sp[0] if len(teams_sp) == 2 else h["match"]
+            h_away = teams_sp[1] if len(teams_sp) == 2 else ""
+            h_uid = build_teams_match_uid(h.get("sport", "Football"), h.get("league", "Premier League"), h_home, h_away)
             st.markdown(
-                f"""
-                <div class="history-row">
-                    <div class="history-main">
-                        <div class="history-match">{h['match']}</div>
-                        <div class="history-sub">{h['date']} · {plain_p} ({format_bet_type_label(h['bet_type'])})</div>
-                    </div>
-                    <div class="history-right">
-                        <span class="history-odds">{odds_s}{pnl_s}</span>
-                        {chip}
-                    </div>
-                </div>
-                """,
+                render_clickable_match_row_html(
+                    match_uid=h_uid,
+                    home_team=h_home,
+                    away_team=h_away or "Away",
+                    meta_line=f"{h['date']} · {plain_p} ({format_bet_type_label(h['bet_type'])})",
+                    center_pill=f"{odds_s}{pnl_s}",
+                    badges_html=chip,
+                    show_actions=False,
+                    aria_when=str(h.get("date", "")),
+                ),
                 unsafe_allow_html=True,
             )
     else:
@@ -4737,19 +4987,21 @@ def _dashboard_workspace_fragment():
             r_badge = _badge_html(rp["result_label"], rp["result_tone"])
             cost_lbl = f"{rp['tokens_spent']} token" if rp["tokens_spent"] else "0 tokens"
             pick_sub = f"{rp['pick_label']} · " if rp.get("pick_label") else ""
+            u_teams = str(rp["match_label"]).split(" vs ", 1)
+            u_home = u_teams[0] if len(u_teams) == 2 else rp["match_label"]
+            u_away = u_teams[1] if len(u_teams) == 2 else "Away"
+            u_uid = build_teams_match_uid(rp["sport"], rp.get("league", ""), u_home, u_away)
             st.markdown(
-                f"""
-                <div class="history-row">
-                    <div class="history-main">
-                        <div class="history-match">{rp['match_label']}</div>
-                        <div class="history-sub">{rp.get('match_date', '')} · {rp['sport']} · {pick_sub}Spent: {cost_lbl}</div>
-                    </div>
-                    <div class="history-right">
-                        <span class="history-odds">{rp['score_txt']}</span>
-                        {r_badge}
-                    </div>
-                </div>
-                """,
+                render_clickable_match_row_html(
+                    match_uid=u_uid,
+                    home_team=u_home,
+                    away_team=u_away,
+                    meta_line=f"{rp.get('match_date', '')} · {rp['sport']} · {pick_sub}Spent: {cost_lbl}",
+                    center_pill=rp["score_txt"],
+                    badges_html=r_badge,
+                    show_actions=False,
+                    aria_when=str(rp.get("match_date", "")),
+                ),
                 unsafe_allow_html=True,
             )
     else:
@@ -5458,6 +5710,7 @@ def render_admin_page():
 # MAIN
 # ============================================================
 EXTRA_CSS = """
+""" + MATCH_POPUP_CSS + """
 /* Bet-type hero cards & paired bar visuals (redesigned match results) */
 .bet-card { display:flex; gap:0.5rem; align-items:flex-start; background-color:#0E1512; border:1px solid #1F3329; border-radius:12px; padding:0.6rem; margin-bottom:0.5rem; }
 .bet-card-icon { flex-shrink:0; }

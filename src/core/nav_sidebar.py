@@ -697,12 +697,72 @@ NAV_KEYBOARD_JS_HTML = """
                 }
                 return false;
             };
+            const setBridgeInput = (stKey, val) => {
+                const inp = doc.querySelector('.st-key-' + stKey + ' input');
+                if (!inp) return false;
+                const setter = Object.getOwnPropertyDescriptor(window.parent.HTMLInputElement.prototype, 'value').set;
+                setter.call(inp, val);
+                inp.dispatchEvent(new Event('input', { bubbles: true }));
+                inp.dispatchEvent(new Event('change', { bubbles: true }));
+                return true;
+            };
             doc.addEventListener('click', (ev) => {
+                const shareBtn = ev.target && ev.target.closest ? ev.target.closest('[data-ov-share]') : null;
+                if (shareBtn) {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    const uid = shareBtn.getAttribute('data-ov-share');
+                    const url = new URL(window.parent.location.href);
+                    url.searchParams.set('match', uid);
+                    if (window.parent.navigator && window.parent.navigator.clipboard) {
+                        window.parent.navigator.clipboard.writeText(url.toString()).catch(() => {});
+                    }
+                    const prevTxt = shareBtn.innerText;
+                    shareBtn.innerText = 'Copied!';
+                    setTimeout(() => { shareBtn.innerText = prevTxt; }, 1400);
+                    return;
+                }
+                const bmBtn = ev.target && ev.target.closest ? ev.target.closest('[data-ov-bookmark]') : null;
+                if (bmBtn) {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    const uid = bmBtn.getAttribute('data-ov-bookmark');
+                    if (setBridgeInput('ov_match_uid_bridge', uid)) {
+                        const b = doc.querySelector('.st-key-nav_bridge_MatchBookmark button');
+                        if (b) b.click();
+                    }
+                    return;
+                }
+                const matchRow = ev.target && ev.target.closest ? ev.target.closest('[data-ov-match]') : null;
+                if (matchRow) {
+                    ev.preventDefault();
+                    const uid = matchRow.getAttribute('data-ov-match');
+                    window.parent.__ovLastOpenerId = matchRow.id || ('ov-row-' + uid);
+                    window.parent.__ovSavedScrollY = window.parent.scrollY || 0;
+                    const url = new URL(window.parent.location.href);
+                    url.searchParams.set('match', uid);
+                    window.parent.history.pushState({ ovMatch: uid }, '', url.toString());
+                    if (setBridgeInput('ov_match_uid_bridge', uid)) {
+                        const b = doc.querySelector('.st-key-nav_bridge_MatchOpen button');
+                        if (b) b.click();
+                    }
+                    return;
+                }
                 const btn = ev.target && ev.target.closest ? ev.target.closest('[data-ov-nav]') : null;
                 if (!btn) return;
                 ev.preventDefault();
                 clickBridge(btn.getAttribute('data-ov-nav'));
             }, true);
+            window.parent.addEventListener('popstate', () => {
+                const url = new URL(window.parent.location.href);
+                if (!url.searchParams.get('match')) {
+                    const dlg = doc.querySelector('[data-testid="stDialog"]');
+                    if (dlg) {
+                        const closeBtn = doc.querySelector('.st-key-match_popup_close_btn button');
+                        if (closeBtn) closeBtn.click();
+                    }
+                }
+            });
             doc.addEventListener('keydown', (ev) => {
                 const active = doc.activeElement;
                 if (!active) return;

@@ -3515,6 +3515,59 @@ def test_per_league_accuracy_gating_and_picker():
         assert update_league_status(71, "Disabled", db_path=db_path) is True
 
 
+def test_clickable_match_rows_and_popup_url():
+    """Verify accessible whole-card button, non-nested actions, ?match=ID shared links, and popup close."""
+    from streamlit.testing.v1 import AppTest
+    from src.core.match_row_ui import (
+        MATCH_POPUP_CSS,
+        build_match_uid,
+        build_teams_match_uid,
+        parse_match_uid,
+        render_clickable_match_row_html,
+    )
+
+    uid = build_match_uid("Football", 42)
+    assert uid == "football:42"
+    assert parse_match_uid(uid) == {"kind": "id", "sport": "Football", "match_id": 42, "uid": "football:42"}
+
+    row_html = render_clickable_match_row_html(
+        match_uid=uid,
+        home_team="Arsenal",
+        away_team="Chelsea",
+        meta_line="Premier League · Saturday 17:30",
+        center_pill="17:30",
+        aria_when="Saturday 17:30",
+        show_actions=True,
+    )
+    assert 'aria-label="Arsenal v Chelsea, Saturday 17:30, open match details"' in row_html
+    assert 'data-ov-bookmark="football:42"' in row_html
+    assert 'data-ov-share="football:42"' in row_html
+    # Ensure bookmark/share buttons are siblings AFTER </button>, never nested inside the row <button>
+    main_close_idx = row_html.index("</button>")
+    assert row_html.index('data-ov-bookmark="football:42"') > main_close_idx
+    assert "min-height: 44px" in MATCH_POPUP_CSS
+
+    app_path = os.path.join(project_root, "src", "streamlit_app.py")
+    shared_uid = build_teams_match_uid("Basketball", "NBA", "Boston Celtics", "Miami Heat")
+    at = AppTest.from_file(app_path, default_timeout=30)
+    at.query_params["match"] = shared_uid
+    at.run()
+    assert not at.exception, f"Shared match link error: {at.exception}"
+    assert at.session_state["active_match_popup"] == shared_uid
+    # Signed-out user for non-Football match sees clear sign-in notice inside popup
+    gate_txt = "\n".join(w.value for w in list(at.info) + list(at.warning) + list(at.markdown))
+    assert "Sign in" in gate_txt or "Match Verdict" in gate_txt
+
+    # Remember tab choice
+    [r for r in at.radio if r.label == "Match sections"][0].set_value("Form").run()
+    assert at.session_state["match_popup_tab"] == "Form"
+
+    # Close popup via Back button -> clears ?match and active_match_popup
+    [b for b in at.button if b.key == "match_popup_close_btn"][0].click().run()
+    assert "active_match_popup" not in at.session_state
+    assert "match" not in at.query_params
+
+
 def main():
     """Run all tests."""
     print("=" * 60)
@@ -3571,6 +3624,7 @@ def main():
         ("Smart Scheduler Budget & Resume", test_smart_scheduler_budget_and_resume),
         ("Team Matcher, Rollover & 90-Min", test_team_matcher_season_rollover_and_90min),
         ("Per-League Gating & Picker", test_per_league_accuracy_gating_and_picker),
+        ("Clickable Match Rows & Popup URL", test_clickable_match_rows_and_popup_url),
     ]
     
     passed = 0
