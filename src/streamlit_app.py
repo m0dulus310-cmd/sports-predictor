@@ -2580,6 +2580,12 @@ def render_footer():
                 Support in Nigeria:
                 <a href="{NLRC_HELP_URL}" target="_blank" rel="noopener noreferrer">National Lottery Regulatory Commission (NLRC)</a>.
             </div>
+            <div style="margin-top:0.3rem; font-size:0.78rem; color:#8FA39A;">
+                Data Sources: Historical football results &amp; odds via
+                <a href="https://www.football-data.co.uk/" target="_blank" rel="noopener noreferrer">Football-Data.co.uk</a>;
+                live &amp; fixture feeds via
+                <a href="https://www.api-football.com/" target="_blank" rel="noopener noreferrer">API-Football (API-Sports)</a>.
+            </div>
         </footer>
         """,
         unsafe_allow_html=True,
@@ -3495,9 +3501,55 @@ def _match_predictor_fragment():
         st.info(f"No {sport} matches saved yet.")
         return
 
+    if sport == "Football":
+        from src.core.league_registry import get_picker_leagues, sync_league_registry_from_cache
+
+        if not st.session_state.get("_registry_synced_once"):
+            sync_league_registry_from_cache(db_path=db_path)
+            st.session_state["_registry_synced_once"] = True
+
+        favs = st.session_state.setdefault("favorite_leagues", ["Premier League", "La Liga", "Champions League"])
+        search_q = st.text_input("Search league or country", placeholder="Type e.g. England, Spain, Premier...", key="mp_league_search")
+        picker_rows = get_picker_leagues(db_path=db_path, search_query=search_q, only_with_data=True)
+        if picker_rows:
+            picker_rows.sort(
+                key=lambda r: (
+                    0 if r["name"] in favs else (1 if r["is_popular"] else 2),
+                    r["region"],
+                    r["country"],
+                    r["name"],
+                )
+            )
+            display_names = [r["name"] for r in picker_rows]
+            meta_by_name = {r["name"]: r for r in picker_rows}
+        else:
+            display_names = league_names
+            meta_by_name = {}
+    else:
+        display_names = league_names
+        meta_by_name = {}
+
     c_lg, c_home, c_away, c_go = st.columns([1.2, 1.3, 1.3, 0.9])
     with c_lg:
-        selected_league = st.selectbox("League", league_names, key=f"mp_league_{sport}")
+        if st.session_state.get(f"mp_league_{sport}") not in display_names:
+            st.session_state[f"mp_league_{sport}"] = display_names[0]
+        selected_league = st.selectbox(
+            "League",
+            display_names,
+            key=f"mp_league_{sport}",
+        )
+        if sport == "Football" and selected_league:
+            meta = meta_by_name.get(selected_league)
+            if meta:
+                st.caption(f"[{meta['badge']}] {meta['region']} · {meta['quality_badge']}")
+            favs = st.session_state.setdefault("favorite_leagues", ["Premier League", "La Liga", "Champions League"])
+            is_fav = selected_league in favs
+            if st.button("★ Unfavourite" if is_fav else "☆ Favourite", key="mp_fav_toggle"):
+                if is_fav:
+                    favs.remove(selected_league)
+                else:
+                    favs.append(selected_league)
+                st.rerun()
 
     _, team_names = _cached_match_leagues_and_teams(db_path, sport, selected_league, db_sig)
 
@@ -5365,6 +5417,41 @@ def render_admin_page():
         """,
         unsafe_allow_html=True,
     )
+
+    from src.core.league_registry import list_registry_leagues, sync_league_registry_from_cache, update_league_status
+    from src.core.smart_scheduler import SmartScheduler
+
+    db_path = get_db_path()
+    sched = SmartScheduler()
+    st.markdown("### Smart Scheduler & League Registry")
+    st.caption(sched.daily_progress_summary())
+    if st.button("Sync League Registry from Coverage Cache", key="admin_sync_reg_btn"):
+        sync_res = sync_league_registry_from_cache(db_path=db_path)
+        st.success(f"Synced registry: {sync_res['added']} added, {sync_res['updated']} updated.")
+
+    f_col1, f_col2 = st.columns([1, 1])
+    with f_col1:
+        reg_status_filter = st.selectbox("Filter status", ["All", "Active", "Scores only", "Pending", "Disabled"], key="admin_reg_status")
+    with f_col2:
+        show_excl = st.checkbox("Show excluded categories (youth/reserve/amateur/women)", value=False, key="admin_reg_excl")
+
+    reg_rows = list_registry_leagues(db_path=db_path, status_filter=reg_status_filter, include_excluded=show_excl)
+    st.caption(f"Showing {min(len(reg_rows), 50)} of {len(reg_rows)} leagues.")
+    for r in reg_rows[:50]:
+        rc1, rc2, rc3, rc4 = st.columns([2.2, 1.2, 1.0, 1.2])
+        rc1.write(f"[{r['country_code']}] **{r['name']}** ({r['country']})")
+        rc2.write(f"{r['quality_badge']} · {r['matches_saved']} matches")
+        rc3.write(f"Season {r['current_season'] or '-'}")
+        new_st = rc4.selectbox(
+            "Status",
+            ["Active", "Scores only", "Pending", "Disabled"],
+            index=["Active", "Scores only", "Pending", "Disabled"].index(r["status"]),
+            key=f"reg_st_{r['api_id']}",
+            label_visibility="collapsed",
+        )
+        if new_st != r["status"]:
+            update_league_status(r["api_id"], new_st, db_path=db_path)
+            st.rerun()
 
 
 # ============================================================

@@ -1,0 +1,297 @@
+"""League Registry & Coverage Manager for Football leagues and cups.
+
+Populates LeagueRegistry from data/league_coverage_cache.json (zero API calls)
+and tracks each league's status (Active, Scores only, Pending, Disabled),
+coverage flags, seasons imported, matches saved, and request cost.
+"""
+
+import json
+import os
+import re
+from datetime import datetime, timezone
+from typing import Dict, List, Optional
+
+from src.core.leagues import LEAGUES
+from src.db.models import LeagueRegistry, Match, get_session, init_db
+
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+COVERAGE_CACHE_PATH = os.path.join(PROJECT_ROOT, "data", "league_coverage_cache.json")
+
+EXCLUDED_CATEGORY_PATTERN = re.compile(
+    r"\b(women|feminina|feminin|frauen|vrouwen|damallsvenskan|u17|u18|u19|u20|u21|u23|youth|junior|juniors|primavera|reserve|reserves|amateur|oberliga|regional)\b",
+    re.IGNORECASE,
+)
+
+# Tier 2: Free CSV leagues available from football-data.co.uk
+FOOTBALL_DATA_UK_LEAGUES = [
+    {"csv_code": "E0", "name": "Premier League", "country": "England", "api_id": 39},
+    {"csv_code": "E1", "name": "Championship", "country": "England", "api_id": 40},
+    {"csv_code": "E2", "name": "League One", "country": "England", "api_id": 41},
+    {"csv_code": "E3", "name": "League Two", "country": "England", "api_id": 42},
+    {"csv_code": "EC", "name": "National League", "country": "England", "api_id": 43},
+    {"csv_code": "SC0", "name": "Premiership", "country": "Scotland", "api_id": 179},
+    {"csv_code": "SC1", "name": "Championship", "country": "Scotland", "api_id": 180},
+    {"csv_code": "SC2", "name": "League One", "country": "Scotland", "api_id": 183},
+    {"csv_code": "SC3", "name": "League Two", "country": "Scotland", "api_id": 184},
+    {"csv_code": "D1", "name": "Bundesliga", "country": "Germany", "api_id": 78},
+    {"csv_code": "D2", "name": "2. Bundesliga", "country": "Germany", "api_id": 79},
+    {"csv_code": "I1", "name": "Serie A", "country": "Italy", "api_id": 135},
+    {"csv_code": "I2", "name": "Serie B", "country": "Italy", "api_id": 136},
+    {"csv_code": "SP1", "name": "La Liga", "country": "Spain", "api_id": 140},
+    {"csv_code": "SP2", "name": "Segunda División", "country": "Spain", "api_id": 141},
+    {"csv_code": "F1", "name": "Ligue 1", "country": "France", "api_id": 61},
+    {"csv_code": "F2", "name": "Ligue 2", "country": "France", "api_id": 62},
+    {"csv_code": "N1", "name": "Eredivisie", "country": "Netherlands", "api_id": 88},
+    {"csv_code": "B1", "name": "Jupiler Pro League", "country": "Belgium", "api_id": 144},
+    {"csv_code": "P1", "name": "Primeira Liga", "country": "Portugal", "api_id": 94},
+    {"csv_code": "T1", "name": "Süper Lig", "country": "Turkey", "api_id": 203},
+    {"csv_code": "G1", "name": "Super League 1", "country": "Greece", "api_id": 197},
+]
+
+_REGION_MAP = {
+    "England": "Europe", "Scotland": "Europe", "Wales": "Europe", "Northern Ireland": "Europe",
+    "Ireland": "Europe", "Spain": "Europe", "Germany": "Europe", "Italy": "Europe",
+    "France": "Europe", "Netherlands": "Europe", "Portugal": "Europe", "Belgium": "Europe",
+    "Turkey": "Europe", "Greece": "Europe", "Austria": "Europe", "Switzerland": "Europe",
+    "Denmark": "Europe", "Norway": "Europe", "Sweden": "Europe", "Poland": "Europe",
+    "Russia": "Europe", "Ukraine": "Europe", "Croatia": "Europe", "Czech-Republic": "Europe",
+    "Romania": "Europe", "Serbia": "Europe", "Europe": "Europe",
+    "Brazil": "South America", "Argentina": "South America", "Colombia": "South America",
+    "Chile": "South America", "Uruguay": "South America", "Peru": "South America",
+    "Ecuador": "South America", "Paraguay": "South America",
+    "USA": "North America", "Mexico": "North America", "Canada": "North America",
+    "Costa-Rica": "North America",
+    "Japan": "Asia", "South-Korea": "Asia", "Saudi-Arabia": "Asia", "China": "Asia",
+    "Australia": "Oceania", "New-Zealand": "Oceania",
+    "Nigeria": "Africa", "Egypt": "Africa", "Morocco": "Africa", "South-Africa": "Africa",
+    "Tunisia": "Africa", "Algeria": "Africa", "Ghana": "Africa", "Kenya": "Africa",
+    "World": "International",
+}
+
+POPULAR_LEAGUE_IDS = (39, 140, 78, 135, 61, 2, 3, 40, 88, 94, 71, 253)
+
+
+def infer_region(country: str) -> str:
+    return _REGION_MAP.get(country or "", "Other")
+
+
+def country_badge(country: str, country_code: str = "") -> str:
+    """Return a clean 2-letter/3-letter country code badge (zero external images)."""
+    if country_code and len(country_code.strip()) >= 2:
+        return country_code.strip().upper()[:3]
+    c = (country or "WL").strip()
+    if c == "England":
+        return "ENG"
+    if c == "Scotland":
+        return "SCO"
+    if c == "World":
+        return "INT"
+    return c[:3].upper()
+
+
+def is_excluded_competition(name: str) -> bool:
+    return bool(EXCLUDED_CATEGORY_PATTERN.search(name or ""))
+
+
+def sync_league_registry_from_cache(
+    db_path: Optional[str] = None,
+    cache_path: str = COVERAGE_CACHE_PATH,
+) -> Dict[str, int]:
+    """Populate/update LeagueRegistry from local coverage cache + active LEAGUES (0 API requests)."""
+    init_db(db_path)
+    session = get_session(db_path)
+    try:
+        active_by_id = {l["id"]: l for l in LEAGUES}
+        csv_by_id = {l["api_id"]: l for l in FOOTBALL_DATA_UK_LEAGUES}
+
+        # Count saved matches per league name
+        match_counts: Dict[str, int] = {}
+        for lg_name, cnt in session.query(Match.league, Match.id).all():
+            match_counts[lg_name] = match_counts.get(lg_name, 0) + 1
+
+        rows = []
+        if os.path.exists(cache_path):
+            with open(cache_path, "r", encoding="utf-8") as f:
+                rows = json.load(f)
+        else:
+            # Fallback to built-in LEAGUES when cache hasn't been fetched
+            for l in LEAGUES:
+                rows.append({
+                    "id": l["id"],
+                    "name": l["name"],
+                    "country": l["country"],
+                    "country_code": "",
+                    "type": "Cup" if "League" not in l["name"] and "Serie" not in l["name"] and "Liga" not in l["name"] else "League",
+                    "current_season": 2026,
+                    "tier": "full_stats",
+                    "fixtures": True,
+                    "events": True,
+                    "lineups": True,
+                    "statistics_fixtures": True,
+                    "odds": True,
+                    "standings": True,
+                })
+
+        added = 0
+        updated = 0
+        for r in rows:
+            api_id = int(r["id"])
+            name = str(r.get("name") or "")
+            country = str(r.get("country") or "")
+            excluded = 1 if is_excluded_competition(name) else 0
+            tier = r.get("tier") or "scores_only"
+            csv_entry = csv_by_id.get(api_id)
+            csv_code = (active_by_id.get(api_id) or {}).get("csv_code") or (csv_entry or {}).get("csv_code")
+
+            if api_id in active_by_id:
+                default_status = "Active" if tier == "full_stats" else "Scores only"
+                prio = 1
+            elif excluded:
+                default_status = "Disabled"
+                prio = 9
+            elif csv_entry:
+                default_status = "Pending"
+                prio = 1
+            elif api_id in POPULAR_LEAGUE_IDS or tier == "full_stats":
+                default_status = "Pending"
+                prio = 2
+            else:
+                default_status = "Pending"
+                prio = 3
+
+            existing = session.query(LeagueRegistry).filter(LeagueRegistry.api_id == api_id).first()
+            saved_cnt = match_counts.get(name, 0)
+            if existing:
+                existing.current_season = r.get("current_season") or existing.current_season
+                existing.coverage_tier = tier
+                existing.has_events = 1 if r.get("events") else 0
+                existing.has_lineups = 1 if r.get("lineups") else 0
+                existing.has_stats = 1 if r.get("statistics_fixtures") else 0
+                existing.has_odds = 1 if r.get("odds") else 0
+                existing.has_standings = 1 if r.get("standings") else 0
+                if saved_cnt > 0:
+                    existing.matches_saved = saved_cnt
+                updated += 1
+            else:
+                session.add(
+                    LeagueRegistry(
+                        api_id=api_id,
+                        name=name,
+                        country=country,
+                        country_code=str(r.get("country_code") or ""),
+                        region=infer_region(country),
+                        league_type=str(r.get("type") or "League"),
+                        current_season=r.get("current_season"),
+                        coverage_tier=tier,
+                        has_fixtures=1,
+                        has_events=1 if r.get("events") else 0,
+                        has_lineups=1 if r.get("lineups") else 0,
+                        has_stats=1 if r.get("statistics_fixtures") else 0,
+                        has_odds=1 if r.get("odds") else 0,
+                        has_standings=1 if r.get("standings") else 0,
+                        status=default_status,
+                        is_excluded_category=excluded,
+                        priority=prio,
+                        csv_code=csv_code,
+                        matches_saved=saved_cnt,
+                        last_updated=datetime.now(timezone.utc).replace(tzinfo=None) if saved_cnt > 0 else None,
+                    )
+                )
+                added += 1
+        session.commit()
+        return {"added": added, "updated": updated}
+    finally:
+        session.close()
+
+
+def list_registry_leagues(
+    db_path: Optional[str] = None,
+    status_filter: Optional[str] = None,
+    include_excluded: bool = False,
+) -> List[Dict]:
+    init_db(db_path)
+    session = get_session(db_path)
+    try:
+        q = session.query(LeagueRegistry)
+        if status_filter and status_filter != "All":
+            q = q.filter(LeagueRegistry.status == status_filter)
+        if not include_excluded:
+            q = q.filter(LeagueRegistry.is_excluded_category == 0)
+        rows = q.order_by(LeagueRegistry.priority.asc(), LeagueRegistry.country.asc(), LeagueRegistry.name.asc()).all()
+        return [
+            {
+                "api_id": r.api_id,
+                "name": r.name,
+                "country": r.country,
+                "country_code": country_badge(r.country, r.country_code),
+                "region": r.region,
+                "coverage_tier": r.coverage_tier,
+                "quality_badge": "Full stats" if r.coverage_tier == "full_stats" else ("Scores only" if r.coverage_tier == "scores_only" else "Minimal"),
+                "status": r.status,
+                "is_excluded": bool(r.is_excluded_category),
+                "priority": r.priority,
+                "csv_code": r.csv_code,
+                "current_season": r.current_season,
+                "seasons_imported": json.loads(r.seasons_imported or "[]"),
+                "matches_saved": int(r.matches_saved or 0),
+                "request_cost": int(r.request_cost or 0),
+                "last_updated": r.last_updated,
+            }
+            for r in rows
+        ]
+    finally:
+        session.close()
+
+
+def update_league_status(api_id: int, new_status: str, db_path: Optional[str] = None) -> bool:
+    if new_status not in ("Active", "Scores only", "Pending", "Disabled"):
+        raise ValueError(f"Unsupported league status: {new_status}")
+    init_db(db_path)
+    session = get_session(db_path)
+    try:
+        row = session.query(LeagueRegistry).filter(LeagueRegistry.api_id == int(api_id)).first()
+        if not row:
+            return False
+        row.status = new_status
+        session.commit()
+        return True
+    finally:
+        session.close()
+
+
+def get_picker_leagues(
+    db_path: Optional[str] = None,
+    search_query: str = "",
+    only_with_data: bool = True,
+) -> List[Dict]:
+    """Fast league picker feed grouped by region/country, hiding empty leagues by default."""
+    init_db(db_path)
+    session = get_session(db_path)
+    try:
+        q = session.query(LeagueRegistry).filter(LeagueRegistry.status != "Disabled")
+        if only_with_data:
+            q = q.filter(LeagueRegistry.matches_saved > 0)
+        if search_query and search_query.strip():
+            term = f"%{search_query.strip()}%"
+            q = q.filter(
+                (LeagueRegistry.name.ilike(term))
+                | (LeagueRegistry.country.ilike(term))
+                | (LeagueRegistry.region.ilike(term))
+            )
+        rows = q.order_by(LeagueRegistry.priority.asc(), LeagueRegistry.country.asc(), LeagueRegistry.name.asc()).all()
+        return [
+            {
+                "api_id": r.api_id,
+                "name": r.name,
+                "country": r.country,
+                "badge": country_badge(r.country, r.country_code),
+                "region": r.region,
+                "quality_badge": "Full stats" if r.coverage_tier == "full_stats" else "Scores only",
+                "is_popular": r.api_id in POPULAR_LEAGUE_IDS,
+                "matches_saved": int(r.matches_saved or 0),
+                "status": r.status,
+            }
+            for r in rows
+        ]
+    finally:
+        session.close()

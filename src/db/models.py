@@ -693,6 +693,36 @@ class IceHockeyPredictionLog(Base):
     match = relationship("IceHockeyMatch", backref="predictions")
 
 
+class LeagueRegistry(Base):
+    """Tracks every discovered football league/cup, its coverage, status, and API request cost."""
+
+    __tablename__ = 'league_registry'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    api_id = Column(Integer, unique=True, nullable=False, index=True)
+    name = Column(String(120), nullable=False, index=True)
+    country = Column(String(80), nullable=False, default="", index=True)
+    country_code = Column(String(12), default="")
+    region = Column(String(40), default="World", index=True)
+    league_type = Column(String(20), default="League")
+    current_season = Column(Integer)
+    coverage_tier = Column(String(20), default="scores_only")  # full_stats | scores_only | minimal
+    has_fixtures = Column(Integer, default=1)
+    has_events = Column(Integer, default=0)
+    has_lineups = Column(Integer, default=0)
+    has_stats = Column(Integer, default=0)
+    has_odds = Column(Integer, default=0)
+    has_standings = Column(Integer, default=0)
+    status = Column(String(20), default="Pending", index=True)  # Active | Scores only | Pending | Disabled
+    is_excluded_category = Column(Integer, default=0)  # 1 = youth/reserve/amateur/women
+    priority = Column(Integer, default=3, index=True)
+    csv_code = Column(String(16))
+    seasons_imported = Column(Text, default="[]")
+    matches_saved = Column(Integer, default=0)
+    request_cost = Column(Integer, default=0)
+    last_updated = Column(DateTime)
+
+
 def ensure_schema(engine):
     """Add any new columns to existing SQLite tables without losing data."""
     expected_columns = {

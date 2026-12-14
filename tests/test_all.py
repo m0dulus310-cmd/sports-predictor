@@ -3422,6 +3422,99 @@ def test_ice_hockey_pipeline_and_no_leakage():
         assert "game_winner" in pred["picks"]
 
 
+def test_smart_scheduler_budget_and_resume():
+    """SmartScheduler enforces fair-share caps (<=90/day), resumes jobs, and never duplicates."""
+    import tempfile
+    from src.core.smart_scheduler import SmartScheduler
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+        usage_p = os.path.join(tmpdir, "usage.json")
+        state_p = os.path.join(tmpdir, "sched.json")
+        s = SmartScheduler(daily_limit=90, usage_file=usage_p, state_file=state_p)
+        assert s.get_bucket_remaining("live") == 40
+        assert s.get_bucket_remaining("upcoming") == 10
+        assert s.get_bucket_remaining("results") == 20
+        assert s.can_spend("upcoming", 10)
+        s.record_spend("upcoming", 10)
+        assert not s.can_spend("upcoming", 1)
+        assert s.tracker.get_remaining() == 80
+
+        s.mark_job_completed("league:39:season:2026:scores")
+        s2 = SmartScheduler(daily_limit=90, usage_file=usage_p, state_file=state_p)
+        assert s2.is_job_completed("league:39:season:2026:scores")
+        assert s2.get_bucket_used_today("upcoming") == 10
+
+
+def test_team_matcher_season_rollover_and_90min():
+    """Handles calendar/split seasons, B-team separation, country disambiguation, and 90-min settlement."""
+    from src.sports.football.importers.team_matcher import (
+        format_season_label,
+        match_team_name,
+        settle_90_min_result,
+    )
+
+    assert format_season_label(2026, "USA") == "2026"
+    assert format_season_label(2026, "Brazil") == "2026"
+    assert format_season_label(2026, "England") == "2026/27"
+
+    known = [
+        ("Real Madrid", "Spain"),
+        ("Real Madrid B", "Spain"),
+        ("Arsenal", "England"),
+        ("Arsenal", "Argentina"),
+    ]
+    res_rm = match_team_name("Real Madrid CF", "Spain", known)
+    assert res_rm["status"] == "matched" and res_rm["matched_name"] == "Real Madrid"
+    res_rmb = match_team_name("Real Madrid B", "Spain", known)
+    assert res_rmb["status"] == "matched" and res_rmb["matched_name"] == "Real Madrid B"
+    res_ars = match_team_name("Arsenal FC", "England", known)
+    assert res_ars["status"] == "matched" and res_ars["matched_name"] == "Arsenal"
+    res_unc = match_team_name("Real Sociedad", "Spain", known)
+    assert res_unc["status"] in ("uncertain", "unmatched")
+
+    assert settle_90_min_result(1, 1, "AET")["winner_90"] == "D"
+    assert settle_90_min_result(None, None, "PST")["void"] is True
+    assert settle_90_min_result(0, 0, "WO")["void"] is True
+
+
+def test_per_league_accuracy_gating_and_picker():
+    """Per-league gating enforces 60%/50/+3pp, pooling comparison, and picker hides empty/excluded."""
+    import json as _json
+    import tempfile
+    from src.core.league_registry import get_picker_leagues, list_registry_leagues, sync_league_registry_from_cache, update_league_status
+    from src.sports.football.backtest.per_league import compare_pooled_vs_separate, evaluate_league_bet_type
+
+    small = evaluate_league_bet_type([("H", "H", "H")] * 30, coverage_tier="scores_only", bet_type="match_winner")
+    assert small["qualified"] is False
+    assert small["badge"] == "Not enough data yet"
+
+    strong = evaluate_league_bet_type([("H", "H", "A")] * 40 + [("A", "A", "H")] * 20, coverage_tier="full_stats")
+    assert strong["qualified"] is True
+    assert strong["badge"] == "Reliable"
+
+    assert compare_pooled_vs_separate(56.0, 61.5, 40)["use_pooled"] is True
+    assert compare_pooled_vs_separate(62.0, 60.0, 40)["use_pooled"] is False
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+        db_path = os.path.join(tmpdir, "reg_test.db")
+        cache_path = os.path.join(tmpdir, "cov.json")
+        with open(cache_path, "w", encoding="utf-8") as f:
+            _json.dump([
+                {"id": 39, "name": "Premier League", "country": "England", "country_code": "GB", "current_season": 2026, "tier": "full_stats", "events": True, "lineups": True, "statistics_fixtures": True, "odds": True, "standings": True},
+                {"id": 9991, "name": "Premier League U21", "country": "England", "country_code": "GB", "current_season": 2026, "tier": "scores_only", "events": False, "lineups": False, "statistics_fixtures": False, "odds": False, "standings": True},
+                {"id": 71, "name": "Serie A", "country": "Brazil", "country_code": "BR", "current_season": 2026, "tier": "full_stats", "events": True, "lineups": True, "statistics_fixtures": True, "odds": True, "standings": True},
+            ], f)
+        sync_league_registry_from_cache(db_path=db_path, cache_path=cache_path)
+        senior = list_registry_leagues(db_path=db_path, include_excluded=False)
+        assert all("U21" not in r["name"] for r in senior)
+        # Empty leagues hidden by default in picker
+        assert len(get_picker_leagues(db_path=db_path, only_with_data=True)) == 0
+        # Enable search when only_with_data=False
+        found = get_picker_leagues(db_path=db_path, search_query="Brazil", only_with_data=False)
+        assert len(found) == 1 and found[0]["name"] == "Serie A"
+        assert update_league_status(71, "Disabled", db_path=db_path) is True
+
+
 def main():
     """Run all tests."""
     print("=" * 60)
@@ -3475,6 +3568,9 @@ def main():
         ("Persistent Group Chat DB", test_persistent_group_chat_db),
         ("Sport Plugin Registry", test_sport_plugin_registry),
         ("Ice Hockey Pipeline & No Leakage", test_ice_hockey_pipeline_and_no_leakage),
+        ("Smart Scheduler Budget & Resume", test_smart_scheduler_budget_and_resume),
+        ("Team Matcher, Rollover & 90-Min", test_team_matcher_season_rollover_and_90min),
+        ("Per-League Gating & Picker", test_per_league_accuracy_gating_and_picker),
     ]
     
     passed = 0

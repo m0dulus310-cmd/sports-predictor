@@ -246,11 +246,19 @@ sports-predictor/
 │   ├── sports/
 │   │   ├── football/            # Collectors, CSV importers, stats, backtest, value, Top 5 picks
 │   │   ├── basketball/          # NBA collectors, CSV importers, stats, backtest, Top 5 picks
-│   │   └── american_football/   # NFL collectors, nflverse importers, stats, backtest, Top 5 picks
+│   │   ├── american_football/   # NFL collectors, nflverse importers, stats, backtest, Top 5 picks
+│   │   ├── ice_hockey/          # NHL collectors, CSV importers, rolling stats, backtest & picks
+│   │   └── registry.py          # Shared sport plug-in registry
 │   ├── create_snapshot.py       # Builds data/snapshot.db from data/matches.db
 │   ├── daily_refresh.py         # Single idempotent daily update + Telegram + log + snapshot + push
 │   ├── download_upcoming.py     # Upcoming fixtures & odds downloader (<=90 req/day)
 │   └── streamlit_app.py         # Mobile-first OddVault Streamlit web app
 └── tests/
-    └── test_all.py              # 30 end-to-end, security, billing webhook, Telegram & UI tests
+    └── test_all.py              # 49 end-to-end, security, scheduler, group chat & multi-sport tests
 ```
+
+## Multi-League Expansion & Smart Scheduler
+
+- **League Registry (`src/core/league_registry.py`):** Tracks discovered API-Football leagues & cups (`Active`, `Scores only`, `Pending`, `Disabled`), coverage flags (`Full stats`, `Scores only`, `Minimal`), seasons imported, matches saved, and request cost. Youth, reserve, amateur, and women's competitions are excluded by default and can be toggled in the private Admin page.
+- **Smart Scheduler (`src/core/smart_scheduler.py`):** Enforces a fair-share 90 req/day cap (`live=40`, `upcoming=10`, `results=20`, `backfill=remainder`), resumes cleanly across days, and never downloads the same season twice.
+- **Data Attribution:** Historical European football CSVs & odds via [Football-Data.co.uk](https://www.football-data.co.uk/); live & fixture feeds via [API-Football (API-Sports)](https://www.api-football.com/).
