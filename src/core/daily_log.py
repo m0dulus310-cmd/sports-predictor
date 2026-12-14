@@ -3,10 +3,15 @@
 import json
 import os
 import re
+import sys
 from datetime import datetime
 from typing import Dict, Iterable, Optional
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
+
+from src.core.json_safe import to_json_safe
 DEFAULT_LOG_FILE = os.path.join(PROJECT_ROOT, "logs", "daily_refresh.log")
 DEFAULT_STATUS_FILE = os.path.join(PROJECT_ROOT, "results", "last_daily_run.json")
 
@@ -163,7 +168,7 @@ def write_last_run_status(
         safe_record["message"] = sanitize_secrets(safe_record["message"], extra_secrets)
 
     with open(status_path, "w", encoding="utf-8") as f:
-        json.dump(safe_record, f, indent=2)
+        json.dump(to_json_safe(safe_record), f, indent=2)
     return status_path
 
 

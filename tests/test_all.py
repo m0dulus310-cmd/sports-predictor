@@ -2055,8 +2055,9 @@ def test_billing_security_and_legal():
     [b for b in at.button if b.key == "terms_popup_close"][0].click().run()
     assert not any(b.key == "terms_popup_close" for b in at.button)
 
-    # Verify footer & Account popup buttons (signed-out Sign-in button shows clear missing-auth guidance)
-    [b for b in at.button if b.key == "footer_plans_btn"][0].click().run()
+    # Verify the Plans popup reopens from the sidebar Plans button
+    # (footer buttons were removed when the footer was shortened; Plans lives in the sidebar now)
+    [b for b in at.button if b.label == "Plans"][0].click().run()
     assert any(b.key == "plans_popup_close" for b in at.button)
     [b for b in at.button if b.key == "plans_popup_close"][0].click().run()
 
@@ -2916,12 +2917,6 @@ def test_sidebar_navigation_lucide_and_settings_popup():
     print("  [OK] Hover rail, Lucide icons, THIRD_PARTY_LICENSES, mobile bar & Settings verified")
 
 
-def main():
-    """Run all tests."""
-    print("="*60)
-    print("ODDVAULT - TEST SUITE")
-    print("="*60)
-    
 def test_injury_model_and_lookup():
     """PlayerInjury table: active injuries as-of a match date, no future leakage."""
     import tempfile
@@ -3106,6 +3101,233 @@ def test_past_meetings_data_layer():
     assert s["home_record"].endswith("L") or "D" in s["home_record"]
 
 
+def test_group_chat_domain():
+    """Group chat domain rules: invite codes, joins, messages, consent, retention."""
+    from datetime import datetime, timedelta
+    from src.core.group_chat import (
+        GroupChatStore,
+        GroupChatError,
+        generate_invite_code,
+        normalize_invite_code,
+        escape_text,
+        INVITE_CODE_ALPHABET,
+        MAX_MESSAGE_LENGTH,
+    )
+
+    codes = {generate_invite_code() for _ in range(20)}
+    assert len(codes) == 20
+    for c in codes:
+        parts = c.split("-")
+        assert parts[0] == "OM" and len(parts) == 3
+        assert len(parts[1]) == 4 and len(parts[2]) == 4
+        for ch in parts[1] + parts[2]:
+            assert ch in INVITE_CODE_ALPHABET
+    assert normalize_invite_code(codes.pop()) is not None
+    assert normalize_invite_code("OM-0000-0000") is None
+
+    store = GroupChatStore()
+    g = store.create_group("u1", "G", "d", "💬")
+    code = g["invite_code"]
+    try:
+        store.join_group_by_code("OM-AAAA-BBBB", "u2")
+        raise AssertionError("wrong code should fail")
+    except GroupChatError:
+        pass
+    try:
+        store.send_message(g["id"], "u3", "hi")
+        raise AssertionError("non-member should fail")
+    except GroupChatError:
+        pass
+    store.join_group_by_code(code, "u2")
+    assert any(x["id"] == g["id"] for x in store.get_groups_for_user("u2"))
+    try:
+        store.send_message(g["id"], "u2", "x" * (MAX_MESSAGE_LENGTH + 1))
+        raise AssertionError("long message should fail")
+    except GroupChatError:
+        pass
+    try:
+        store.send_message(g["id"], "u2", "you are an idiot")
+        raise AssertionError("profane should fail")
+    except GroupChatError:
+        pass
+    m = store.send_message(g["id"], "u2", "hello")
+    assert m["text"] == "hello"
+    try:
+        store.send_message(g["id"], "u2", "hello")
+        raise AssertionError("repeat should fail")
+    except GroupChatError:
+        pass
+    s5 = GroupChatStore()
+    g5 = s5.create_group("o", "G5")
+    s5.join_group_by_code(g5["invite_code"], "u")
+    for i in range(20):
+        s5.send_message(g5["id"], "u", f"m{i}")
+    try:
+        s5.send_message(g5["id"], "u", "extra")
+        raise AssertionError("rate limit should fail")
+    except GroupChatError:
+        pass
+    try:
+        store.record_consent("u2", {"adult": True, "community_guidelines": False, "terms": True, "privacy": True})
+        raise AssertionError("consent should fail")
+    except GroupChatError:
+        pass
+    store.record_consent("u2", {"adult": True, "community_guidelines": True, "terms": True, "privacy": True})
+    assert escape_text("<script>") == "&lt;script&gt;"
+    s2 = GroupChatStore()
+    g2 = s2.create_group("o", "Small", member_cap=2)  # owner + 1 more
+    s2.join_group_by_code(g2["invite_code"], "a")
+    try:
+        s2.join_group_by_code(g2["invite_code"], "b")
+        raise AssertionError("full should fail")
+    except GroupChatError:
+        pass
+    s3 = GroupChatStore()
+    g3 = s3.create_group("o", "G3")
+    s3.join_group_by_code(g3["invite_code"], "a")
+    s3.ban_user(g3["id"], "a", "o")
+    try:
+        s3.join_group_by_code(g3["invite_code"], "a")
+        raise AssertionError("banned rejoin should fail")
+    except GroupChatError:
+        pass
+    from datetime import datetime, timedelta as _td
+    s6 = GroupChatStore()
+    g6 = s6.create_group("o", "G6")
+    g6["invite_code_expiry"] = datetime.now() - _td(days=1)
+    try:
+        s6.join_group_by_code(g6["invite_code"], "u")
+        raise AssertionError("expired should fail")
+    except GroupChatError:
+        pass
+    s4 = GroupChatStore()
+    g4 = s4.create_group("o", "G4")
+    s4.join_group_by_code(g4["invite_code"], "a")
+    m4 = s4.send_message(g4["id"], "a", "old")
+    m4["created_at"] = datetime.now() - _td(days=100)
+    removed = s4.prune_messages()
+    assert removed >= 1
+
+
+def test_json_safe_roundtrip():
+    """Dates/Decimals/numpy/pandas survive json.dumps(to_json_safe(...)) and restore."""
+    import json as _json
+    from datetime import date, datetime
+    from decimal import Decimal
+
+    from src.core.json_safe import json_safe_default, restore_chart_dates, to_json_safe
+
+    payload = [{
+        "bet_number": 1,
+        "date": date(2026, 12, 13),
+        "match_date": date(2026, 12, 13),
+        "kickoff": datetime(2026, 12, 13, 20, 0, 0),
+        "running_accuracy": Decimal("62.5"),
+        "odds": 1.85,
+    }]
+    try:
+        import numpy as np
+        import pandas as pd
+
+        payload[0]["np_float"] = np.float64(2.5)
+        payload[0]["np_int"] = np.int64(7)
+        payload[0]["ts"] = pd.Timestamp("2026-12-13")
+    except Exception:
+        pass
+
+    dumped = _json.dumps(to_json_safe(payload))
+    restored = restore_chart_dates(_json.loads(dumped))
+    assert restored[0]["date"] == date(2026, 12, 13)
+    assert restored[0]["match_date"] == date(2026, 12, 13)
+    assert restored[0]["running_accuracy"] == 62.5
+    assert restored[0]["odds"] == 1.85
+    if "np_float" in restored[0]:
+        assert restored[0]["np_float"] == 2.5 and restored[0]["np_int"] == 7
+
+    for n in (0, 1, 60):
+        series = [
+            {
+                "bet_number": i + 1,
+                "date": date(2024 + (i // 30), (i % 12) + 1, (i % 28) + 1),
+                "running_accuracy": round(50.0 + i * 0.1, 1),
+            }
+            for i in range(n)
+        ]
+        rt = restore_chart_dates(_json.loads(_json.dumps(to_json_safe(series))))
+        assert len(rt) == n
+        if n:
+            assert isinstance(rt[0]["date"], date)
+
+    loaded = _json.loads(_json.dumps({"d": date(2026, 1, 2)}, default=json_safe_default))
+    assert loaded == {"d": "2026-01-02"}
+
+
+def test_results_chart_builders_and_safe_sections():
+    """Results/token/backtest chart builders: empty, one point, many points, all ranges."""
+    import json as _json
+    from datetime import date
+
+    import src.streamlit_app as app
+    from src.core.json_safe import to_json_safe
+
+    def acc_row(i, d):
+        return {
+            "bet_number": i,
+            "date": d,
+            "match": "A v B",
+            "pick": "1X",
+            "status": "correct",
+            "running_accuracy": 60.0,
+        }
+
+    one = [acc_row(1, date(2026, 12, 13))]
+    many = [acc_row(i + 1, date(2024 + i // 300, (i % 12) + 1, (i % 28) + 1)) for i in range(400)]
+
+    for sel in ("1W", "1M", "3M", "All"):
+        fig = app._cached_results_accuracy_fig(_json.dumps(to_json_safe(one)), sel)
+        assert len(fig.data) == 1 and len(fig.data[0].x) == 1
+        fig = app._cached_results_accuracy_fig(_json.dumps(to_json_safe(many)), sel)
+        assert len(fig.data[0].x) == 400
+    empty_fig = app._cached_results_accuracy_fig("[]", "All")
+    assert len(empty_fig.data) == 0
+
+    bt = app._cached_results_bt_fig(
+        _json.dumps(to_json_safe([{"Category": "match_winner", "Backtest Accuracy": 0.62}]))
+    )
+    assert len(bt.data) == 1
+    assert len(app._cached_results_bt_fig("[]").data) == 0
+
+    tok = app._cached_token_usage_fig(
+        _json.dumps(to_json_safe([{"Date": date(2026, 12, 13), "Granted": 10, "Spent": 3}]))
+    )
+    assert len(tok.data) == 2
+    assert len(app._cached_token_usage_fig("[]").data) == 0
+
+    app_path = os.path.join(project_root, "src", "streamlit_app.py")
+    with open(app_path, encoding="utf-8") as fh:
+        app_src = fh.read()
+    assert app_src.count("@safe_section") == 5, "safe_section must wrap all five fragments"
+    for frag in (
+        "_picks_workspace_fragment",
+        "_today_workspace_fragment",
+        "_match_predictor_fragment",
+        "_results_dashboard_fragment",
+        "_dashboard_workspace_fragment",
+    ):
+        assert f"@safe_section\ndef {frag}" in app_src
+
+    cfg_path = os.path.join(project_root, ".streamlit", "config.toml")
+    with open(cfg_path, encoding="utf-8") as fh:
+        cfg = fh.read()
+    assert 'showErrorDetails = "none"' in cfg
+
+
+def main():
+    """Run all tests."""
+    print("=" * 60)
+    print("ODDVAULT - TEST SUITE")
+    print("=" * 60)
+
     tests = [
         ("API Key Loading", test_api_key_loading),
         (".env Gitignored", test_env_gitignored),
@@ -3147,6 +3369,9 @@ def test_past_meetings_data_layer():
         ("Prediction Cards Hero Cards", test_prediction_cards_hero_cards),
         ("Brand Consistency & Placeholders", test_brand_consistency_and_placeholders_report),
         ("Past Meetings Data Layer", test_past_meetings_data_layer),
+        ("Group Chat Domain", test_group_chat_domain),
+        ("JSON Safe Dates Roundtrip", test_json_safe_roundtrip),
+        ("Results Chart Builders & Safe Sections", test_results_chart_builders_and_safe_sections),
     ]
     
     passed = 0

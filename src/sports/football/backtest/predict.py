@@ -8,6 +8,7 @@ from sqlalchemy import and_, or_, func
 import json
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))))
+from src.core.json_safe import to_json_safe
 from src.core.settings import get_settings
 from src.db.models import Match, TeamMatchStats, PredictionLog, get_session, init_db
 from src.sports.football.value.analysis import (
@@ -785,7 +786,7 @@ class BacktestEngine:
                 bookmaker_prob=pick.get("bookmaker_prob"),
                 value_edge=pick.get("value_edge"),
                 is_value=1 if pick.get("is_value") else 0,
-                reasons=json.dumps(pick["reasons"]),
+                reasons=json.dumps(to_json_safe(pick["reasons"])),
                 status="pending"
             )
             self.session.add(log_entry)
@@ -963,7 +964,7 @@ def run_backtest_and_save(db_path: str = None, test_split_date: str = "2024-01-0
     
     os.makedirs(os.path.dirname(results_path), exist_ok=True)
     with open(results_path, "w") as f:
-        json.dump(output, f, indent=2)
+        json.dump(to_json_safe(output), f, indent=2)
     
     print(f"\nResults saved to {results_path}")
     
@@ -1054,7 +1055,7 @@ def run_ucl_backtest_and_save(
         }
         os.makedirs(os.path.dirname(results_path), exist_ok=True)
         with open(results_path, "w") as f:
-            json.dump(output, f, indent=2)
+            json.dump(to_json_safe(output), f, indent=2)
         engine.close()
         print(output["status_message"])
         return output
@@ -1107,7 +1108,7 @@ def run_ucl_backtest_and_save(
 
     os.makedirs(os.path.dirname(results_path), exist_ok=True)
     with open(results_path, "w") as f:
-        json.dump(output, f, indent=2)
+        json.dump(to_json_safe(output), f, indent=2)
 
     print(f"\nChampions League backtest saved to {results_path}")
     print(status_msg)

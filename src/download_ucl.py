@@ -21,6 +21,7 @@ sys.path.insert(0, PROJECT_ROOT)
 sys.path.insert(0, os.path.join(PROJECT_ROOT, "src"))
 
 from src.core.daily_log import sanitize_secrets
+from src.core.json_safe import to_json_safe
 from src.core.usage_tracker import ApiUsageTracker
 from src.db.models import Match, get_session, init_db
 from src.download_upcoming import DAILY_LIMIT, USAGE_FILE
@@ -52,7 +53,7 @@ def load_ucl_state(state_file: str = UCL_STATE_FILE) -> Dict:
 def save_ucl_state(state: Dict, state_file: str = UCL_STATE_FILE):
     os.makedirs(os.path.dirname(state_file), exist_ok=True)
     with open(state_file, "w", encoding="utf-8") as f:
-        json.dump(state, f, indent=2)
+        json.dump(to_json_safe(state), f, indent=2)
 
 
 def _get_cached_or_fetch_season_fixtures(
@@ -78,7 +79,7 @@ def _get_cached_or_fetch_season_fixtures(
     resp = data["response"]
     os.makedirs(cache_dir, exist_ok=True)
     with open(cache_path, "w", encoding="utf-8") as f:
-        json.dump(resp, f)
+        json.dump(to_json_safe(resp), f)
     return resp
 
 
@@ -285,7 +286,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     if args.status:
-        print(json.dumps(load_ucl_state(), indent=2))
+        print(json.dumps(to_json_safe(load_ucl_state()), indent=2))
     elif args.season is not None:
         download_ucl_season(season=args.season, max_requests=args.max_requests)
     else:

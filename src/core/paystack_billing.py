@@ -36,6 +36,7 @@ from src.core.billing_config import (
 )
 from src.core.business_config import POLICY_VERSION
 from src.core.daily_log import sanitize_secrets
+from src.core.json_safe import to_json_safe
 from src.core.security import RateLimiter, assert_test_mode_key, validate_email, validate_url_https
 from src.core.settings import reload_settings
 from src.db.billing_models import (
@@ -984,7 +985,7 @@ def consume_prediction_token(
 
         if is_unlimited:
             unlocked.append(match_key)
-            user.unlocked_matches_json = json.dumps(unlocked[-250:])
+            user.unlocked_matches_json = json.dumps(to_json_safe(unlocked[-250:]))
             session.add(
                 UnlockedPick(
                     user_email=clean_email,
@@ -1048,7 +1049,7 @@ def consume_prediction_token(
         )
         user.tokens_used_total = int(user.tokens_used_total or 0) + spend_cost
         unlocked.append(match_key)
-        user.unlocked_matches_json = json.dumps(unlocked[-250:])
+        user.unlocked_matches_json = json.dumps(to_json_safe(unlocked[-250:]))
         session.add(
             UnlockedPick(
                 user_email=clean_email,
@@ -1159,7 +1160,7 @@ def refund_prediction_token(
                     UnlockedPick.match_key == target_mk,
                 ).delete(synchronize_session=False)
                 unlocked = [k for k in _parse_unlocked_keys(user.unlocked_matches_json) if k != target_mk]
-                user.unlocked_matches_json = json.dumps(unlocked[-250:])
+                user.unlocked_matches_json = json.dumps(to_json_safe(unlocked[-250:]))
 
         bal = get_ledger_balance(session, clean_email)
         session.commit()

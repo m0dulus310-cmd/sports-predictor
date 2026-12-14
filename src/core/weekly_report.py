@@ -19,6 +19,7 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(_
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
+from src.core.json_safe import to_json_safe
 from src.db.models import (
     AmericanFootballMatch,
     AmericanFootballPredictionLog,
@@ -91,7 +92,7 @@ def set_bet_type_override(
         overrides[key] = mode
     os.makedirs(os.path.dirname(overrides_path), exist_ok=True)
     with open(overrides_path, "w", encoding="utf-8") as f:
-        json.dump(overrides, f, indent=2)
+        json.dump(to_json_safe(overrides), f, indent=2)
     return overrides
 
 

@@ -19,6 +19,7 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 from src.core.daily_log import sanitize_secrets
+from src.core.json_safe import to_json_safe
 from src.core.settings import get_settings, reload_settings
 from src.core.today_matches import format_kickoff_wat, format_plain_english_pick, now_wat
 from src.core.weekly_report import DEFAULT_OVERRIDES_PATH, build_weekly_report
@@ -59,7 +60,7 @@ def load_telegram_state(state_file: str = TELEGRAM_STATE_FILE) -> Dict:
 def save_telegram_state(state: Dict, state_file: str = TELEGRAM_STATE_FILE):
     os.makedirs(os.path.dirname(state_file), exist_ok=True)
     with open(state_file, "w", encoding="utf-8") as f:
-        json.dump(state, f, indent=2)
+        json.dump(to_json_safe(state), f, indent=2)
 
 
 def set_telegram_enabled(enabled: bool, state_file: str = TELEGRAM_STATE_FILE) -> Dict:

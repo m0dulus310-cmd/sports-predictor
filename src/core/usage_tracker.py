@@ -2,7 +2,14 @@
 
 import json
 import os
+import sys
 from datetime import date, datetime
+
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
+
+from src.core.json_safe import to_json_safe
 
 
 class ApiUsageTracker:
@@ -25,7 +32,7 @@ class ApiUsageTracker:
     def _save(self):
         os.makedirs(os.path.dirname(self.usage_file), exist_ok=True)
         with open(self.usage_file, "w", encoding="utf-8") as f:
-            json.dump(self.data, f, indent=2)
+            json.dump(to_json_safe(self.data), f, indent=2)
 
     def get_today_usage(self) -> int:
         today = date.today().isoformat()

@@ -13,6 +13,7 @@ from src.core.billing_config import (
     LOGIN_MAX_ATTEMPTS,
     LOGIN_WINDOW_SECONDS,
 )
+from src.core.json_safe import to_json_safe
 from src.core.settings import reload_settings
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -94,7 +95,7 @@ class RateLimiter:
             return
         os.makedirs(os.path.dirname(self.state_file), exist_ok=True)
         with open(self.state_file, "w", encoding="utf-8") as f:
-            json.dump(data, f)
+            json.dump(to_json_safe(data), f)
 
     def _prune(self, stamps: List[float], now_ts: float) -> List[float]:
         cutoff = now_ts - self.window_seconds

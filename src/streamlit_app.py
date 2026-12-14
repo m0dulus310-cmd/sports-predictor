@@ -2,7 +2,9 @@
 
 import base64
 from datetime import date, timedelta
+import functools
 import json
+import logging
 import os
 import sys
 from typing import Dict, List, Optional
@@ -58,6 +60,7 @@ from src.core.legal_texts import (
     REFUND_POLICY_MD,
     TERMS_OF_SERVICE_MD,
 )
+from src.core.json_safe import restore_chart_dates, to_json_safe
 from src.core.lucide_icons import lucide_svg
 from src.core.nav_sidebar import (
     NAV_KEYBOARD_JS_HTML,
@@ -279,6 +282,17 @@ def _cached_match_leagues_and_teams(db_path: str, sport: str, selected_league: O
 @st.cache_data(ttl=300, show_spinner=False)
 def _cached_results_accuracy_fig(acc_series_json: str, sel_range: str):
     acc_series = json.loads(acc_series_json)
+    acc_series = restore_chart_dates(acc_series)
+    if not acc_series:
+        fig = go.Figure()
+        fig.update_layout(
+            height=300,
+            title=f"Running Real Accuracy Over Time ({sel_range})",
+            paper_bgcolor="#111915",
+            plot_bgcolor="#111915",
+            font=dict(color="#F1F5F2", family="Inter, sans-serif"),
+        )
+        return fig
     s_df = pd.DataFrame(acc_series)
     fig = go.Figure()
     fig.add_trace(
@@ -319,6 +333,9 @@ def _cached_results_accuracy_fig(acc_series_json: str, sel_range: str):
 @st.cache_data(ttl=300, show_spinner=False)
 def _cached_results_bt_fig(chart_rows_json: str):
     chart_rows = json.loads(chart_rows_json)
+    chart_rows = restore_chart_dates(chart_rows)
+    if not chart_rows:
+        return go.Figure()
     fig_bt = px.bar(
         pd.DataFrame(chart_rows),
         x="Category",
@@ -343,6 +360,9 @@ def _cached_results_bt_fig(chart_rows_json: str):
 @st.cache_data(ttl=120, show_spinner=False)
 def _cached_token_usage_fig(usage_chart_json: str):
     rows = json.loads(usage_chart_json)
+    rows = restore_chart_dates(rows)
+    if not rows:
+        return go.Figure()
     df = pd.DataFrame(rows)
     fig = go.Figure()
     fig.add_bar(name="Tokens Granted", x=df["Date"], y=df["Granted"], marker_color="#22C55E")
@@ -2333,7 +2353,7 @@ def open_settings_popup():
             if st.button("Open Cookie Policy", use_container_width=True, key="set_priv_cookie_btn"):
                 _trigger_terms_popup("Cookie Policy")
             if user_ctx["logged_in"]:
-                export_json = json.dumps(export_user_data(user_ctx["email"]), indent=2)
+                export_json = json.dumps(to_json_safe(export_user_data(user_ctx["email"])), indent=2)
                 st.download_button(
                     "Download a Copy of My Data (JSON)",
                     data=export_json,
@@ -3358,7 +3378,22 @@ def _render_top5_cards(db_path: str, sport: str, user_plan: str = "free"):
                 st.markdown(f"- {r}")
 
 
+def safe_section(func):
+    """Wrap a page section so failures show a friendly message + retry."""
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        try:
+            return func(*args, **kwargs)
+        except Exception:
+            logging.exception("Page section failed")
+            st.error("This part couldn't load. Try again.")
+            if st.button("Retry", key=f"_safe_retry_{func.__name__}"):
+                st.rerun()
+    return wrapper
+
+
 @st.fragment
+@safe_section
 def _picks_workspace_fragment():
     sport = render_sport_tabs("picks")
     db_path = get_db_path()
@@ -3375,6 +3410,7 @@ def render_picks_page():
 
 
 @st.fragment
+@safe_section
 def _today_workspace_fragment():
     sport = render_sport_tabs("picks")
     db_path = get_db_path()
@@ -3393,6 +3429,7 @@ def render_today_page():
 # PAGE 2: MATCH PREDICTOR
 # ============================================================
 @st.fragment
+@safe_section
 def _match_predictor_fragment():
     sport = render_sport_tabs("match")
     db_path = get_db_path()
@@ -3821,6 +3858,7 @@ def _render_nfl_match_detail(db_path: str, league: str, home_team: str, away_tea
 # PAGE 3: RESULTS (REAL FORWARD PREDICTIONS + BACKTEST COMPARISON)
 # ============================================================
 @st.fragment
+@safe_section
 def _results_dashboard_fragment():
     st.subheader("Real Prediction Results")
     st.caption("Only picks saved before kickoff are counted here, compared side-by-side with historical backtest results.")
@@ -3938,7 +3976,7 @@ def _results_dashboard_fragment():
     acc_series = report.get("accuracy_series", [])
     if acc_series:
         st.markdown('<div class="chart-slot">', unsafe_allow_html=True)
-        fig = _cached_results_accuracy_fig(json.dumps(acc_series), sel_range)
+        fig = _cached_results_accuracy_fig(json.dumps(to_json_safe(acc_series)), sel_range)
         st.plotly_chart(fig, use_container_width=True)
         st.markdown('</div>', unsafe_allow_html=True)
         with st.expander("Chart Data Table (Screen-Reader / Text Alternative)"):
@@ -4042,7 +4080,7 @@ def _results_dashboard_fragment():
             })
     if chart_rows:
         with st.expander("Historical Backtest Reference Chart"):
-            fig_bt = _cached_results_bt_fig(json.dumps(chart_rows))
+            fig_bt = _cached_results_bt_fig(json.dumps(to_json_safe(chart_rows)))
             st.plotly_chart(fig_bt, use_container_width=True)
             st.markdown("**Chart Data Table (Text Alternative)**")
             st.dataframe(
@@ -4306,6 +4344,7 @@ def _resolve_saved_pick_results(db_path: str, unlocked_picks_json: str, db_sig: 
 
 
 @st.fragment
+@safe_section
 def _dashboard_workspace_fragment():
     user_ctx = get_current_user_plan()
     if not user_ctx["logged_in"]:
@@ -4420,7 +4459,7 @@ def _dashboard_workspace_fragment():
     st.markdown("#### Token Balance & Usage")
     if dash["usage_chart"]:
         st.markdown('<div class="chart-slot" style="min-height:250px;">', unsafe_allow_html=True)
-        st.plotly_chart(_cached_token_usage_fig(json.dumps(dash["usage_chart"])), use_container_width=True)
+        st.plotly_chart(_cached_token_usage_fig(json.dumps(to_json_safe(dash["usage_chart"]))), use_container_width=True)
         st.markdown('</div>', unsafe_allow_html=True)
         with st.expander("Token Usage Chart Table (Text Alternative)"):
             st.dataframe(
@@ -4454,7 +4493,7 @@ def _dashboard_workspace_fragment():
 
     st.markdown("#### My Saved & Unlocked Picks")
     db_path = get_db_path()
-    resolved_picks = _resolve_saved_pick_results(db_path, json.dumps(dash["unlocked_picks"]), _db_mtime_sig(db_path))
+    resolved_picks = _resolve_saved_pick_results(db_path, json.dumps(to_json_safe(dash["unlocked_picks"])), _db_mtime_sig(db_path))
     if resolved_picks:
         for rp in resolved_picks[:15]:
             r_badge = _badge_html(rp["result_label"], rp["result_tone"])
@@ -4525,7 +4564,7 @@ def _dashboard_workspace_fragment():
                 st.success("Marketing consent preference updated.")
                 st.rerun()
 
-        export_payload = json.dumps(export_user_data(prof["email"]), indent=2)
+        export_payload = json.dumps(to_json_safe(export_user_data(prof["email"])), indent=2)
         st.download_button(
             "Download a Copy of My Data (JSON)",
             data=export_payload,

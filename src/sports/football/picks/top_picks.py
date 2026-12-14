@@ -5,6 +5,7 @@ from typing import List, Dict
 import json
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))))
+from src.core.json_safe import to_json_safe
 from src.core.settings import get_settings
 from src.core.weekly_report import DEFAULT_OVERRIDES_PATH, build_weekly_report
 from src.db.models import Match, TeamMatchStats, get_session, init_db
@@ -241,7 +242,7 @@ def save_picks_to_file(picks: List[Dict], db_path: str = None):
     
     os.makedirs(os.path.join(project_root, "results"), exist_ok=True)
     with open(os.path.join(project_root, "results", "top_picks.json"), "w") as f:
-        json.dump(output, f, indent=2)
+        json.dump(to_json_safe(output), f, indent=2)
     
     print(f"Saved {len(picks)} picks to results/top_picks.json")
 

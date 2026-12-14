@@ -1,4 +1,4 @@
-# Python 3.12+ recommended for Streamlit Community Cloud (tested locally on Python 3.15.0)
+# Python pinned to 3.12 for laptop and Streamlit Community Cloud (see .python-version and README "Python version")
 
 # Core data libraries
 pandas==3.1.2

@@ -18,6 +18,7 @@ from src.db.models import (
     init_db,
 )
 from src.core.injuries import get_team_injuries, injury_margin_adjustment
+from src.core.json_safe import to_json_safe
 
 DEFAULT_SPREAD_LINE = 3.5
 DEFAULT_TOTAL_LINE = 224.5
@@ -459,7 +460,7 @@ class BasketballBacktestEngine:
                 bookmaker_prob=pick.get("bookmaker_prob"),
                 value_edge=pick.get("value_edge"),
                 is_value=1 if pick.get("is_value") else 0,
-                reasons=json.dumps(pick.get("reasons", [])),
+                reasons=json.dumps(to_json_safe(pick.get("reasons", []))),
                 status="pending",
             )
             self.session.add(entry)
@@ -576,7 +577,7 @@ def run_basketball_backtest_and_save(
         "results": bt_out["results"],
     }
     with open(results_path, "w") as f:
-        json.dump(output, f, indent=2)
+        json.dump(to_json_safe(output), f, indent=2)
 
     print(f"\nSaved basketball backtest results to {results_path}")
     return output

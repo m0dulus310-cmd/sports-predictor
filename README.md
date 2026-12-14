@@ -105,6 +105,19 @@ Generated from saved local backtest runs (`results/*_backtest_results.json`) —
 
 ## How to Run It
 
+### Python version (pinned: 3.12)
+
+This project is pinned to **Python 3.12** for both laptop and deployment:
+
+- **Laptop:** `.python-version` at the repo root contains `3.12`. Tools that read it (uv, pyenv) will use 3.12 automatically. If your existing `.venv` was created with a different Python (for example 3.15 from `uv`), delete it and recreate it so the pinned version is used:
+  ```bash
+  # Windows (PowerShell): remove old venv, then recreate with the pinned version
+  Remove-Item -Recurse -Force .venv
+  uv venv --python 3.12   # or: py -3.12 -m venv .venv
+  ```
+- **Every library in `requirements.txt` supports 3.12** — verified by resolving the full pinned requirements with pip on Python 3.12 (pandas, numpy, streamlit, sqlalchemy, fastapi, plotly, and the rest all resolve).
+- **Streamlit Community Cloud:** Cloud does **not** read `.python-version` or `runtime.txt`. The Python version is chosen only in the **Advanced settings** dialog when you deploy. Pick **3.12** there so the deployed app matches this pin. Note: you cannot change the Python version of an already-deployed app — to change it, delete the app and redeploy (your subdomain, GitHub coordinates, and secrets are re-entered during redeploy).
+
 ### Quick Start (View the App Immediately with Bundled Snapshot)
 
 The repo includes a small read-only `data/snapshot.db` (~2 MB), so you can launch the web app right away without downloading anything else:
@@ -143,7 +156,7 @@ python -m src.sports.football.stats.compute_stats --compute-all
 python -m src.sports.basketball.stats.compute_stats --compute-all
 python -m src.sports.american_football.stats.compute_stats --compute-all
 
-# 4. Run the full automated test suite (30 checks)
+# 4. Run the full automated test suite (43 checks)
 python tests/test_all.py
 # Or with pytest:
 pytest -v
