@@ -3556,6 +3556,38 @@ def _render_today_section(db_path: str, sport: str, user_plan: str = "free"):
     _draw_match_group("Recommended", view["recommended"], base_idx=0)
     _draw_match_group("Other matches", view["other"], base_idx=len(view["recommended"]))
 
+    if sport == "Football":
+        from src.core.global_football_sync import get_worldwide_today_grouped
+        favs = st.session_state.get("favorite_leagues", ["Premier League", "La Liga", "Champions League"])
+        ww_groups = get_worldwide_today_grouped(db_path=db_path, target_date=target_dt, favorite_leagues=favs)
+        if ww_groups:
+            st.markdown("#### Worldwide Today (By Country)")
+            show_all_ww = st.session_state.get("ww_show_all", False)
+            visible_groups = ww_groups if show_all_ww else ww_groups[:8]
+            for grp in visible_groups:
+                fav_tag = "★ " if grp["has_fav"] else ""
+                with st.expander(f"{fav_tag}[{grp['badge']}] {grp['country']} · {len(grp['matches'])} match(es)", expanded=False):
+                    for wm in grp["matches"][:25]:
+                        w_uid = build_match_uid("Football", wm["match_id"])
+                        w_center = f"{wm['home_score']} - {wm['away_score']}" if wm["home_score"] is not None else wm["kickoff_wat"]
+                        st.markdown(
+                            render_clickable_match_row_html(
+                                match_uid=w_uid,
+                                home_team=wm["home_team"],
+                                away_team=wm["away_team"],
+                                meta_line=f"[{grp['badge']}] {wm['league']} · {wm['quality_badge']}",
+                                center_pill=w_center,
+                                show_actions=False,
+                                aria_when=f"{wm['date']} {wm['kickoff_wat']}",
+                            ),
+                            unsafe_allow_html=True,
+                        )
+            if len(ww_groups) > 8:
+                btn_lbl = "Show fewer countries" if show_all_ww else f"See more ({len(ww_groups) - 8} more countries)"
+                if st.button(btn_lbl, key="ww_toggle_more_btn"):
+                    st.session_state["ww_show_all"] = not show_all_ww
+                    st.rerun()
+
 
 def _render_top5_cards(db_path: str, sport: str, user_plan: str = "free"):
     st.markdown("---")
@@ -5687,10 +5719,11 @@ def render_admin_page():
     with f_col2:
         show_excl = st.checkbox("Show excluded categories (youth/reserve/amateur/women)", value=False, key="admin_reg_excl")
 
+    from src.core.global_football_sync import update_league_manual_priority
     reg_rows = list_registry_leagues(db_path=db_path, status_filter=reg_status_filter, include_excluded=show_excl)
     st.caption(f"Showing {min(len(reg_rows), 50)} of {len(reg_rows)} leagues.")
     for r in reg_rows[:50]:
-        rc1, rc2, rc3, rc4 = st.columns([2.2, 1.2, 1.0, 1.2])
+        rc1, rc2, rc3, rc4, rc5 = st.columns([2.0, 1.1, 0.9, 1.1, 0.9])
         rc1.write(f"[{r['country_code']}] **{r['name']}** ({r['country']})")
         rc2.write(f"{r['quality_badge']} · {r['matches_saved']} matches")
         rc3.write(f"Season {r['current_season'] or '-'}")
@@ -5704,6 +5737,16 @@ def render_admin_page():
         if new_st != r["status"]:
             update_league_status(r["api_id"], new_st, db_path=db_path)
             st.rerun()
+        new_prio = rc5.number_input(
+            "Prio",
+            min_value=0,
+            max_value=9,
+            value=int(r.get("priority", 3)),
+            key=f"reg_prio_{r['api_id']}",
+            label_visibility="collapsed",
+        )
+        if int(new_prio) != int(r.get("priority", 3)):
+            update_league_manual_priority(r["api_id"], int(new_prio), db_path=db_path)
 
 
 # ============================================================

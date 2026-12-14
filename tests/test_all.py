@@ -3568,6 +3568,96 @@ def test_clickable_match_rows_and_popup_url():
     assert "match" not in at.query_params
 
 
+def test_worldwide_sync_team_ids_and_picker_scale():
+    """Verify auto-registration, same-name clubs kept separate by api_team_id, WAT time, no dupes, and 500-league picker speed."""
+    import tempfile
+    import time as _time
+    from datetime import date
+    from src.core.global_football_sync import (
+        get_worldwide_today_grouped,
+        ingest_global_fixtures_payload,
+        record_league_popularity,
+        sync_global_date,
+    )
+    from src.core.league_registry import get_picker_leagues
+    from src.core.smart_scheduler import SmartScheduler
+    from src.db.models import LeagueRegistry, Match, TeamRegistry, get_session
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+        db_path = os.path.join(tmpdir, "ww_test.db")
+        sched = SmartScheduler(
+            daily_limit=90,
+            usage_file=os.path.join(tmpdir, "usage.json"),
+            state_file=os.path.join(tmpdir, "sched.json"),
+        )
+        sample_payload = [
+            {
+                "fixture": {"id": 88001, "date": "2026-12-14T19:00:00+00:00", "status": {"short": "FT"}},
+                "league": {"id": 39, "name": "Premier League", "country": "England", "season": 2026},
+                "teams": {"home": {"id": 42, "name": "Arsenal"}, "away": {"id": 49, "name": "Chelsea"}},
+                "goals": {"home": 2, "away": 1},
+                "score": {"halftime": {"home": 1, "away": 0}, "fulltime": {"home": 2, "away": 1}},
+            },
+            {
+                "fixture": {"id": 88002, "date": "2026-12-14T23:30:00+00:00", "status": {"short": "NS"}},
+                "league": {"id": 128, "name": "Liga Profesional", "country": "Argentina", "season": 2026},
+                "teams": {"home": {"id": 459, "name": "Arsenal"}, "away": {"id": 451, "name": "Boca Juniors"}},
+                "goals": {"home": None, "away": None},
+                "score": {"halftime": {"home": None, "away": None}, "fulltime": {"home": None, "away": None}},
+            },
+            {
+                "fixture": {"id": 88003, "date": "2026-12-14T15:00:00+00:00", "status": {"short": "FT"}},
+                "league": {"id": 7001, "name": "England U21 League", "country": "England", "season": 2026},
+                "teams": {"home": {"id": 9001, "name": "Arsenal U21"}, "away": {"id": 9002, "name": "Chelsea U21"}},
+                "goals": {"home": 1, "away": 1},
+                "score": {"halftime": {"home": 0, "away": 0}, "fulltime": {"home": 1, "away": 1}},
+            },
+        ]
+        r1 = ingest_global_fixtures_payload(sample_payload, db_path=db_path)
+        assert r1["added"] == 2 and r1["new_leagues"] == 3
+        # Re-ingesting identical payload creates zero duplicate matches
+        r2 = ingest_global_fixtures_payload(sample_payload, db_path=db_path)
+        assert r2["added"] == 0 and r2["updated"] == 2
+
+        sess = get_session(db_path)
+        try:
+            # Two Arsenal clubs in different countries remain separate TeamRegistry rows
+            arsenals = sess.query(TeamRegistry).filter(TeamRegistry.name == "Arsenal").all()
+            assert len(arsenals) == 2
+            assert {a.country for a in arsenals} == {"England", "Argentina"}
+            # 23:30 UTC rolled over to 00:30 WAT next day (2026-12-15)
+            arg_m = sess.query(Match).filter(Match.external_id == "api_88002").first()
+            assert arg_m.match_time == "00:30" and arg_m.match_date == date(2026, 12, 15)
+            # U21 league auto-disabled
+            u21_reg = sess.query(LeagueRegistry).filter(LeagueRegistry.api_id == 7001).first()
+            assert u21_reg.status == "Disabled"
+
+            # Scale test: seed 500 leagues and verify picker query speed < 0.5s
+            for k in range(500):
+                sess.add(LeagueRegistry(api_id=50000 + k, name=f"World League {k}", country="World", region="Other", status="Scores only", matches_saved=10))
+            sess.commit()
+        finally:
+            sess.close()
+
+        t0 = _time.perf_counter()
+        picked = get_picker_leagues(db_path=db_path, search_query="World League 42", only_with_data=True)
+        assert _time.perf_counter() - t0 < 0.5
+        assert len(picked) >= 1
+
+        record_league_popularity("Premier League", "open", db_path=db_path)
+        ww = get_worldwide_today_grouped(db_path, date(2026, 12, 14), favorite_leagues=["Premier League"])
+        assert len(ww) == 1 and ww[0]["country"] == "England" and ww[0]["has_fav"] is True
+
+        # Budget cap respected in sync_global_date
+        class _FakeResp:
+            def raise_for_status(self): pass
+            def json(self): return {"errors": [], "response": []}
+        for _ in range(10):
+            assert sync_global_date("2026-12-14", db_path=db_path, scheduler=sched, bucket="upcoming", http_get=lambda *a, **kw: _FakeResp())["ok"] is True
+        blocked = sync_global_date("2026-12-14", db_path=db_path, scheduler=sched, bucket="upcoming", http_get=lambda *a, **kw: _FakeResp())
+        assert blocked["ok"] is False
+
+
 def main():
     """Run all tests."""
     print("=" * 60)
@@ -3625,6 +3715,7 @@ def main():
         ("Team Matcher, Rollover & 90-Min", test_team_matcher_season_rollover_and_90min),
         ("Per-League Gating & Picker", test_per_league_accuracy_gating_and_picker),
         ("Clickable Match Rows & Popup URL", test_clickable_match_rows_and_popup_url),
+        ("Worldwide Sync, Team IDs & Scale", test_worldwide_sync_team_ids_and_picker_scale),
     ]
     
     passed = 0

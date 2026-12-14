@@ -259,6 +259,7 @@ sports-predictor/
 
 ## Multi-League Expansion & Smart Scheduler
 
-- **League Registry (`src/core/league_registry.py`):** Tracks discovered API-Football leagues & cups (`Active`, `Scores only`, `Pending`, `Disabled`), coverage flags (`Full stats`, `Scores only`, `Minimal`), seasons imported, matches saved, and request cost. Youth, reserve, amateur, and women's competitions are excluded by default and can be toggled in the private Admin page.
+- **League Registry (`src/core/league_registry.py`):** Tracks discovered API-Football leagues & cups (`Active`, `Scores only`, `Pending`, `Disabled`), coverage flags (`Full stats`, `Scores only`, `Minimal`), seasons imported, matches saved, aggregate popularity, and request cost. Youth, reserve, amateur, and women's competitions are excluded by default and can be toggled in the private Admin page.
+- **Worldwide Daily Sync & Team IDs (`src/core/global_football_sync.py`):** Fetches all worldwide matches for a date in 1 request, auto-registers unseen leagues, and keys clubs permanently by `api_team_id` (`TeamRegistry`) so same-name clubs in different countries never merge.
 - **Smart Scheduler (`src/core/smart_scheduler.py`):** Enforces a fair-share 90 req/day cap (`live=40`, `upcoming=10`, `results=20`, `backfill=remainder`), resumes cleanly across days, and never downloads the same season twice.
-- **Data Attribution:** Historical European football CSVs & odds via [Football-Data.co.uk](https://www.football-data.co.uk/); live & fixture feeds via [API-Football (API-Sports)](https://www.api-football.com/).
+- **Data Attribution & Commercial Terms:** Historical European football CSVs & odds via [Football-Data.co.uk](https://www.football-data.co.uk/); live & fixture feeds via [API-Football (API-Sports)](https://www.api-football.com/). Note: API-Sports permits website/app integration but restricts standalone JSON reselling and flags betting/gambling platforms for commercial licence review before paid launch.

@@ -22,6 +22,8 @@ class Match(Base):
     fixture_status = Column(String(20))      # e.g. NS, 1H, HT, 2H, FT, AET, PEN, PST
     home_team = Column(String(100), nullable=False)
     away_team = Column(String(100), nullable=False)
+    home_team_api_id = Column(Integer, index=True)
+    away_team_api_id = Column(Integer, index=True)
     home_score = Column(Integer)
     away_score = Column(Integer)
     ht_home_score = Column(Integer)
@@ -190,6 +192,8 @@ class BasketballMatch(Base):
     fixture_status = Column(String(20))      # e.g. NS, 1H, HT, 2H, FT, AET, PEN, PST
     home_team = Column(String(100), nullable=False)
     away_team = Column(String(100), nullable=False)
+    home_team_api_id = Column(Integer, index=True)
+    away_team_api_id = Column(Integer, index=True)
 
     # Final score (no draws in basketball; OT decides winner)
     home_score = Column(Integer)
@@ -375,6 +379,8 @@ class AmericanFootballMatch(Base):
     fixture_status = Column(String(20))      # e.g. NS, 1H, HT, 2H, FT, AET, PEN, PST
     home_team = Column(String(100), nullable=False)
     away_team = Column(String(100), nullable=False)
+    home_team_api_id = Column(Integer, index=True)
+    away_team_api_id = Column(Integer, index=True)
 
     home_score = Column(Integer)
     away_score = Column(Integer)
@@ -590,6 +596,8 @@ class IceHockeyMatch(Base):
     fixture_status = Column(String(20))      # e.g. NS, P1, P2, P3, OT, FT, AOT, AP
     home_team = Column(String(100), nullable=False)
     away_team = Column(String(100), nullable=False)
+    home_team_api_id = Column(Integer, index=True)
+    away_team_api_id = Column(Integer, index=True)
 
     home_score = Column(Integer)             # Final score (incl. OT/SO)
     away_score = Column(Integer)
@@ -720,7 +728,24 @@ class LeagueRegistry(Base):
     seasons_imported = Column(Text, default="[]")
     matches_saved = Column(Integer, default=0)
     request_cost = Column(Integer, default=0)
+    search_count = Column(Integer, default=0)
+    open_count = Column(Integer, default=0)
+    fav_count = Column(Integer, default=0)
+    manual_priority = Column(Integer, default=0)
     last_updated = Column(DateTime)
+
+
+class TeamRegistry(Base):
+    """Permanent API-Football team registry keyed by api_team_id so same-name clubs never merge."""
+
+    __tablename__ = 'team_registry'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    api_team_id = Column(Integer, unique=True, nullable=False, index=True)
+    name = Column(String(120), nullable=False, index=True)
+    country = Column(String(80), nullable=False, default="", index=True)
+    last_league_api_id = Column(Integer)
+    last_seen_at = Column(DateTime, default=datetime.utcnow)
 
 
 def ensure_schema(engine):
@@ -731,6 +756,8 @@ def ensure_schema(engine):
             "leg": "INTEGER",
             "kickoff_utc": "DATETIME",
             "fixture_status": "VARCHAR(20)",
+            "home_team_api_id": "INTEGER",
+            "away_team_api_id": "INTEGER",
             "dc_1x_odds": "FLOAT",
             "dc_x2_odds": "FLOAT",
             "dc_12_odds": "FLOAT",
@@ -756,10 +783,14 @@ def ensure_schema(engine):
             "away_ot": "INTEGER",
             "kickoff_utc": "DATETIME",
             "fixture_status": "VARCHAR(20)",
+            "home_team_api_id": "INTEGER",
+            "away_team_api_id": "INTEGER",
         },
         "american_football_matches": {
             "kickoff_utc": "DATETIME",
             "fixture_status": "VARCHAR(20)",
+            "home_team_api_id": "INTEGER",
+            "away_team_api_id": "INTEGER",
         },
         "basketball_prediction_log": {
             "odds": "FLOAT",
@@ -776,6 +807,12 @@ def ensure_schema(engine):
             "value_edge": "FLOAT",
             "is_value": "INTEGER DEFAULT 0",
             "profit": "FLOAT",
+        },
+        "league_registry": {
+            "search_count": "INTEGER DEFAULT 0",
+            "open_count": "INTEGER DEFAULT 0",
+            "fav_count": "INTEGER DEFAULT 0",
+            "manual_priority": "INTEGER DEFAULT 0",
         },
     }
     with engine.begin() as conn:
