@@ -43,6 +43,11 @@ class Settings(BaseSettings):
         default="your_nfl_api_key_here",
         description="API key for American football data (e.g., SportRadar, MySportsFeeds, etc.)"
     )
+
+    ICE_HOCKEY_API_KEY: str = Field(
+        default="your_ice_hockey_api_key_here",
+        description="API key for API-Sports Hockey (falls back to FOOTBALL_API_KEY if unset)"
+    )
     
     # Odds provider API key
     ODDS_API_KEY: str = Field(
@@ -162,6 +167,18 @@ class Settings(BaseSettings):
             raise ValueError(
                 "AMERICAN_FOOTBALL_API_KEY is not set. "
                 "Add AMERICAN_FOOTBALL_API_KEY (or your API-Sports FOOTBALL_API_KEY) to .env or Streamlit Secrets."
+            )
+
+    def get_ice_hockey_api_key(self) -> str:
+        key = self._resolve_key("ICE_HOCKEY_API_KEY", "your_ice_hockey_api_key_here")
+        if key:
+            return key
+        try:
+            return self.get_football_api_key()
+        except ValueError:
+            raise ValueError(
+                "ICE_HOCKEY_API_KEY is not set. "
+                "Add ICE_HOCKEY_API_KEY (or your API-Sports FOOTBALL_API_KEY) to .env or Streamlit Secrets."
             )
 
     def get_odds_api_key(self) -> str:

@@ -577,6 +577,122 @@ class PlayerInjury(Base):
         return f"<PlayerInjury {self.player_name} {self.team_name} {self.sport} {self.status}>"
 
 
+class IceHockeyMatch(Base):
+    __tablename__ = 'ice_hockey_matches'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    external_id = Column(String(100), unique=True, nullable=False, index=True)
+    league = Column(String(50), nullable=False, index=True)
+    season = Column(String(20), nullable=False, index=True)
+    match_date = Column(Date, nullable=False, index=True)
+    match_time = Column(String(10))          # Kickoff time in Nigeria WAT (HH:MM)
+    kickoff_utc = Column(DateTime)           # Exact UTC kickoff datetime for pre-kickoff checks
+    fixture_status = Column(String(20))      # e.g. NS, P1, P2, P3, OT, FT, AOT, AP
+    home_team = Column(String(100), nullable=False)
+    away_team = Column(String(100), nullable=False)
+
+    home_score = Column(Integer)             # Final score (incl. OT/SO)
+    away_score = Column(Integer)
+    home_reg_score = Column(Integer)         # 60-minute regulation score
+    away_reg_score = Column(Integer)
+    result = Column(String(1))               # H or A (NHL has no ties)
+
+    home_rest_days = Column(Integer)
+    away_rest_days = Column(Integer)
+
+    # Team box score stats
+    home_shots = Column(Integer)
+    away_shots = Column(Integer)
+    home_pp_goals = Column(Integer)
+    away_pp_goals = Column(Integer)
+    home_pim = Column(Integer)
+    away_pim = Column(Integer)
+
+    # Lines / odds
+    home_odds = Column(Float)
+    away_odds = Column(Float)
+    puck_line = Column(Float, default=-1.5)
+    total_line = Column(Float, default=5.5)
+
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    __table_args__ = (
+        UniqueConstraint('external_id', name='uq_nhl_match_external_id'),
+        Index('ix_nhl_match_date_teams', 'match_date', 'home_team', 'away_team'),
+    )
+
+    def __repr__(self):
+        return f"<IceHockeyMatch {self.home_team} vs {self.away_team} ({self.match_date})>"
+
+
+class IceHockeyTeamGameStats(Base):
+    """Pre-game rolling team stats calculated strictly from EARLIER games."""
+    __tablename__ = 'ice_hockey_team_game_stats'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    match_id = Column(Integer, ForeignKey('ice_hockey_matches.id'), nullable=False, index=True)
+    team = Column(String(100), nullable=False, index=True)
+    is_home = Column(Integer, nullable=False)
+
+    games_played_prior = Column(Integer, default=0)
+    sufficient_data = Column(Integer, default=0)
+    rest_days = Column(Integer)
+
+    l5_goals_for = Column(Float)
+    l5_goals_against = Column(Float)
+    l5_shots_for = Column(Float)
+    l5_shots_against = Column(Float)
+    l5_pp_goals = Column(Float)
+    l5_win_pct = Column(Float)
+
+    l10_goals_for = Column(Float)
+    l10_goals_against = Column(Float)
+    l10_shots_for = Column(Float)
+    l10_win_pct = Column(Float)
+
+    venue_win_pct = Column(Float)
+    venue_goals_for = Column(Float)
+    venue_goals_against = Column(Float)
+
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    __table_args__ = (
+        UniqueConstraint('match_id', 'team', name='uq_nhl_team_game_stats'),
+    )
+
+
+class IceHockeyPredictionLog(Base):
+    __tablename__ = 'ice_hockey_prediction_log'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    match_id = Column(Integer, ForeignKey('ice_hockey_matches.id'), nullable=False, index=True)
+    prediction_date = Column(Date, nullable=False, index=True)
+    bet_type = Column(String(50), nullable=False)
+    pick = Column(String(50), nullable=False)
+    confidence = Column(Float)
+    tested_accuracy = Column(Float)
+    sample_size = Column(Integer)
+    odds = Column(Float)
+    model_prob = Column(Float)
+    bookmaker_prob = Column(Float)
+    value_edge = Column(Float)
+    is_value = Column(Integer, default=0)
+    profit = Column(Float)
+    reasons = Column(Text)
+    status = Column(String(20), default='pending')
+    result = Column(String(50))
+    created_at = Column(DateTime, default=datetime.utcnow)
+    resolved_at = Column(DateTime)
+
+    __table_args__ = (
+        UniqueConstraint('match_id', 'bet_type', 'prediction_date', name='uq_nhl_prediction_log'),
+        Index('ix_nhl_pred_log_status_date', 'status', 'prediction_date'),
+    )
+
+    match = relationship("IceHockeyMatch", backref="predictions")
+
+
 def ensure_schema(engine):
     """Add any new columns to existing SQLite tables without losing data."""
     expected_columns = {

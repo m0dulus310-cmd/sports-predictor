@@ -737,6 +737,68 @@ def _basketball_or_nfl_cards(
     }
 
 
+def _ice_hockey_cards(
+    db_path: str,
+    target_date: Optional[date],
+    league_filter: Optional[str],
+    allow_log: bool,
+    current_utc: datetime,
+    paused_set: set,
+    window_hours: Optional[int] = None,
+) -> Dict:
+    from src.db.models import IceHockeyMatch
+    from src.sports.ice_hockey.picks.top_picks import load_ice_hockey_backtest_results, predict_ice_hockey_match
+
+    init_db(db_path)
+    session = get_session(db_path)
+    try:
+        bt_data = load_ice_hockey_backtest_results() or {}
+        bt_types = bt_data.get("bet_types", {})
+        qualified_types = {
+            k for k, v in bt_types.items() if v.get("qualified", False) and k not in paused_set
+        }
+        q = session.query(IceHockeyMatch)
+        if league_filter and league_filter != "All Leagues":
+            q = q.filter(IceHockeyMatch.league == league_filter)
+        if target_date is not None:
+            q = q.filter(IceHockeyMatch.match_date >= target_date, IceHockeyMatch.match_date <= target_date + timedelta(days=2))
+        rows = q.order_by(IceHockeyMatch.match_date.asc(), IceHockeyMatch.id.asc()).all()
+
+        cards = []
+        available_leagues = sorted({r.league for r in rows if r.league})
+        for m in rows:
+            pred = predict_ice_hockey_match(m.home_team, m.away_team, match_date=m.match_date, db_path=db_path)
+            picks = pred.get("picks") or {}
+            best_conf = max((p.get("confidence", 0.0) for p in picks.values()), default=0.0)
+            is_rec = any(p.get("qualified") for p in picks.values()) and pred.get("sufficient_data")
+            cards.append({
+                "match_id": m.id,
+                "sport": "Ice Hockey",
+                "league": m.league,
+                "match_date": m.match_date,
+                "kickoff_wat": m.match_time or "TBD",
+                "home_team": m.home_team,
+                "away_team": m.away_team,
+                "status": m.fixture_status or "NS",
+                "home_score": m.home_score,
+                "away_score": m.away_score,
+                "is_recommended": bool(is_rec),
+                "has_value": False,
+                "best_edge": 0.0,
+                "best_confidence": best_conf,
+                "picks": picks,
+                "sufficient_data": bool(pred.get("sufficient_data")),
+            })
+        return {
+            "cards": cards,
+            "leagues": available_leagues,
+            "next_dates": sorted({c["match_date"] for c in cards}) if cards else [],
+            "qualified_types": sorted(qualified_types),
+        }
+    finally:
+        session.close()
+
+
 def build_today_matches_view(
     db_path: str,
     sport: str = "Football",
@@ -760,6 +822,10 @@ def build_today_matches_view(
 
     if sport == "Football":
         raw = _football_cards(
+            db_path, target_date, league_filter, allow_log, ref_utc, paused_set, window_hours=window_hours
+        )
+    elif sport == "Ice Hockey":
+        raw = _ice_hockey_cards(
             db_path, target_date, league_filter, allow_log, ref_utc, paused_set, window_hours=window_hours
         )
     else:
@@ -825,6 +891,12 @@ def get_picks_page_status(
     elif sport == "Basketball":
         bt_data = load_basketball_backtest_results() or {}
         m_cls, s_cls, enough_col = BasketballMatch, BasketballTeamGameStats, "has_enough_data_l5"
+    elif sport == "Ice Hockey":
+        from src.db.models import IceHockeyMatch, IceHockeyTeamGameStats
+        from src.sports.ice_hockey.picks.top_picks import load_ice_hockey_backtest_results
+        raw_bt = load_ice_hockey_backtest_results() or {}
+        bt_data = {"results": raw_bt.get("bet_types", {})}
+        m_cls, s_cls, enough_col = IceHockeyMatch, IceHockeyTeamGameStats, "sufficient_data"
     else:
         bt_data = load_nfl_backtest_results() or {}
         m_cls, s_cls, enough_col = AmericanFootballMatch, AmericanFootballTeamGameStats, "has_enough_data_l3"
@@ -865,6 +937,11 @@ def get_picks_page_status(
             reason = (
                 f"No upcoming {sport} games are saved for the next {days_ahead} days. "
                 "Run the daily refresh on your laptop (free API-Basketball plans cover yesterday, today, and tomorrow)."
+            )
+        elif sport == "Ice Hockey":
+            reason = (
+                f"No upcoming {sport} (NHL) games are saved for the next {days_ahead} days yet. "
+                "Import NHL history or run the Hockey API sync to populate upcoming games."
             )
         else:
             reason = (

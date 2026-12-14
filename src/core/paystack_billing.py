@@ -763,6 +763,14 @@ def delete_user_account(email: str, db_url: Optional[str] = None) -> bool:
         session.query(TokenLedger).filter(TokenLedger.user_email == clean_email).delete(synchronize_session=False)
         session.query(ConsentRecord).filter(ConsentRecord.user_email == clean_email).delete(synchronize_session=False)
         session.query(SupportFeedback).filter(SupportFeedback.user_email == clean_email).delete(synchronize_session=False)
+        try:
+            from src.db.billing_models import ChatBan, ChatConsent, ChatMember, ChatMessage
+            session.query(ChatMessage).filter(ChatMessage.sender_id == clean_email).delete(synchronize_session=False)
+            session.query(ChatMember).filter(ChatMember.user_id == clean_email).delete(synchronize_session=False)
+            session.query(ChatConsent).filter(ChatConsent.user_id == clean_email).delete(synchronize_session=False)
+            session.query(ChatBan).filter(ChatBan.user_id == clean_email).delete(synchronize_session=False)
+        except Exception:
+            pass
         session.delete(user)
         session.commit()
         return True

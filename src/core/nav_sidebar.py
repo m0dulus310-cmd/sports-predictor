@@ -7,7 +7,7 @@ from src.core.business_config import APP_BRAND_NAME
 from src.core.lucide_icons import SPORT_ICON_NAMES, lucide_svg
 from src.core.ui_motion import email_initials
 
-SPORT_LIST = ("Football", "Basketball", "American Football")
+SPORT_LIST = ("Football", "Basketball", "American Football", "Ice Hockey")
 
 
 def _nav_item_btn(
@@ -73,6 +73,7 @@ def render_sidebar_and_mobile_nav_html(
         _nav_item_btn("page:Match", "Match Predictor", "sliders-horizontal", is_active=(active_page == "Match")),
         _nav_item_btn("page:Results", "Results", "chart-column", is_active=(active_page == "Results")),
         _nav_item_btn("page:Dashboard", "Dashboard", "layout-dashboard", is_active=(active_page == "Dashboard")),
+        _nav_item_btn("page:Groups", "Groups", "message-square", is_active=(active_page == "Groups")),
         _nav_item_btn("popup:Plans", "Plans", "crown", is_active=False),
         (
             f'<div class="ov-sport-group{sports_open_cls}">'
@@ -195,6 +196,7 @@ def render_sidebar_and_mobile_nav_html(
         f'</div>'
         f'<div class="ov-more-links">'
         + _nav_item_btn("page:Dashboard", "Dashboard", "layout-dashboard", active_page == "Dashboard")
+        + _nav_item_btn("page:Groups", "Groups", "message-square", active_page == "Groups")
         + _nav_item_btn("popup:Plans", "Plans ($6 · $15 · $25)", "crown", False)
         + _nav_item_btn("page:About", "Learn & About", "book-open", active_page == "About")
         + _nav_item_btn("popup:Legal", "Legal & Privacy", "scale", False)
@@ -639,11 +641,13 @@ NAV_KEYBOARD_JS_HTML = """
             "page:Match": "nav_bridge_Match",
             "page:Results": "nav_bridge_Results",
             "page:Dashboard": "nav_bridge_Dashboard",
+            "page:Groups": "nav_bridge_Groups",
             "popup:Plans": "nav_bridge_Plans",
             "toggle:sports": "nav_bridge_Sports",
             "sport:Football": "nav_bridge_Sport_Football",
             "sport:Basketball": "nav_bridge_Sport_Basketball",
             "sport:American Football": "nav_bridge_Sport_NFL",
+            "sport:Ice Hockey": "nav_bridge_Sport_IceHockey",
             "page:About": "nav_bridge_About",
             "popup:Legal": "nav_bridge_Legal",
             "popup:Settings": "nav_bridge_Settings",
@@ -659,11 +663,13 @@ NAV_KEYBOARD_JS_HTML = """
             "page:Match": "Match",
             "page:Results": "Results",
             "page:Dashboard": "Dashboard",
+            "page:Groups": "Groups",
             "popup:Plans": "Plans",
             "toggle:sports": "Sports",
             "sport:Football": "Football",
             "sport:Basketball": "Basketball",
             "sport:American Football": "American Football",
+            "sport:Ice Hockey": "Ice Hockey",
             "page:About": "About",
             "popup:Legal": "Terms",
             "popup:Settings": "Settings",

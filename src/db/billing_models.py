@@ -135,6 +135,101 @@ class SupportFeedback(BillingBase):
     created_at = Column(DateTime, default=utcnow_naive, index=True)
 
 
+class ChatGroup(BillingBase):
+    """Invite-only group chat room metadata (stored in billing.db, separate from public snapshot)."""
+
+    __tablename__ = "chat_groups"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    name = Column(String(120), nullable=False)
+    description = Column(String(300), nullable=False, default="")
+    icon = Column(String(16), nullable=False, default="💬")
+    owner_id = Column(String(255), nullable=False, index=True)
+    member_cap = Column(Integer, nullable=False, default=50)
+    invite_code = Column(String(32), nullable=False, unique=True, index=True)
+    invite_code_expiry = Column(DateTime)
+    max_uses = Column(Integer)
+    owner_approves = Column(Integer, nullable=False, default=0)
+    paused = Column(Integer, nullable=False, default=0)
+    closed = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime, default=utcnow_naive, index=True)
+
+
+class ChatMember(BillingBase):
+    """Membership & role within an invite-only group chat."""
+
+    __tablename__ = "chat_members"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    group_id = Column(Integer, nullable=False, index=True)
+    user_id = Column(String(255), nullable=False, index=True)
+    role = Column(String(20), nullable=False, default="member")  # owner | moderator | member | pending
+    muted = Column(Integer, nullable=False, default=0)
+    joined_at = Column(DateTime, default=utcnow_naive)
+
+    __table_args__ = (
+        UniqueConstraint("group_id", "user_id", name="uq_chat_group_member"),
+    )
+
+
+class ChatBan(BillingBase):
+    """Banned user records for a group chat."""
+
+    __tablename__ = "chat_bans"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    group_id = Column(Integer, nullable=False, index=True)
+    user_id = Column(String(255), nullable=False, index=True)
+    banned_at = Column(DateTime, default=utcnow_naive)
+
+    __table_args__ = (
+        UniqueConstraint("group_id", "user_id", name="uq_chat_group_ban"),
+    )
+
+
+class ChatMessage(BillingBase):
+    """Messages in an invite-only group chat (subject to 90-day retention & account purge)."""
+
+    __tablename__ = "chat_messages"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    group_id = Column(Integer, nullable=False, index=True)
+    sender_id = Column(String(255), nullable=False, index=True)
+    text = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=utcnow_naive, index=True)
+    deleted = Column(Integer, nullable=False, default=0)
+    reported = Column(Integer, nullable=False, default=0)
+
+
+class ChatConsent(BillingBase):
+    """Explicit 18+ & community guidelines consent for group chat participation."""
+
+    __tablename__ = "chat_consents"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(String(255), nullable=False, unique=True, index=True)
+    accepted_at = Column(DateTime, default=utcnow_naive)
+    policy_version = Column(String(40), nullable=False)
+    community_guidelines_version = Column(String(40), nullable=False)
+    terms_version = Column(String(40), nullable=False)
+    privacy_version = Column(String(40), nullable=False)
+    adult = Column(Integer, nullable=False, default=1)
+    community_guidelines = Column(Integer, nullable=False, default=1)
+    terms = Column(Integer, nullable=False, default=1)
+    privacy = Column(Integer, nullable=False, default=1)
+
+
+class ChatAuditLog(BillingBase):
+    """Audit trail for group chat moderation and membership events."""
+
+    __tablename__ = "chat_audit_logs"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    action = Column(String(60), nullable=False, index=True)
+    details_json = Column(Text, nullable=False, default="{}")
+    created_at = Column(DateTime, default=utcnow_naive, index=True)
+
+
 def _normalize_db_url(db_url_or_path: Optional[str] = None) -> str:
     if not db_url_or_path:
         url = reload_settings().get_billing_database_url()

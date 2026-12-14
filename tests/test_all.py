@@ -3306,13 +3306,14 @@ def test_results_chart_builders_and_safe_sections():
     app_path = os.path.join(project_root, "src", "streamlit_app.py")
     with open(app_path, encoding="utf-8") as fh:
         app_src = fh.read()
-    assert app_src.count("@safe_section") == 5, "safe_section must wrap all five fragments"
+    assert app_src.count("@safe_section") == 6, "safe_section must wrap all six fragments"
     for frag in (
         "_picks_workspace_fragment",
         "_today_workspace_fragment",
         "_match_predictor_fragment",
         "_results_dashboard_fragment",
         "_dashboard_workspace_fragment",
+        "_groups_workspace_fragment",
     ):
         assert f"@safe_section\ndef {frag}" in app_src
 
@@ -3320,6 +3321,105 @@ def test_results_chart_builders_and_safe_sections():
     with open(cfg_path, encoding="utf-8") as fh:
         cfg = fh.read()
     assert 'showErrorDetails = "none"' in cfg
+
+
+def test_persistent_group_chat_db():
+    """PersistentGroupChatStore persists groups, invites, messages, and purges on account delete."""
+    import tempfile
+    from src.core.group_chat import GroupChatError
+    from src.core.group_chat_db import PersistentGroupChatStore
+    from src.core.paystack_billing import delete_user_account, get_or_create_user
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+        db_url = f"sqlite:///{os.path.join(tmpdir, 'billing_test.db').replace(os.sep, '/')}"
+        store = PersistentGroupChatStore(db_url_or_path=db_url)
+        get_or_create_user("owner@example.com", "Owner", db_url=db_url)
+        get_or_create_user("member@example.com", "Member", db_url=db_url)
+
+        assert not store.has_consent("owner@example.com")
+        store.record_consent("owner@example.com", {"adult": True, "community_guidelines": True, "terms": True, "privacy": True})
+        assert store.has_consent("owner@example.com")
+
+        g = store.create_group("owner@example.com", "NHL Picks Room", "Discuss NHL")
+        assert g["invite_code"].startswith("OM-")
+
+        joined = store.join_group_by_code(g["invite_code"], "member@example.com")
+        assert joined["id"] == g["id"]
+
+        msg = store.send_message(g["id"], "member@example.com", "<b>Go Oilers</b>")
+        assert msg["safe_text"] == "&lt;b&gt;Go Oilers&lt;/b&gt;"
+        assert len(store.get_messages(g["id"], "owner@example.com")) == 1
+
+        try:
+            store.send_message(g["id"], "member@example.com", "<b>Go Oilers</b>")
+            raise AssertionError("Duplicate message within 5 min should fail")
+        except GroupChatError:
+            pass
+
+        assert delete_user_account("member@example.com", db_url=db_url) is True
+        assert len(store.get_messages(g["id"], "owner@example.com")) == 0
+
+
+def test_sport_plugin_registry():
+    """All 4 sports are registered in the shared sport plug-in registry."""
+    from src.sports.registry import get_sport_plugin, list_sport_names
+
+    names = list_sport_names()
+    for sp in ("Football", "Basketball", "American Football", "Ice Hockey"):
+        assert sp in names
+    nhl = get_sport_plugin("Ice Hockey")
+    assert nhl is not None
+    assert "NHL" in nhl.leagues
+    assert "game_winner" in nhl.bet_types
+
+
+def test_ice_hockey_pipeline_and_no_leakage():
+    """Ice Hockey CSV import, strictly-earlier stats, backtest thresholds, and prediction work cleanly."""
+    import csv
+    import tempfile
+    from datetime import date, timedelta
+    from src.db.models import IceHockeyMatch, IceHockeyTeamGameStats, get_session, init_db
+    from src.sports.ice_hockey.importers.csv_importer import import_nhl_csv
+    from src.sports.ice_hockey.stats.compute_stats import compute_ice_hockey_stats
+    from src.sports.ice_hockey.backtest.predict import run_ice_hockey_backtest
+    from src.sports.ice_hockey.picks.top_picks import predict_ice_hockey_match
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+        db_path = os.path.join(tmpdir, "nhl_test.db")
+        csv_path = os.path.join(tmpdir, "nhl.csv")
+        start = date(2025, 10, 1)
+        teams = ["Toronto Maple Leafs", "Boston Bruins", "Edmonton Oilers", "Florida Panthers"]
+        with open(csv_path, "w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(["date", "season", "home_team", "away_team", "home_score", "away_score", "home_shots", "away_shots"])
+            for i in range(40):
+                d = start + timedelta(days=i * 2)
+                h = teams[i % len(teams)]
+                a = teams[(i + 1) % len(teams)]
+                w.writerow([d.isoformat(), "2025", h, a, 4 if i % 2 == 0 else 2, 2 if i % 2 == 0 else 3, 32, 28])
+
+        res = import_nhl_csv(csv_path, db_path=db_path)
+        assert res["added"] == 40
+        st_res = compute_ice_hockey_stats(db_path=db_path, min_prior_games=5)
+        assert st_res["matches_processed"] == 40
+
+        session = get_session(db_path)
+        try:
+            first_m = session.query(IceHockeyMatch).order_by(IceHockeyMatch.match_date.asc()).first()
+            first_stat = session.query(IceHockeyTeamGameStats).filter(IceHockeyTeamGameStats.match_id == first_m.id).first()
+            assert first_stat.games_played_prior == 0
+            assert first_stat.sufficient_data == 0
+        finally:
+            session.close()
+
+        bt = run_ice_hockey_backtest(db_path=db_path, save_path=None)
+        # With <50 test games, bet types must NOT qualify
+        for bt_info in bt["bet_types"].values():
+            assert bt_info["qualified"] is False
+
+        pred = predict_ice_hockey_match("Toronto Maple Leafs", "Boston Bruins", db_path=db_path)
+        assert pred["sufficient_data"] is True
+        assert "game_winner" in pred["picks"]
 
 
 def main():
@@ -3372,6 +3472,9 @@ def main():
         ("Group Chat Domain", test_group_chat_domain),
         ("JSON Safe Dates Roundtrip", test_json_safe_roundtrip),
         ("Results Chart Builders & Safe Sections", test_results_chart_builders_and_safe_sections),
+        ("Persistent Group Chat DB", test_persistent_group_chat_db),
+        ("Sport Plugin Registry", test_sport_plugin_registry),
+        ("Ice Hockey Pipeline & No Leakage", test_ice_hockey_pipeline_and_no_leakage),
     ]
     
     passed = 0

@@ -145,6 +145,7 @@ from src.core.weekly_report import (
 )
 from src.db.models import (
     AmericanFootballMatch,
+    IceHockeyMatch,
     AmericanFootballPredictionLog,
     AmericanFootballTeamGameStats,
     BasketballMatch,
@@ -266,6 +267,8 @@ def _cached_match_leagues_and_teams(db_path: str, sport: str, selected_league: O
             model_cls = Match
         elif sport == "Basketball":
             model_cls = BasketballMatch
+        elif sport == "Ice Hockey":
+            model_cls = IceHockeyMatch
         else:
             model_cls = AmericanFootballMatch
         leagues = sorted({r[0] for r in session.query(model_cls.league).distinct().all() if r[0]})
@@ -1493,9 +1496,9 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-PAGES = ["Today", "Picks", "Match", "Results", "Dashboard", "Account", "About"]
+PAGES = ["Today", "Picks", "Match", "Results", "Dashboard", "Groups", "Account", "About"]
 EXTRA_PAGES = {"legal": "Legal", "admin": "Admin"}
-SPORTS = ["Football", "Basketball", "American Football"]
+SPORTS = ["Football", "Basketball", "American Football", "Ice Hockey"]
 NLRC_HELP_URL = "https://www.nlrc.gov.ng/"
 
 
@@ -2657,6 +2660,8 @@ def render_top_nav() -> str:
         "accuracy": "Results",
         "log": "Results",
         "dashboard": "Dashboard",
+        "groups": "Groups",
+        "chat": "Groups",
         "tokens": "Dashboard",
         "profile": "Dashboard",
         "account": "Account",
@@ -2736,12 +2741,14 @@ def render_top_nav() -> str:
         st.button("Match", key="nav_bridge_Match", on_click=_nav_to, args=("Match", "match"))
         st.button("Results", key="nav_bridge_Results", on_click=_nav_to, args=("Results", "results"))
         st.button("Dashboard", key="nav_bridge_Dashboard", on_click=_nav_to, args=("Dashboard", "dashboard"))
+        st.button("Groups", key="nav_bridge_Groups", on_click=_nav_to, args=("Groups", "groups"))
         if st.button("Plans", key="nav_bridge_Plans"):
             open_plans_popup()
         st.button("Sports", key="nav_bridge_Sports", on_click=_toggle_sports_nav)
         st.button("Football", key="nav_bridge_Sport_Football", on_click=_select_global_sport, args=("Football",))
         st.button("Basketball", key="nav_bridge_Sport_Basketball", on_click=_select_global_sport, args=("Basketball",))
         st.button("American Football", key="nav_bridge_Sport_NFL", on_click=_select_global_sport, args=("American Football",))
+        st.button("Ice Hockey", key="nav_bridge_Sport_IceHockey", on_click=_select_global_sport, args=("Ice Hockey",))
         st.button("About", key="nav_bridge_About", on_click=_nav_to, args=("About", "about"))
         if st.button("Terms", key="nav_bridge_Legal"):
             _trigger_terms_popup("Terms of Use")
@@ -2854,12 +2861,12 @@ def render_sport_tabs(key_prefix: str) -> str:
     if f"{key_prefix}_prev_idx" not in st.session_state:
         st.session_state[f"{key_prefix}_prev_idx"] = 0
 
-    icons = {"Football": "Football", "Basketball": "Basketball", "American Football": "NFL"}
+    icons = {"Football": "Football", "Basketball": "Basketball", "American Football": "NFL", "Ice Hockey": "NHL"}
     cur_sport = st.session_state[f"{key_prefix}_sport"]
     cur_idx = SPORTS.index(cur_sport) if cur_sport in SPORTS else 0
     prev_idx = st.session_state.get(f"{key_prefix}_prev_idx", cur_idx)
 
-    cols = st.columns(3)
+    cols = st.columns(len(SPORTS))
     for col, sp in zip(cols, SPORTS):
         active = cur_sport == sp
         with col:
@@ -2898,6 +2905,11 @@ def _get_sport_market_chips(sport: str, league: str = "") -> list:
     elif sport == "Basketball":
         bt = load_basketball_backtest_results() or {}
         order = ("game_winner", "point_spread", "total_points")
+    elif sport == "Ice Hockey":
+        from src.sports.ice_hockey.picks.top_picks import load_ice_hockey_backtest_results
+        raw_bt = load_ice_hockey_backtest_results() or {}
+        bt = {"results": raw_bt.get("bet_types", {})}
+        order = ("game_winner", "puck_line", "total_goals")
     else:
         bt = load_nfl_backtest_results() or {}
         order = ("game_winner", "point_spread", "total_points")
@@ -3040,6 +3052,49 @@ def _render_match_detail_panel(card: dict, user_plan: str = "free"):
                     st.markdown(f"- {card['home_team']}: {card['home_form']}")
                 if card.get("away_form"):
                     st.markdown(f"- {card['away_team']}: {card['away_form']}")
+
+    if unlock.get("charged"):
+        st.rerun(scope="app")
+
+
+def _render_ice_hockey_match_detail(db_path: str, league: str, home_team: str, away_team: str):
+    from src.sports.ice_hockey.picks.top_picks import predict_ice_hockey_match
+
+    pred = predict_ice_hockey_match(home_team, away_team, db_path=db_path)
+    if not pred.get("sufficient_data"):
+        st.info(pred.get("reason") or "Not enough earlier NHL games saved for these teams yet.")
+        return
+
+    unlock = _consume_match_unlock_if_needed("Ice Hockey", league, home_team, away_team, label=f"{home_team} vs {away_team}")
+    if not unlock.get("allowed"):
+        return
+
+    picks = pred.get("picks") or {}
+    card_items = []
+    for bt_key, bt_lbl in (("game_winner", "Game Winner"), ("puck_line", "Puck Line"), ("total_goals", "Total Goals")):
+        p = picks.get(bt_key)
+        if not p:
+            continue
+        card_items.append({
+            "bet_type": bt_lbl,
+            "pick": p["pick"],
+            "confidence": p.get("confidence", 0.5),
+            "qualified": bool(p.get("qualified")),
+            "tested_accuracy": p.get("tested_accuracy"),
+            "sample_size": p.get("sample_size"),
+            "reasons": p.get("reasons") or [],
+        })
+    st.markdown(render_bet_type_cards_html(card_items), unsafe_allow_html=True)
+
+    hs = pred.get("home_stats") or {}
+    as_ = pred.get("away_stats") or {}
+    with st.expander("Team stats (Prior games only)"):
+        st.markdown(render_pair_bars_html([
+            (f"{home_team} L5 goals for", hs.get("l5_goals_for")),
+            (f"{away_team} L5 goals for", as_.get("l5_goals_for")),
+            (f"{home_team} L5 goals against", hs.get("l5_goals_against")),
+            (f"{away_team} L5 goals against", as_.get("l5_goals_against")),
+        ]), unsafe_allow_html=True)
 
     if unlock.get("charged"):
         st.rerun(scope="app")
@@ -3472,6 +3527,8 @@ def _match_predictor_fragment():
         _render_football_match_detail(db_path, selected_league, home_team, away_team)
     elif sport == "Basketball":
         _render_basketball_match_detail(db_path, selected_league, home_team, away_team)
+    elif sport == "Ice Hockey":
+        _render_ice_hockey_match_detail(db_path, selected_league, home_team, away_team)
     else:
         _render_nfl_match_detail(db_path, selected_league, home_team, away_team)
 
@@ -3644,6 +3701,49 @@ def _render_football_match_detail(db_path: str, league: str, home_team: str, awa
         st.rerun(scope="app")
 
 
+def _render_ice_hockey_match_detail(db_path: str, league: str, home_team: str, away_team: str):
+    from src.sports.ice_hockey.picks.top_picks import predict_ice_hockey_match
+
+    pred = predict_ice_hockey_match(home_team, away_team, db_path=db_path)
+    if not pred.get("sufficient_data"):
+        st.info(pred.get("reason") or "Not enough earlier NHL games saved for these teams yet.")
+        return
+
+    unlock = _consume_match_unlock_if_needed("Ice Hockey", league, home_team, away_team, label=f"{home_team} vs {away_team}")
+    if not unlock.get("allowed"):
+        return
+
+    picks = pred.get("picks") or {}
+    card_items = []
+    for bt_key, bt_lbl in (("game_winner", "Game Winner"), ("puck_line", "Puck Line"), ("total_goals", "Total Goals")):
+        p = picks.get(bt_key)
+        if not p:
+            continue
+        card_items.append({
+            "bet_type": bt_lbl,
+            "pick": p["pick"],
+            "confidence": p.get("confidence", 0.5),
+            "qualified": bool(p.get("qualified")),
+            "tested_accuracy": p.get("tested_accuracy"),
+            "sample_size": p.get("sample_size"),
+            "reasons": p.get("reasons") or [],
+        })
+    st.markdown(render_bet_type_cards_html(card_items), unsafe_allow_html=True)
+
+    hs = pred.get("home_stats") or {}
+    as_ = pred.get("away_stats") or {}
+    with st.expander("Team stats (Prior games only)"):
+        st.markdown(render_pair_bars_html([
+            (f"{home_team} L5 goals for", hs.get("l5_goals_for")),
+            (f"{away_team} L5 goals for", as_.get("l5_goals_for")),
+            (f"{home_team} L5 goals against", hs.get("l5_goals_against")),
+            (f"{away_team} L5 goals against", as_.get("l5_goals_against")),
+        ]), unsafe_allow_html=True)
+
+    if unlock.get("charged"):
+        st.rerun(scope="app")
+
+
 def _render_basketball_match_detail(db_path: str, league: str, home_team: str, away_team: str):
     session = get_session(db_path)
     hl = session.query(BasketballMatch).filter(
@@ -3751,6 +3851,49 @@ def _render_basketball_match_detail(db_path: str, league: str, home_team: str, a
         st.rerun(scope="app")
 
 
+def _render_ice_hockey_match_detail(db_path: str, league: str, home_team: str, away_team: str):
+    from src.sports.ice_hockey.picks.top_picks import predict_ice_hockey_match
+
+    pred = predict_ice_hockey_match(home_team, away_team, db_path=db_path)
+    if not pred.get("sufficient_data"):
+        st.info(pred.get("reason") or "Not enough earlier NHL games saved for these teams yet.")
+        return
+
+    unlock = _consume_match_unlock_if_needed("Ice Hockey", league, home_team, away_team, label=f"{home_team} vs {away_team}")
+    if not unlock.get("allowed"):
+        return
+
+    picks = pred.get("picks") or {}
+    card_items = []
+    for bt_key, bt_lbl in (("game_winner", "Game Winner"), ("puck_line", "Puck Line"), ("total_goals", "Total Goals")):
+        p = picks.get(bt_key)
+        if not p:
+            continue
+        card_items.append({
+            "bet_type": bt_lbl,
+            "pick": p["pick"],
+            "confidence": p.get("confidence", 0.5),
+            "qualified": bool(p.get("qualified")),
+            "tested_accuracy": p.get("tested_accuracy"),
+            "sample_size": p.get("sample_size"),
+            "reasons": p.get("reasons") or [],
+        })
+    st.markdown(render_bet_type_cards_html(card_items), unsafe_allow_html=True)
+
+    hs = pred.get("home_stats") or {}
+    as_ = pred.get("away_stats") or {}
+    with st.expander("Team stats (Prior games only)"):
+        st.markdown(render_pair_bars_html([
+            (f"{home_team} L5 goals for", hs.get("l5_goals_for")),
+            (f"{away_team} L5 goals for", as_.get("l5_goals_for")),
+            (f"{home_team} L5 goals against", hs.get("l5_goals_against")),
+            (f"{away_team} L5 goals against", as_.get("l5_goals_against")),
+        ]), unsafe_allow_html=True)
+
+    if unlock.get("charged"):
+        st.rerun(scope="app")
+
+
 def _render_nfl_match_detail(db_path: str, league: str, home_team: str, away_team: str):
     session = get_session(db_path)
     hl = session.query(AmericanFootballMatch).filter(
@@ -3849,6 +3992,49 @@ def _render_nfl_match_detail(db_path: str, league: str, home_team: str, away_tea
             (f"{away_team} L3 pts for", as_.l3_pts_for),
         ]), unsafe_allow_html=True)
         st.caption(f"Seasons: {home_team} {hs.season_wins}W-{hs.season_losses}L · {away_team} {as_.season_wins}W-{as_.season_losses}L")
+
+    if unlock.get("charged"):
+        st.rerun(scope="app")
+
+
+def _render_ice_hockey_match_detail(db_path: str, league: str, home_team: str, away_team: str):
+    from src.sports.ice_hockey.picks.top_picks import predict_ice_hockey_match
+
+    pred = predict_ice_hockey_match(home_team, away_team, db_path=db_path)
+    if not pred.get("sufficient_data"):
+        st.info(pred.get("reason") or "Not enough earlier NHL games saved for these teams yet.")
+        return
+
+    unlock = _consume_match_unlock_if_needed("Ice Hockey", league, home_team, away_team, label=f"{home_team} vs {away_team}")
+    if not unlock.get("allowed"):
+        return
+
+    picks = pred.get("picks") or {}
+    card_items = []
+    for bt_key, bt_lbl in (("game_winner", "Game Winner"), ("puck_line", "Puck Line"), ("total_goals", "Total Goals")):
+        p = picks.get(bt_key)
+        if not p:
+            continue
+        card_items.append({
+            "bet_type": bt_lbl,
+            "pick": p["pick"],
+            "confidence": p.get("confidence", 0.5),
+            "qualified": bool(p.get("qualified")),
+            "tested_accuracy": p.get("tested_accuracy"),
+            "sample_size": p.get("sample_size"),
+            "reasons": p.get("reasons") or [],
+        })
+    st.markdown(render_bet_type_cards_html(card_items), unsafe_allow_html=True)
+
+    hs = pred.get("home_stats") or {}
+    as_ = pred.get("away_stats") or {}
+    with st.expander("Team stats (Prior games only)"):
+        st.markdown(render_pair_bars_html([
+            (f"{home_team} L5 goals for", hs.get("l5_goals_for")),
+            (f"{away_team} L5 goals for", as_.get("l5_goals_for")),
+            (f"{home_team} L5 goals against", hs.get("l5_goals_against")),
+            (f"{away_team} L5 goals against", as_.get("l5_goals_against")),
+        ]), unsafe_allow_html=True)
 
     if unlock.get("charged"):
         st.rerun(scope="app")
@@ -4613,6 +4799,201 @@ def render_dashboard_page():
     _dashboard_workspace_fragment()
 
 
+@st.fragment
+@safe_section
+def _groups_workspace_fragment():
+    from src.core.group_chat import GroupChatError
+    from src.core.group_chat_db import PersistentGroupChatStore
+
+    user_ctx = get_current_user_plan()
+    st.markdown(
+        '<div class="page-head"><h1>Invite-Only Groups</h1>'
+        '<p class="muted-sub">Private discussion rooms for verified members. '
+        'Only people with an invite code can join.</p></div>',
+        unsafe_allow_html=True,
+    )
+
+    if not user_ctx["logged_in"]:
+        _render_signin_gate_card("join or create an invite-only group", key_suffix="groups_gate")
+        return
+
+    user_email = user_ctx["email"]
+    store = PersistentGroupChatStore()
+
+    if not store.has_consent(user_email):
+        st.info("Before joining or creating a group, please confirm the rules below.")
+        with st.form("group_chat_consent_form"):
+            c_adult = st.checkbox("I confirm I am 18 years or older.", key="gc_c_adult")
+            c_guide = st.checkbox("I agree to follow the Community Guidelines (no spam, abuse, or guaranteed-win claims).", key="gc_c_guide")
+            c_terms = st.checkbox("I accept the Terms of Use.", key="gc_c_terms")
+            c_priv = st.checkbox("I accept the Privacy Policy (messages are kept up to 90 days and removed if I delete my account).", key="gc_c_priv")
+            if st.form_submit_button("Accept & Continue", type="primary"):
+                try:
+                    store.record_consent(
+                        user_email,
+                        {
+                            "adult": c_adult,
+                            "community_guidelines": c_guide,
+                            "terms": c_terms,
+                            "privacy": c_priv,
+                        },
+                    )
+                    st.success("Preferences saved.")
+                    st.rerun()
+                except GroupChatError as exc:
+                    st.warning(str(exc))
+        return
+
+    col_join, col_create = st.columns(2)
+    with col_join:
+        with st.expander("Join a group with an invite code", expanded=False):
+            with st.form("join_group_form"):
+                code_in = st.text_input("Invite code (e.g. OM-ABCD-EFGH)", key="gc_join_code")
+                if st.form_submit_button("Join group", type="primary"):
+                    try:
+                        joined = store.join_group_by_code(code_in, user_email)
+                        if joined.get("my_role") == "pending":
+                            st.info(f"Request sent to **{joined['name']}**. Waiting for owner approval.")
+                        else:
+                            st.success(f"Joined **{joined['name']}**!")
+                        st.session_state["gc_selected_group_id"] = joined["id"]
+                        st.rerun()
+                    except GroupChatError as exc:
+                        st.warning(str(exc))
+
+    with col_create:
+        with st.expander("Create a new private group", expanded=False):
+            with st.form("create_group_form"):
+                g_name = st.text_input("Group name", max_chars=80, key="gc_new_name")
+                g_desc = st.text_input("Short description (optional)", max_chars=200, key="gc_new_desc")
+                g_cap = st.number_input("Member limit", min_value=2, max_value=200, value=50, key="gc_new_cap")
+                if st.form_submit_button("Create group", type="primary"):
+                    try:
+                        created = store.create_group(
+                            owner_id=user_email,
+                            name=g_name,
+                            description=g_desc,
+                            member_cap=int(g_cap),
+                        )
+                        st.success(f"Created **{created['name']}**! Invite code: `{created['invite_code']}`")
+                        st.session_state["gc_selected_group_id"] = created["id"]
+                        st.rerun()
+                    except GroupChatError as exc:
+                        st.warning(str(exc))
+
+    groups = store.get_groups_for_user(user_email)
+    if not groups:
+        st.markdown(
+            '<div class="ov-empty-state"><h3>No groups yet</h3>'
+            '<p>Join an existing group using an invite code, or create your own private room above.</p></div>',
+            unsafe_allow_html=True,
+        )
+        return
+
+    group_map = {g["id"]: g for g in groups}
+    default_gid = st.session_state.get("gc_selected_group_id")
+    if default_gid not in group_map:
+        default_gid = groups[0]["id"]
+
+    sel_gid = st.selectbox(
+        "Your groups",
+        options=[g["id"] for g in groups],
+        index=[g["id"] for g in groups].index(default_gid),
+        format_func=lambda gid: f"{group_map[gid]['icon']} {group_map[gid]['name']} ({group_map[gid]['member_count']}/{group_map[gid]['member_cap']})",
+        key="gc_group_select",
+    )
+    st.session_state["gc_selected_group_id"] = sel_gid
+    active_g = group_map[sel_gid]
+
+    st.markdown(
+        f'<div class="card" style="padding:0.9rem 1.1rem; margin-bottom:0.8rem;">'
+        f'<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">'
+        f'<div><strong>{html.escape(active_g["icon"])} {html.escape(active_g["name"])}</strong>'
+        f'<div class="card-meta">{html.escape(active_g["description"] or "Private OddVault group")} · '
+        f'{active_g["member_count"]}/{active_g["member_cap"]} members · Role: {html.escape(active_g["my_role"].title())}</div></div>'
+        f'<div><code>{html.escape(active_g["invite_code"])}</code></div>'
+        f'</div></div>',
+        unsafe_allow_html=True,
+    )
+
+    if active_g["my_role"] in ("owner", "moderator"):
+        with st.expander("Group settings & moderation", expanded=False):
+            c1, c2, c3 = st.columns(3)
+            with c1:
+                if st.button("New invite code", key=f"gc_regen_{sel_gid}"):
+                    new_code = store.regenerate_invite_code(sel_gid, user_email)
+                    st.success(f"New invite code: `{new_code}`")
+                    st.rerun()
+            with c2:
+                pause_lbl = "Resume joining" if active_g["paused"] else "Pause joining"
+                if st.button(pause_lbl, key=f"gc_pause_{sel_gid}"):
+                    store.set_group_paused(sel_gid, not active_g["paused"], user_email)
+                    st.rerun()
+            with c3:
+                appr_lbl = "Auto-approve joins" if active_g["owner_approves"] else "Require approval"
+                if st.button(appr_lbl, key=f"gc_appr_{sel_gid}"):
+                    store.set_owner_approves(sel_gid, not active_g["owner_approves"], user_email)
+                    st.rerun()
+
+            members = store.list_members(sel_gid, user_email)
+            pending = [m for m in members if m["role"] == "pending"]
+            if pending:
+                st.markdown("**Pending requests**")
+                for pm in pending:
+                    pc1, pc2 = st.columns([3, 1])
+                    pc1.write(pm["user_id"])
+                    if pc2.button("Approve", key=f"gc_approve_{sel_gid}_{pm['user_id']}"):
+                        store.approve_membership(sel_gid, pm["user_id"], actor_id=user_email)
+                        st.rerun()
+
+            non_owners = [m for m in members if m["role"] in ("moderator", "member")]
+            if non_owners:
+                st.markdown("**Members**")
+                for mem in non_owners:
+                    mc1, mc2, mc3 = st.columns([3, 1, 1])
+                    mc1.write(f"{mem['user_id']} ({mem['role']}{' · muted' if mem['muted'] else ''})")
+                    mute_lbl = "Unmute" if mem["muted"] else "Mute"
+                    if mc2.button(mute_lbl, key=f"gc_mute_{sel_gid}_{mem['user_id']}"):
+                        store.set_member_muted(sel_gid, mem["user_id"], not mem["muted"], user_email)
+                        st.rerun()
+                    if mc3.button("Remove", key=f"gc_rm_{sel_gid}_{mem['user_id']}"):
+                        store.remove_membership(sel_gid, mem["user_id"], user_email)
+                        st.rerun()
+
+    messages = store.get_messages(sel_gid, user_email)
+    if not messages:
+        st.caption("No messages yet. Start the conversation below.")
+    else:
+        for msg in messages:
+            sender_disp = msg["sender_id"].split("@", 1)[0]
+            ts = msg["created_at"].strftime("%b %d %H:%M") if msg.get("created_at") else ""
+            st.markdown(
+                f'<div class="card" style="padding:0.65rem 0.9rem; margin-bottom:0.45rem;">'
+                f'<div class="card-meta" style="font-size:0.78rem;"><strong>{html.escape(sender_disp)}</strong> · {html.escape(ts)}</div>'
+                f'<div style="margin-top:0.2rem;">{msg["safe_text"]}</div>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+
+    if active_g["closed"]:
+        st.warning("This group is closed.")
+    elif active_g["my_muted"]:
+        st.warning("You are currently muted in this group.")
+    else:
+        with st.form(f"send_msg_form_{sel_gid}", clear_on_submit=True):
+            msg_in = st.text_input("Write a message", max_chars=500, key=f"gc_msg_in_{sel_gid}")
+            if st.form_submit_button("Send", type="primary"):
+                try:
+                    store.send_message(sel_gid, user_email, msg_in)
+                    st.rerun()
+                except GroupChatError as exc:
+                    st.warning(str(exc))
+
+
+def render_groups_page():
+    _groups_workspace_fragment()
+
+
 # ============================================================
 # PAGE 6: ACCOUNT & TEST-MODE BILLING
 # ============================================================
@@ -5032,6 +5413,8 @@ def main():
         render_results_page()
     elif page == "Dashboard":
         render_dashboard_page()
+    elif page == "Groups":
+        render_groups_page()
     elif page == "Account":
         render_account_page()
     elif page == "Legal":
