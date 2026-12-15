@@ -40,10 +40,11 @@ def render_sidebar_and_mobile_nav_html(
     sports_expanded: bool = False,
     more_drawer_open: bool = False,
     logo_svg: str = "",
+    available_sports: Optional[tuple] = None,
 ) -> str:
     """Build both the desktop 72px->240px hover-expanding sidebar AND mobile <768px bottom bar + drawer."""
     sport_items_html = []
-    for sp in SPORT_LIST:
+    for sp in (available_sports or SPORT_LIST):
         sp_active = (active_sport == sp)
         sp_ico = lucide_svg(
             SPORT_ICON_NAMES.get(sp, "trophy"),

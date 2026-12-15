@@ -2969,6 +2969,9 @@ def render_top_nav() -> str:
     more_drawer_open = bool(st.session_state.get("nav_more_drawer_open", False))
 
     logo_svg = _read_logo_svg()
+    from src.sports.ice_hockey.collectors.api_hockey import get_nhl_readiness
+    nhl_status = get_nhl_readiness(get_db_path())
+    avail_sports = ("Football", "Basketball", "American Football", "Ice Hockey") if nhl_status["ready"] else ("Football", "Basketball", "American Football")
     nav_html = render_sidebar_and_mobile_nav_html(
         active_page=active_page,
         active_sport=active_sport,
@@ -2976,6 +2979,7 @@ def render_top_nav() -> str:
         sports_expanded=sports_expanded,
         more_drawer_open=more_drawer_open,
         logo_svg=logo_svg,
+        available_sports=avail_sports,
     )
     st.markdown(nav_html, unsafe_allow_html=True)
 
@@ -3117,18 +3121,25 @@ def render_top_nav() -> str:
 
 
 def render_sport_tabs(key_prefix: str) -> str:
-    if f"{key_prefix}_sport" not in st.session_state:
+    from src.sports.ice_hockey.collectors.api_hockey import get_nhl_readiness
+    nhl_status = get_nhl_readiness(get_db_path())
+    active_sports = (
+        ["Football", "Basketball", "American Football", "Ice Hockey"]
+        if nhl_status["ready"]
+        else ["Football", "Basketball", "American Football"]
+    )
+    if f"{key_prefix}_sport" not in st.session_state or st.session_state[f"{key_prefix}_sport"] not in active_sports:
         st.session_state[f"{key_prefix}_sport"] = "Football"
     if f"{key_prefix}_prev_idx" not in st.session_state:
         st.session_state[f"{key_prefix}_prev_idx"] = 0
 
     icons = {"Football": "Football", "Basketball": "Basketball", "American Football": "NFL", "Ice Hockey": "NHL"}
     cur_sport = st.session_state[f"{key_prefix}_sport"]
-    cur_idx = SPORTS.index(cur_sport) if cur_sport in SPORTS else 0
+    cur_idx = active_sports.index(cur_sport) if cur_sport in active_sports else 0
     prev_idx = st.session_state.get(f"{key_prefix}_prev_idx", cur_idx)
 
-    cols = st.columns(len(SPORTS))
-    for col, sp in zip(cols, SPORTS):
+    cols = st.columns(len(active_sports))
+    for col, sp in zip(cols, active_sports):
         active = cur_sport == sp
         with col:
             st.button(
@@ -3139,6 +3150,10 @@ def render_sport_tabs(key_prefix: str) -> str:
                 on_click=_select_sport,
                 args=(key_prefix, sp),
             )
+    if not nhl_status["ready"]:
+        st.caption(f"NHL (Ice Hockey): coming soon, data is loading ({nhl_status['progress_text']}).")
+    elif cur_sport == "Ice Hockey":
+        st.caption("NHL kick-off times are shown in Nigerian time (WAT) — most games start late at night (00:00–04:30 WAT).")
 
     st.markdown(render_sport_slider_html(cur_idx, prev_idx), unsafe_allow_html=True)
     if prev_idx != cur_idx:

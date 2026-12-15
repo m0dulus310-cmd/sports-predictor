@@ -607,6 +607,15 @@ class IceHockeyMatch(Base):
     away_score = Column(Integer)
     home_reg_score = Column(Integer)         # 60-minute regulation score
     away_reg_score = Column(Integer)
+    ended_in = Column(String(10))            # REG, OT, or SO
+    home_p1 = Column(Integer)
+    home_p2 = Column(Integer)
+    home_p3 = Column(Integer)
+    home_ot_goals = Column(Integer)
+    away_p1 = Column(Integer)
+    away_p2 = Column(Integer)
+    away_p3 = Column(Integer)
+    away_ot_goals = Column(Integer)
     result = Column(String(1))               # H or A (NHL has no ties)
 
     home_rest_days = Column(Integer)
@@ -617,8 +626,24 @@ class IceHockeyMatch(Base):
     away_shots = Column(Integer)
     home_pp_goals = Column(Integer)
     away_pp_goals = Column(Integer)
+    home_pp_opportunities = Column(Integer)
+    away_pp_opportunities = Column(Integer)
     home_pim = Column(Integer)
     away_pim = Column(Integer)
+    home_faceoff_wins = Column(Integer)
+    away_faceoff_wins = Column(Integer)
+    home_hits = Column(Integer)
+    away_hits = Column(Integer)
+    home_giveaways = Column(Integer)
+    away_giveaways = Column(Integer)
+    home_takeaways = Column(Integer)
+    away_takeaways = Column(Integer)
+
+    # Starting goalies & saves (where available)
+    home_goalie = Column(String(100))
+    away_goalie = Column(String(100))
+    home_goalie_saves = Column(Integer)
+    away_goalie_saves = Column(Integer)
 
     # Lines / odds
     home_odds = Column(Float)
@@ -820,6 +845,34 @@ def ensure_schema(engine):
             "open_count": "INTEGER DEFAULT 0",
             "fav_count": "INTEGER DEFAULT 0",
             "manual_priority": "INTEGER DEFAULT 0",
+        },
+        "ice_hockey_matches": {
+            "league_api_id": "INTEGER",
+            "home_team_api_id": "INTEGER",
+            "away_team_api_id": "INTEGER",
+            "ended_in": "VARCHAR(10)",
+            "home_p1": "INTEGER",
+            "home_p2": "INTEGER",
+            "home_p3": "INTEGER",
+            "home_ot_goals": "INTEGER",
+            "away_p1": "INTEGER",
+            "away_p2": "INTEGER",
+            "away_p3": "INTEGER",
+            "away_ot_goals": "INTEGER",
+            "home_pp_opportunities": "INTEGER",
+            "away_pp_opportunities": "INTEGER",
+            "home_faceoff_wins": "INTEGER",
+            "away_faceoff_wins": "INTEGER",
+            "home_hits": "INTEGER",
+            "away_hits": "INTEGER",
+            "home_giveaways": "INTEGER",
+            "away_giveaways": "INTEGER",
+            "home_takeaways": "INTEGER",
+            "away_takeaways": "INTEGER",
+            "home_goalie": "VARCHAR(100)",
+            "away_goalie": "VARCHAR(100)",
+            "home_goalie_saves": "INTEGER",
+            "away_goalie_saves": "INTEGER",
         },
     }
     with engine.begin() as conn:

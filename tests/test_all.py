@@ -3707,6 +3707,72 @@ def test_unique_league_ids_same_name_countries_and_picker():
         assert {p["api_id"] for p in all_three} == {39, 233, 330}
 
 
+def test_nhl_stage1_ot_so_wat_and_budget():
+    """Verify NHL Stage 1: no duplicate games, REG/OT/SO & period parsing, WAT timezones, and 90/day budget."""
+    import tempfile
+    from datetime import date
+    from src.db.models import IceHockeyMatch, get_session
+    from src.sports.ice_hockey.collectors.api_hockey import (
+        ApiHockeyClient,
+        get_nhl_readiness,
+        upsert_hockey_games,
+    )
+
+    sample = [
+        {
+            "id": 90101,
+            "date": "2026-12-14T23:30:00+00:00",
+            "status": {"short": "AOT"},
+            "league": {"id": 57, "season": 2026},
+            "teams": {"home": {"id": 680, "name": "Toronto Maple Leafs"}, "away": {"id": 674, "name": "Boston Bruins"}},
+            "scores": {"home": 4, "away": 3},
+            "periods": {"first": "1-1", "second": "1-2", "third": "1-0", "overtime": "1-0"},
+        },
+        {
+            "id": 90102,
+            "date": "2026-12-15T02:00:00+00:00",
+            "status": {"short": "AP"},
+            "league": {"id": 57, "season": 2026},
+            "teams": {"home": {"id": 681, "name": "Edmonton Oilers"}, "away": {"id": 682, "name": "Florida Panthers"}},
+            "scores": {"home": 2, "away": 3},
+            "periods": {"first": "1-0", "second": "1-1", "third": "0-1", "overtime": "0-0"},
+        },
+    ]
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+        db_path = os.path.join(tmpdir, "nhl_s1.db")
+        r1 = upsert_hockey_games(sample, db_path=db_path)
+        assert r1["saved"] == 2
+        # Re-ingesting creates zero duplicates
+        r2 = upsert_hockey_games(sample, db_path=db_path)
+        assert r2["saved"] == 0 and r2["updated"] == 2
+
+        sess = get_session(db_path)
+        try:
+            g1 = sess.query(IceHockeyMatch).filter(IceHockeyMatch.external_id == "api_nhl_90101").first()
+            assert g1.ended_in == "OT"
+            assert g1.home_reg_score == 3 and g1.away_reg_score == 3
+            assert g1.home_p1 == 1 and g1.home_ot_goals == 1
+            assert g1.home_team_api_id == 680 and g1.away_team_api_id == 674
+            # 23:30 UTC -> 00:30 WAT next day
+            assert g1.match_date == date(2026, 12, 15) and g1.match_time == "00:30"
+
+            g2 = sess.query(IceHockeyMatch).filter(IceHockeyMatch.external_id == "api_nhl_90102").first()
+            assert g2.ended_in == "SO" and g2.match_time == "03:00"
+        finally:
+            sess.close()
+
+        assert get_nhl_readiness(db_path)["ready"] is False
+
+        client = ApiHockeyClient(daily_limit=2, usage_file=os.path.join(tmpdir, "h_usage.json"))
+        class _FakeResp:
+            def raise_for_status(self): pass
+            def json(self): return {"response": []}
+        assert client.fetch_games_by_season(2024, http_get=lambda *a, **kw: _FakeResp()) == []
+        assert client.fetch_games_by_season(2025, http_get=lambda *a, **kw: _FakeResp()) == []
+        assert client.tracker.can_make_request(1) is False
+
+
 def main():
     """Run all tests."""
     print("=" * 60)
@@ -3766,6 +3832,7 @@ def main():
         ("Clickable Match Rows & Popup URL", test_clickable_match_rows_and_popup_url),
         ("Worldwide Sync, Team IDs & Scale", test_worldwide_sync_team_ids_and_picker_scale),
         ("Unique League IDs & Picker", test_unique_league_ids_same_name_countries_and_picker),
+        ("NHL Stage 1 OT/SO, WAT & Budget", test_nhl_stage1_ot_so_wat_and_budget),
     ]
     
     passed = 0
