@@ -3658,6 +3658,55 @@ def test_worldwide_sync_team_ids_and_picker_scale():
         assert blocked["ok"] is False
 
 
+def test_unique_league_ids_same_name_countries_and_picker():
+    """Verify unique league IDs, no cross-country match count bleed, country+name search, and non-popular leagues."""
+    import json as _json
+    import tempfile
+    from datetime import date
+    from src.core.league_registry import format_league_label, get_picker_leagues, sync_league_registry_from_cache
+    from src.db.models import LeagueRegistry, Match, get_session, init_db
+
+    assert format_league_label("Premier League", "England", "GB-ENG") == "[ENG] England: Premier League"
+    assert format_league_label("Premier League", "Egypt", "EG") == "[EG] Egypt: Premier League"
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+        db_path = os.path.join(tmpdir, "uniq_lg.db")
+        cache_path = os.path.join(tmpdir, "cov.json")
+        with open(cache_path, "w", encoding="utf-8") as f:
+            _json.dump([
+                {"id": 39, "name": "Premier League", "country": "England", "country_code": "GB-ENG", "current_season": 2026, "tier": "full_stats", "events": True, "lineups": True, "statistics_fixtures": True, "odds": True, "standings": True},
+                {"id": 233, "name": "Premier League", "country": "Egypt", "country_code": "EG", "current_season": 2026, "tier": "scores_only", "events": True, "lineups": False, "statistics_fixtures": False, "odds": False, "standings": True},
+                {"id": 330, "name": "Premier League", "country": "Kuwait", "country_code": "KW", "current_season": 2026, "tier": "scores_only", "events": True, "lineups": False, "statistics_fixtures": False, "odds": False, "standings": True},
+            ], f)
+        init_db(db_path)
+        sess = get_session(db_path)
+        try:
+            # Add 25 legacy England matches (league_api_id=None) + 5 Egypt matches (league_api_id=233)
+            for i in range(25):
+                sess.add(Match(external_id=f"eng_{i}", league="Premier League", season="2026", match_date=date(2026, 12, 1), home_team="A", away_team="B"))
+            for i in range(5):
+                sess.add(Match(external_id=f"egy_{i}", league="Premier League", league_api_id=233, season="2026", match_date=date(2026, 12, 1), home_team="C", away_team="D"))
+            sess.commit()
+        finally:
+            sess.close()
+
+        sync_league_registry_from_cache(db_path=db_path, cache_path=cache_path)
+        # Only England (25) and Egypt (5) have data; Kuwait (0) stays hidden when only_with_data=True
+        picked = get_picker_leagues(db_path=db_path, search_query="premier", only_with_data=True)
+        assert [p["api_id"] for p in picked] == [39, 233]
+        assert picked[0]["display_label"].startswith("[ENG] England: Premier League")
+        assert picked[1]["display_label"].startswith("[EG] Egypt: Premier League")
+        assert picked[1]["limited_data"] is True
+
+        # Search by country ('egypt') finds Egypt even though it's non-popular
+        egy = get_picker_leagues(db_path=db_path, search_query="egypt", only_with_data=True)
+        assert len(egy) == 1 and egy[0]["api_id"] == 233
+
+        # Show leagues with no data yet reveals Kuwait (330)
+        all_three = get_picker_leagues(db_path=db_path, search_query="premier", only_with_data=False)
+        assert {p["api_id"] for p in all_three} == {39, 233, 330}
+
+
 def main():
     """Run all tests."""
     print("=" * 60)
@@ -3716,6 +3765,7 @@ def main():
         ("Per-League Gating & Picker", test_per_league_accuracy_gating_and_picker),
         ("Clickable Match Rows & Popup URL", test_clickable_match_rows_and_popup_url),
         ("Worldwide Sync, Team IDs & Scale", test_worldwide_sync_team_ids_and_picker_scale),
+        ("Unique League IDs & Picker", test_unique_league_ids_same_name_countries_and_picker),
     ]
     
     passed = 0

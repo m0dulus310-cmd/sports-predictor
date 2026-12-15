@@ -158,6 +158,7 @@ def ingest_global_fixtures_payload(fixtures: List[Dict], db_path: Optional[str] 
                     Match(
                         external_id=ext_id,
                         league=reg.name,
+                        league_api_id=int(lg_id),
                         season=str(lg.get("season") or wat_dt.year),
                         match_date=wat_dt.date(),
                         match_time=wat_dt.strftime("%H:%M"),

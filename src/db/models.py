@@ -13,6 +13,7 @@ class Match(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     external_id = Column(String(100), unique=True, nullable=False, index=True)
     league = Column(String(50), nullable=False, index=True)
+    league_api_id = Column(Integer, index=True)
     season = Column(String(20), nullable=False, index=True)
     stage = Column(String(40), index=True)   # e.g. League Phase, Play-offs, Round of 16, Quarter-finals, Semi-finals, Final
     leg = Column(Integer)                    # 1 or 2 for two-legged knockout ties, None otherwise
@@ -184,6 +185,7 @@ class BasketballMatch(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     external_id = Column(String(100), unique=True, nullable=False, index=True)
     league = Column(String(50), nullable=False, index=True)
+    league_api_id = Column(Integer, index=True)
     season = Column(String(20), nullable=False, index=True)
     season_type = Column(String(30))  # Regular Season, Playoffs, etc.
     match_date = Column(Date, nullable=False, index=True)
@@ -370,6 +372,7 @@ class AmericanFootballMatch(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     external_id = Column(String(100), unique=True, nullable=False, index=True)
     league = Column(String(50), nullable=False, index=True)
+    league_api_id = Column(Integer, index=True)
     season = Column(String(20), nullable=False, index=True)
     season_type = Column(String(20))  # REG, WC, DIV, CON, SB
     week = Column(Integer, index=True)
@@ -589,6 +592,7 @@ class IceHockeyMatch(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     external_id = Column(String(100), unique=True, nullable=False, index=True)
     league = Column(String(50), nullable=False, index=True)
+    league_api_id = Column(Integer, index=True)
     season = Column(String(20), nullable=False, index=True)
     match_date = Column(Date, nullable=False, index=True)
     match_time = Column(String(10))          # Kickoff time in Nigeria WAT (HH:MM)
@@ -752,6 +756,7 @@ def ensure_schema(engine):
     """Add any new columns to existing SQLite tables without losing data."""
     expected_columns = {
         "matches": {
+            "league_api_id": "INTEGER",
             "stage": "VARCHAR(40)",
             "leg": "INTEGER",
             "kickoff_utc": "DATETIME",
@@ -778,6 +783,7 @@ def ensure_schema(engine):
             "profit": "FLOAT",
         },
         "basketball_matches": {
+            "league_api_id": "INTEGER",
             "season_type": "VARCHAR(30)",
             "home_ot": "INTEGER",
             "away_ot": "INTEGER",
@@ -787,6 +793,7 @@ def ensure_schema(engine):
             "away_team_api_id": "INTEGER",
         },
         "american_football_matches": {
+            "league_api_id": "INTEGER",
             "kickoff_utc": "DATETIME",
             "fixture_status": "VARCHAR(20)",
             "home_team_api_id": "INTEGER",

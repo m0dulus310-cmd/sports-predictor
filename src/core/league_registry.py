@@ -77,16 +77,44 @@ def infer_region(country: str) -> str:
 
 def country_badge(country: str, country_code: str = "") -> str:
     """Return a clean 2-letter/3-letter country code badge (zero external images)."""
-    if country_code and len(country_code.strip()) >= 2:
-        return country_code.strip().upper()[:3]
+    cc = (country_code or "").strip().upper()
+    if cc == "GB-ENG":
+        return "ENG"
+    if cc == "GB-SCT":
+        return "SCO"
+    if cc == "GB-WLS":
+        return "WAL"
+    if cc == "GB-NIR":
+        return "NIR"
+    if cc and len(cc) >= 2 and "-" not in cc:
+        return cc[:3]
     c = (country or "WL").strip()
     if c == "England":
         return "ENG"
     if c == "Scotland":
         return "SCO"
+    if c == "Wales":
+        return "WAL"
     if c == "World":
         return "INT"
     return c[:3].upper()
+
+
+def format_league_label(
+    name: str,
+    country: str = "",
+    country_code: str = "",
+    with_badge: bool = True,
+) -> str:
+    """Never identify a league by name alone when country is known."""
+    n = (name or "").strip()
+    c = (country or "").strip()
+    if not c:
+        return n
+    if with_badge:
+        b = country_badge(c, country_code)
+        return f"[{b}] {c}: {n}"
+    return f"{c}: {n}"
 
 
 def is_excluded_competition(name: str) -> bool:
@@ -104,10 +132,13 @@ def sync_league_registry_from_cache(
         active_by_id = {l["id"]: l for l in LEAGUES}
         csv_by_id = {l["api_id"]: l for l in FOOTBALL_DATA_UK_LEAGUES}
 
-        # Count saved matches per league name
-        match_counts: Dict[str, int] = {}
-        for lg_name, cnt in session.query(Match.league, Match.id).all():
-            match_counts[lg_name] = match_counts.get(lg_name, 0) + 1
+        # Count saved matches accurately by league_api_id first; legacy NULL rows map ONLY to built-in LEAGUES
+        legacy_name_to_id = {l["name"]: int(l["id"]) for l in LEAGUES}
+        counts_by_id: Dict[int, int] = {}
+        for lg_api_id, lg_name in session.query(Match.league_api_id, Match.league).all():
+            resolved_id = int(lg_api_id) if lg_api_id is not None else legacy_name_to_id.get(lg_name)
+            if resolved_id is not None:
+                counts_by_id[resolved_id] = counts_by_id.get(resolved_id, 0) + 1
 
         rows = []
         if os.path.exists(cache_path):
@@ -160,7 +191,7 @@ def sync_league_registry_from_cache(
                 prio = 3
 
             existing = session.query(LeagueRegistry).filter(LeagueRegistry.api_id == api_id).first()
-            saved_cnt = match_counts.get(name, 0)
+            saved_cnt = counts_by_id.get(api_id, 0)
             if existing:
                 existing.current_season = r.get("current_season") or existing.current_season
                 existing.coverage_tier = tier
@@ -169,8 +200,7 @@ def sync_league_registry_from_cache(
                 existing.has_stats = 1 if r.get("statistics_fixtures") else 0
                 existing.has_odds = 1 if r.get("odds") else 0
                 existing.has_standings = 1 if r.get("standings") else 0
-                if saved_cnt > 0:
-                    existing.matches_saved = saved_cnt
+                existing.matches_saved = saved_cnt
                 updated += 1
             else:
                 session.add(
@@ -263,10 +293,12 @@ def get_picker_leagues(
     db_path: Optional[str] = None,
     search_query: str = "",
     only_with_data: bool = True,
+    favorite_api_ids: Optional[List[int]] = None,
 ) -> List[Dict]:
-    """Fast league picker feed grouped by region/country, hiding empty leagues by default."""
+    """Fast league picker feed grouped by Favourites, Popular, and Region/Country, keyed by api_id."""
     init_db(db_path)
     session = get_session(db_path)
+    fav_set = {int(x) for x in (favorite_api_ids or [])}
     try:
         q = session.query(LeagueRegistry).filter(LeagueRegistry.status != "Disabled")
         if only_with_data:
@@ -279,19 +311,60 @@ def get_picker_leagues(
                 | (LeagueRegistry.region.ilike(term))
             )
         rows = q.order_by(LeagueRegistry.priority.asc(), LeagueRegistry.country.asc(), LeagueRegistry.name.asc()).all()
-        return [
-            {
+        items = []
+        for r in rows:
+            saved = int(r.matches_saved or 0)
+            limited = (0 < saved < 20)
+            b = country_badge(r.country, r.country_code)
+            q_badge = "Full stats" if r.coverage_tier == "full_stats" else "Scores only"
+            lim_txt = " · Limited data" if limited else ""
+            short_lbl = format_league_label(r.name, r.country, r.country_code, with_badge=False)
+            disp_lbl = f"{format_league_label(r.name, r.country, r.country_code, with_badge=True)} · {q_badge}{lim_txt}"
+            is_fav = r.api_id in fav_set
+            is_pop = r.api_id in POPULAR_LEAGUE_IDS
+            group_name = "Favourites" if is_fav else ("Popular" if is_pop else f"{r.region} · {r.country}")
+            items.append({
                 "api_id": r.api_id,
                 "name": r.name,
                 "country": r.country,
-                "badge": country_badge(r.country, r.country_code),
+                "badge": b,
                 "region": r.region,
-                "quality_badge": "Full stats" if r.coverage_tier == "full_stats" else "Scores only",
-                "is_popular": r.api_id in POPULAR_LEAGUE_IDS,
-                "matches_saved": int(r.matches_saved or 0),
+                "short_label": short_lbl,
+                "display_label": disp_lbl,
+                "quality_badge": q_badge,
+                "limited_data": limited,
+                "is_favorite": is_fav,
+                "is_popular": is_pop,
+                "group": group_name,
+                "matches_saved": saved,
                 "status": r.status,
-            }
-            for r in rows
-        ]
+            })
+        items.sort(
+            key=lambda x: (
+                0 if x["is_favorite"] else (1 if x["is_popular"] else 2),
+                1 if x["limited_data"] else 0,
+                x["region"],
+                x["country"],
+                x["name"],
+            )
+        )
+        return items
     finally:
         session.close()
+
+
+def get_league_display_map(db_path: Optional[str] = None) -> Dict[str, str]:
+    """Map built-in/active league names to Country: League labels for cards & history."""
+    from src.core.leagues import LEAGUES
+    out: Dict[str, str] = {}
+    for l in LEAGUES:
+        out[l["name"]] = format_league_label(l["name"], l["country"], with_badge=True)
+    init_db(db_path)
+    session = get_session(db_path)
+    try:
+        for r in session.query(LeagueRegistry).filter(LeagueRegistry.status.in_(("Active", "Scores only"))).all():
+            if r.name not in out:
+                out[r.name] = format_league_label(r.name, r.country, r.country_code, with_badge=True)
+    finally:
+        session.close()
+    return out

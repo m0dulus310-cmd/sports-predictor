@@ -62,6 +62,7 @@ from src.core.legal_texts import (
     TERMS_OF_SERVICE_MD,
 )
 from src.core.json_safe import restore_chart_dates, to_json_safe
+from src.core.league_registry import get_league_display_map
 from src.core.lucide_icons import lucide_svg
 from src.core.match_row_ui import (
     MATCH_POPUP_CSS,
@@ -3533,11 +3534,15 @@ def _render_today_section(db_path: str, sport: str, user_plan: str = "free"):
                 featured_cls = "card-featured" if c.get("is_recommended") else ""
                 m_uid = build_match_uid(sport, c["match_id"])
                 bm_list = st.session_state.get("bookmarked_matches", [])
+                lg_disp = (
+                    get_league_display_map(db_path).get(c["league"], c["league"])
+                    if sport == "Football" else c["league"]
+                )
                 row_html = render_clickable_match_row_html(
                     match_uid=m_uid,
                     home_team=c["home_team"],
                     away_team=c["away_team"],
-                    meta_line=f"{c['league']} · {c['date']} · {c['kickoff_wat']}",
+                    meta_line=f"{lg_disp} · {c['date']} · {c['kickoff_wat']}",
                     center_pill=center_pill,
                     badges_html=f"{badge_html}{val_badge_html}",
                     sub_line=best_txt,
@@ -3687,11 +3692,13 @@ def _render_top5_cards(db_path: str, sport: str, user_plan: str = "free"):
             else build_teams_match_uid(sport, pick.get("league", sport), home_t, away_t)
         )
         bm_list = st.session_state.get("bookmarked_matches", [])
+        top_lg = pick.get("league", sport)
+        top_lg_disp = get_league_display_map(db_path).get(top_lg, top_lg) if sport == "Football" else top_lg
         pick_row_html = render_clickable_match_row_html(
             match_uid=pick_uid,
             home_team=home_t,
             away_team=away_t,
-            meta_line=f"{idx}. {pick.get('league', sport)} · {pick['date']} {pick.get('time') or ''}",
+            meta_line=f"{idx}. {top_lg_disp} · {pick['date']} {pick.get('time') or ''}",
             center_pill=f"{pick['odds']:.2f}" if pick.get("odds") else "VS",
             badges_html=f"{rel_badge}{val_badge}",
             sub_line=f"{plain_pick} · Confidence: {conf_lbl}",
@@ -3789,47 +3796,62 @@ def _match_predictor_fragment():
             sync_league_registry_from_cache(db_path=db_path)
             st.session_state["_registry_synced_once"] = True
 
-        favs = st.session_state.setdefault("favorite_leagues", ["Premier League", "La Liga", "Champions League"])
-        search_q = st.text_input("Search league or country", placeholder="Type e.g. England, Spain, Premier...", key="mp_league_search")
-        picker_rows = get_picker_leagues(db_path=db_path, search_query=search_q, only_with_data=True)
-        if picker_rows:
-            picker_rows.sort(
-                key=lambda r: (
-                    0 if r["name"] in favs else (1 if r["is_popular"] else 2),
-                    r["region"],
-                    r["country"],
-                    r["name"],
-                )
+        fav_ids = st.session_state.setdefault("favorite_league_ids", [39, 140, 2])
+        s_col1, s_col2 = st.columns([2.2, 1.3])
+        with s_col1:
+            search_q = st.text_input(
+                "Search league or country",
+                placeholder="Type e.g. egypt, england, premier...",
+                key="mp_league_search",
             )
-            display_names = [r["name"] for r in picker_rows]
-            meta_by_name = {r["name"]: r for r in picker_rows}
-        else:
-            display_names = league_names
-            meta_by_name = {}
-    else:
-        display_names = league_names
-        meta_by_name = {}
+        with s_col2:
+            st.markdown("<div style='height:1.75rem'></div>", unsafe_allow_html=True)
+            show_empty = st.checkbox("Show leagues with no data yet", value=False, key="mp_show_empty_leagues")
 
-    c_lg, c_home, c_away, c_go = st.columns([1.2, 1.3, 1.3, 0.9])
+        picker_rows = get_picker_leagues(
+            db_path=db_path,
+            search_query=search_q,
+            only_with_data=(not show_empty),
+            favorite_api_ids=fav_ids,
+        )
+        if picker_rows:
+            display_labels = [r["display_label"] for r in picker_rows]
+            meta_by_label = {r["display_label"]: r for r in picker_rows}
+            label_by_api_id = {r["api_id"]: r["display_label"] for r in picker_rows}
+        else:
+            display_labels = league_names
+            meta_by_label = {}
+            label_by_api_id = {}
+    else:
+        display_labels = league_names
+        meta_by_label = {}
+        label_by_api_id = {}
+
+    c_lg, c_home, c_away, c_go = st.columns([1.4, 1.2, 1.2, 0.9])
     with c_lg:
-        if st.session_state.get(f"mp_league_{sport}") not in display_names:
-            st.session_state[f"mp_league_{sport}"] = display_names[0]
-        selected_league = st.selectbox(
+        # Remember last chosen api_id across reruns
+        last_api_id = st.session_state.get("mp_league_api_id")
+        if sport == "Football" and last_api_id in label_by_api_id:
+            st.session_state[f"mp_league_{sport}"] = label_by_api_id[last_api_id]
+        if st.session_state.get(f"mp_league_{sport}") not in display_labels:
+            st.session_state[f"mp_league_{sport}"] = display_labels[0]
+        selected_label = st.selectbox(
             "League",
-            display_names,
+            display_labels,
             key=f"mp_league_{sport}",
         )
-        if sport == "Football" and selected_league:
-            meta = meta_by_name.get(selected_league)
-            if meta:
-                st.caption(f"[{meta['badge']}] {meta['region']} · {meta['quality_badge']}")
-            favs = st.session_state.setdefault("favorite_leagues", ["Premier League", "La Liga", "Champions League"])
-            is_fav = selected_league in favs
+        sel_meta = meta_by_label.get(selected_label)
+        selected_league = sel_meta["name"] if sel_meta else selected_label
+        if sport == "Football" and sel_meta:
+            st.session_state["mp_league_api_id"] = sel_meta["api_id"]
+            st.caption(f"{sel_meta['group']} · {sel_meta['matches_saved']} matches")
+            fav_ids = st.session_state.setdefault("favorite_league_ids", [39, 140, 2])
+            is_fav = sel_meta["api_id"] in fav_ids
             if st.button("★ Unfavourite" if is_fav else "☆ Favourite", key="mp_fav_toggle"):
                 if is_fav:
-                    favs.remove(selected_league)
+                    fav_ids.remove(sel_meta["api_id"])
                 else:
-                    favs.append(selected_league)
+                    fav_ids.append(sel_meta["api_id"])
                 st.rerun()
 
     _, team_names = _cached_match_leagues_and_teams(db_path, sport, selected_league, db_sig)
