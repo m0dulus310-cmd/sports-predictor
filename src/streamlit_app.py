@@ -3432,29 +3432,46 @@ def _render_today_section(db_path: str, sport: str, user_plan: str = "free"):
         f"Day after ({(today_wat + timedelta(days=2)).strftime('%a %d %b')})": (today_wat + timedelta(days=2), None),
     }
 
-    c_day, c_league = st.columns([1.2, 1.3])
+    c_day, c_league, c_all = st.columns([1.15, 1.25, 0.75])
     with c_day:
         chosen_day_lbl = st.selectbox("Window / Day", list(day_options.keys()), key="picks_day_sel")
     target_dt, chosen_window_h = day_options[chosen_day_lbl]
 
     db_sig = _db_mtime_sig(db_path)
-    full_view = _cached_today_view(
-        db_path=db_path,
-        sport=sport,
-        target_date_iso=target_dt.isoformat(),
-        allow_log=not is_online_readonly(),
-        db_sig=db_sig,
-        window_hours=chosen_window_h,
-    )
+    try:
+        full_view = _cached_today_view(
+            db_path=db_path,
+            sport=sport,
+            target_date_iso=target_dt.isoformat(),
+            allow_log=not is_online_readonly(),
+            db_sig=db_sig,
+            window_hours=chosen_window_h,
+        )
+        page_status = _cached_picks_status(db_path=db_path, sport=sport, days_ahead=7, db_sig=db_sig)
+    except Exception:
+        st.warning("Could not load Today's matches right now. Please try again.")
+        if st.button("Retry", key=f"today_retry_{sport}", type="primary"):
+            st.cache_data.clear()
+            st.rerun()
+        return
+
     league_choices = ["All Leagues"] + full_view["leagues"]
     with c_league:
         chosen_league = st.selectbox("League", league_choices, key=f"picks_league_{sport}")
+    with c_all:
+        st.markdown("<div style='height: 1.65rem;'></div>", unsafe_allow_html=True)
+        show_all_leagues = st.toggle("Show all leagues", value=True, key=f"today_show_all_{sport}")
 
-    view = _filter_today_view_by_league(full_view, chosen_league)
+    effective_league = "All Leagues" if show_all_leagues else chosen_league
+    view = _filter_today_view_by_league(full_view, effective_league)
 
+    last_upd = page_status.get("last_updated") or "Unknown"
     st.subheader("Today's Matches" if chosen_window_h else "Matches")
+    st.caption(
+        f"Last updated: {last_upd} · Saved fixtures in window: {len(view['all_cards'])} "
+        f"(all leagues: {len(full_view['all_cards'])}, next 7 days: {page_status.get('upcoming_count', 0)})"
+    )
     if not view["all_cards"]:
-        page_status = _cached_picks_status(db_path=db_path, sport=sport, days_ahead=7, db_sig=db_sig)
         qual_str = ", ".join(page_status["qualified_labels"]) if page_status["qualified_labels"] else "None yet"
         next_str = (
             ", ".join(d.strftime("%a %d %b") for d in view["next_dates"][:3])
@@ -3462,7 +3479,15 @@ def _render_today_section(db_path: str, sport: str, user_plan: str = "free"):
             else "None loaded"
         )
         win_lbl = chosen_day_lbl if chosen_window_h else target_dt.strftime("%A %d %b")
+        empty_reason = page_status["reason"]
+        if full_view["all_cards"] and effective_league != "All Leagues":
+            empty_reason = (
+                f"No matches in your selected league ({effective_league}) for this window. "
+                "Turn on 'Show all leagues' or pick 'All Leagues' to see all "
+                f"{len(full_view['all_cards'])} saved match(es)."
+            )
         details_html = (
+            f"<strong>Last updated:</strong> {last_upd} · "
             f"<strong>Next 7 days saved:</strong> {page_status['upcoming_count']} match(es) · "
             f"<strong>With enough data:</strong> {page_status['with_data_count']} · "
             f"<strong>Qualified markets:</strong> {qual_str} · "
@@ -3472,7 +3497,7 @@ def _render_today_section(db_path: str, sport: str, user_plan: str = "free"):
             render_empty_state_html(
                 icon_kind="matches",
                 title=f"No {sport} fixtures in {win_lbl}",
-                reason=page_status["reason"],
+                reason=empty_reason,
                 details_html=details_html,
             ),
             unsafe_allow_html=True,
@@ -5834,6 +5859,13 @@ def render_admin_page():
 
     health = _auth_health()
     last_run = load_last_run_status() or {}
+    try:
+        from src.core.daily_log import check_fixtures_stale_alert
+        stale_info = check_fixtures_stale_alert()
+        if stale_info.get("is_stale"):
+            st.warning(stale_info["message"])
+    except Exception:
+        pass
     st.markdown(
         f'<div class="caution-banner"><strong>Legal Draft Status (Admin Only):</strong> {ADMIN_DRAFT_LEGAL_MARKER}</div>',
         unsafe_allow_html=True,

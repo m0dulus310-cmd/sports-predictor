@@ -3961,6 +3961,93 @@ def test_prediction_diversity_and_no_silent_defaults():
     assert ">76%<" not in card_html
 
 
+def test_today_matches_resilience_and_stale_alerts():
+    """Today's matches handles 36h WAT window, single-game prediction errors, empty reasons & >24h stale alerts."""
+    import tempfile
+    from datetime import date, datetime, timedelta, timezone
+    from unittest.mock import patch
+    from src.core.daily_log import check_fixtures_stale_alert, write_last_run_status
+    from src.core.today_matches import build_today_matches_view, get_picks_page_status
+    from src.db.models import Match, TeamMatchStats, get_session, init_db
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+        db_path = os.path.join(tmpdir, "today_resilience.db")
+        init_db(db_path)
+        sess = get_session(db_path)
+
+        ref_utc = datetime(2026, 12, 20, 11, 0, 0)
+        # Match 1: valid upcoming match in 36h WAT window (no stats -> Not enough data)
+        m1 = Match(
+            external_id="res_m1",
+            league="Premier League",
+            season="2026",
+            match_date=date(2026, 12, 20),
+            match_time="15:00",
+            kickoff_utc=datetime(2026, 12, 20, 14, 0, 0),
+            fixture_status="NS",
+            home_team="Brighton",
+            away_team="Ipswich",
+        )
+        # Match 2: upcoming match with stats where predictor raises an error -> must NOT crash whole page
+        m2 = Match(
+            external_id="res_m2",
+            league="Premier League",
+            season="2026",
+            match_date=date(2026, 12, 20),
+            match_time="17:30",
+            kickoff_utc=datetime(2026, 12, 20, 16, 30, 0),
+            fixture_status="NS",
+            home_team="Arsenal",
+            away_team="Man United",
+        )
+        sess.add_all([m1, m2])
+        sess.commit()
+
+        sess.add_all([
+            TeamMatchStats(match_id=m2.id, team_name="Arsenal", is_home=1, has_enough_data_l5=1, prior_matches_count=10),
+            TeamMatchStats(match_id=m2.id, team_name="Man United", is_home=0, has_enough_data_l5=1, prior_matches_count=10),
+        ])
+        sess.commit()
+        sess.close()
+
+        with patch("src.sports.football.backtest.predict.PredictionEngine.make_all_predictions", side_effect=RuntimeError("boom")):
+            view = build_today_matches_view(
+                db_path=db_path,
+                sport="Football",
+                target_date=date(2026, 12, 20),
+                allow_log=False,
+                current_utc=ref_utc,
+                window_hours=36,
+            )
+
+        assert len(view["all_cards"]) == 2, f"Expected both games rendered despite prediction error, got {len(view['all_cards'])}"
+        by_home = {c["home_team"]: c for c in view["all_cards"]}
+        assert by_home["Arsenal"]["badge"] == "No prediction yet"
+        assert by_home["Brighton"]["badge"] == "Not enough data"
+
+        # Empty-day explanation
+        empty_db = os.path.join(tmpdir, "empty_today.db")
+        init_db(empty_db)
+        st_info = get_picks_page_status(empty_db, sport="Football", days_ahead=7)
+        assert st_info["upcoming_count"] == 0
+        assert "No fixtures downloaded" in st_info["reason"]
+
+        # Stale alert (>24h vs fresh)
+        status_file = os.path.join(tmpdir, "last_daily_run.json")
+        missing_stale = check_fixtures_stale_alert(status_path=status_file, max_age_hours=24.0, now_dt=datetime(2026, 12, 20, 12, 0, 0))
+        assert missing_stale["is_stale"] is True
+
+        write_last_run_status({"timestamp": "2026-12-18 10:00:00", "status": "ok"}, status_path=status_file)
+        old_stale = check_fixtures_stale_alert(status_path=status_file, max_age_hours=24.0, now_dt=datetime(2026, 12, 20, 12, 0, 0))
+        assert old_stale["is_stale"] is True and old_stale["age_hours"] > 24.0
+
+        write_last_run_status({"timestamp": "2026-12-20 10:00:00", "status": "ok"}, status_path=status_file)
+        fresh = check_fixtures_stale_alert(status_path=status_file, max_age_hours=24.0, now_dt=datetime(2026, 12, 20, 12, 0, 0))
+        assert fresh["is_stale"] is False
+
+    print("  [OK] Today's matches resilience, empty-day reason & >24h stale alerts verified")
+
+
 def main():
     """Run all tests."""
     print("=" * 60)
@@ -4024,6 +4111,7 @@ def main():
         ("Division Ratings & Tier Labels", test_division_ratings_and_tier_labels),
         ("Group Chat Messaging & Permissions", test_group_chat_messaging_patterns_and_permissions),
         ("Prediction Diversity & No Defaults", test_prediction_diversity_and_no_silent_defaults),
+        ("Today's Matches Resilience & Stale Alerts", test_today_matches_resilience_and_stale_alerts),
     ]
     
     passed = 0

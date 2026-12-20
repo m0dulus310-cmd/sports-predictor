@@ -191,39 +191,6 @@ def run_daily_refresh(
         errors.append(err_msg)
         print(f"Error: {err_msg}")
 
-    # 1b. Download basketball upcoming fixtures & recent results (separate 90/day API-Sports quota)
-    bb_dl_summary = {
-        "requests_used": 0,
-        "used_today": 0,
-        "daily_limit": basketball_daily_limit,
-        "remaining": basketball_daily_limit,
-        "limit_reached": False,
-        "new_fixtures": 0,
-        "updated_scores": 0,
-        "dates": [],
-        "errors": [],
-    }
-    resolved_bb_usage = basketball_usage_file or (
-        BASKETBALL_USAGE_FILE if os.path.abspath(usage_file) == os.path.abspath(USAGE_FILE) else usage_file
-    )
-    if basketball_download_fn is not None or download_fn is None:
-        print("\n[1b/6] Updating basketball fixtures & scores...")
-        bb_downloader = basketball_download_fn or download_upcoming_basketball_fixtures
-        try:
-            bb_res = bb_downloader(
-                db_path=db_path,
-                days_ahead=max(3, int(basketball_days_ahead)),
-                usage_file=resolved_bb_usage,
-                daily_limit=basketball_daily_limit,
-            )
-            bb_dl_summary.update(bb_res or {})
-            for err in bb_dl_summary.get("errors") or []:
-                errors.append(sanitize_secrets(err))
-        except Exception as exc:
-            err_msg = sanitize_secrets(f"Basketball download failed: {exc}")
-            errors.append(err_msg)
-            print(f"Error: {err_msg}")
-
     total_checked = sum(checked_counts.values())
 
     # 3. Generate & log picks before kickoff (paused bet types automatically excluded)
@@ -252,39 +219,6 @@ def run_daily_refresh(
         err_msg = sanitize_secrets(f"Pick logging failed: {exc}")
         errors.append(err_msg)
         print(f"Error: {err_msg}")
-
-    # 1b. Download basketball upcoming fixtures & recent results (separate 90/day API-Sports quota)
-    bb_dl_summary = {
-        "requests_used": 0,
-        "used_today": 0,
-        "daily_limit": basketball_daily_limit,
-        "remaining": basketball_daily_limit,
-        "limit_reached": False,
-        "new_fixtures": 0,
-        "updated_scores": 0,
-        "dates": [],
-        "errors": [],
-    }
-    resolved_bb_usage = basketball_usage_file or (
-        BASKETBALL_USAGE_FILE if os.path.abspath(usage_file) == os.path.abspath(USAGE_FILE) else usage_file
-    )
-    if basketball_download_fn is not None or download_fn is None:
-        print("\n[1b/6] Updating basketball fixtures & scores...")
-        bb_downloader = basketball_download_fn or download_upcoming_basketball_fixtures
-        try:
-            bb_res = bb_downloader(
-                db_path=db_path,
-                days_ahead=max(3, int(basketball_days_ahead)),
-                usage_file=resolved_bb_usage,
-                daily_limit=basketball_daily_limit,
-            )
-            bb_dl_summary.update(bb_res or {})
-            for err in bb_dl_summary.get("errors") or []:
-                errors.append(sanitize_secrets(err))
-        except Exception as exc:
-            err_msg = sanitize_secrets(f"Basketball download failed: {exc}")
-            errors.append(err_msg)
-            print(f"Error: {err_msg}")
 
     # 4. Use leftover daily requests (<= 90/day total) for any active approved UCL season
     ucl_summary = None

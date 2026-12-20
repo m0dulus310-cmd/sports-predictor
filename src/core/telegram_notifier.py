@@ -410,7 +410,15 @@ def send_morning_picks(
         return {"ok": True, "status": "already_sent", "sent": False, "error": None}
 
     msg = build_morning_message(db_path=db_path, target_date=target_date, overrides_path=overrides_path)
-    res = _send_telegram_text(msg["text"], token=token, chat_id=chat_id, http_post=http_post)
+    text_to_send = msg["text"]
+    try:
+        from src.core.daily_log import check_fixtures_stale_alert
+        stale = check_fixtures_stale_alert()
+        if stale.get("is_stale"):
+            text_to_send = f"{text_to_send}\n\n{stale['message']}"
+    except Exception:
+        pass
+    res = _send_telegram_text(text_to_send, token=token, chat_id=chat_id, http_post=http_post)
     if not res["ok"]:
         return {"ok": False, "status": "failed", "sent": False, "error": res["error"], "picks_count": msg["picks_count"]}
 

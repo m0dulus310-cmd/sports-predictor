@@ -183,3 +183,46 @@ def load_last_run_status(status_path: Optional[str] = None) -> Optional[Dict]:
         return data if isinstance(data, dict) else None
     except Exception:
         return None
+
+
+def check_fixtures_stale_alert(
+    status_path: Optional[str] = None,
+    max_age_hours: float = 24.0,
+    now_dt: Optional[datetime] = None,
+) -> Dict:
+    """Return stale-fixture status when daily refresh hasn't succeeded within max_age_hours."""
+    ref_now = now_dt or datetime.now()
+    last_run = load_last_run_status(status_path=status_path)
+    if not last_run or not last_run.get("timestamp"):
+        return {
+            "is_stale": True,
+            "age_hours": None,
+            "last_timestamp": None,
+            "message": "Alert: No daily fixture refresh has been recorded yet (> 24h stale).",
+        }
+    ts_str = str(last_run["timestamp"]).strip()
+    try:
+        last_dt = datetime.strptime(ts_str[:19], "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        try:
+            last_dt = datetime.fromisoformat(ts_str.replace("Z", "+00:00")).replace(tzinfo=None)
+        except ValueError:
+            return {
+                "is_stale": True,
+                "age_hours": None,
+                "last_timestamp": ts_str,
+                "message": f"Alert: Could not parse last refresh timestamp ({ts_str}).",
+            }
+    age_hours = max(0.0, (ref_now - last_dt).total_seconds() / 3600.0)
+    is_stale = age_hours > float(max_age_hours)
+    msg = (
+        f"Alert: Fixtures are stale ({age_hours:.1f}h since last refresh at {ts_str}; limit {max_age_hours:.0f}h)."
+        if is_stale
+        else f"Freshness OK ({age_hours:.1f}h since last refresh at {ts_str})."
+    )
+    return {
+        "is_stale": is_stale,
+        "age_hours": round(age_hours, 2),
+        "last_timestamp": ts_str,
+        "message": msg,
+    }

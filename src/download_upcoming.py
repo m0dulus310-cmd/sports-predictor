@@ -278,7 +278,7 @@ def download_upcoming_fixtures(
 
     if not odds_only:
         if by_date and not league_name:
-            # 1 request per date for today + next N days, plus recent past dates that still have unfinished fixtures
+            # 1 request per date for today + next N days FIRST, then recent past dates with unfinished fixtures
             dates_to_fetch = [today + timedelta(days=offset) for offset in range(days_ahead + 1)]
             pending_past_dates = [
                 r[0]
@@ -292,9 +292,9 @@ def download_upcoming_fixtures(
                 .all()
                 if r[0] is not None
             ]
-            for pdt in sorted(set(pending_past_dates)):
+            for pdt in sorted(set(pending_past_dates), reverse=True):
                 if pdt not in dates_to_fetch:
-                    dates_to_fetch.insert(0, pdt)
+                    dates_to_fetch.append(pdt)
 
             for target_dt in dates_to_fetch:
                 if not tracker.can_make_request(1):
@@ -307,14 +307,21 @@ def download_upcoming_fixtures(
                 if data is None and getattr(collector, "last_error", None):
                     err = sanitize_secrets(collector.last_error)
                     low_err = err.lower()
-                    if "free plans do not have access to this date" in low_err and target_dt > today:
-                        print(
-                            f"  [Info] Free API plan only allows dates through {today}; "
-                            f"stopping cleanly before {target_dt}."
-                        )
-                        break
+                    if "free plans do not have access to this date" in low_err:
+                        if target_dt > today:
+                            print(
+                                f"  [Info] Free API plan only allows dates through {today}; "
+                                f"stopping cleanly before {target_dt}."
+                            )
+                            break
+                        if target_dt < today:
+                            print(
+                                f"  [Info] Free API plan does not allow past date {target_dt}; "
+                                f"continuing with remaining dates."
+                            )
+                            continue
                     errors.append(f"{target_dt}: {err}")
-                    if "request limit" in low_err or "free plans do not have access" in low_err:
+                    if "request limit" in low_err:
                         break
                     continue
 

@@ -422,8 +422,15 @@ def _football_cards(
             cards.append(card)
             continue
 
-        ctx = engine.predictor.get_match_context(match, hs, as_)
-        raw_preds = engine.predictor.make_all_predictions(hs, as_, match_context=ctx)
+        try:
+            ctx = engine.predictor.get_match_context(match, hs, as_)
+            raw_preds = engine.predictor.make_all_predictions(hs, as_, match_context=ctx)
+        except Exception:
+            card["badge"] = "No prediction yet"
+            card["badge_tone"] = "warning"
+            card["not_enough_data_reason"] = "Prediction could not be computed for this match yet."
+            cards.append(card)
+            continue
 
         pred_items = []
         to_log = []
@@ -662,14 +669,21 @@ def _basketball_or_nfl_cards(
             cards.append(card)
             continue
 
-        if is_bb:
-            s_line = bt_data.get("spread_line", DEFAULT_SPREAD_LINE)
-            t_line = bt_data.get("total_line", DEFAULT_TOTAL_LINE)
-            raw_preds = engine.predictor.make_all_predictions(hs, as_, spread_line=s_line, total_line=t_line)
-        else:
-            s_line = match.spread_line if match.spread_line is not None else DEFAULT_NFL_SPREAD_LINE
-            t_line = match.total_line if match.total_line is not None else DEFAULT_NFL_TOTAL_LINE
-            raw_preds = engine.predictor.make_all_predictions(hs, as_, spread_line=s_line, total_line=t_line)
+        try:
+            if is_bb:
+                s_line = bt_data.get("spread_line", DEFAULT_SPREAD_LINE)
+                t_line = bt_data.get("total_line", DEFAULT_TOTAL_LINE)
+                raw_preds = engine.predictor.make_all_predictions(hs, as_, spread_line=s_line, total_line=t_line)
+            else:
+                s_line = match.spread_line if match.spread_line is not None else DEFAULT_NFL_SPREAD_LINE
+                t_line = match.total_line if match.total_line is not None else DEFAULT_NFL_TOTAL_LINE
+                raw_preds = engine.predictor.make_all_predictions(hs, as_, spread_line=s_line, total_line=t_line)
+        except Exception:
+            card["badge"] = "No prediction yet"
+            card["badge_tone"] = "warning"
+            card["not_enough_data_reason"] = "Prediction could not be computed for this game yet."
+            cards.append(card)
+            continue
 
         pred_items = []
         to_log = []
@@ -750,7 +764,7 @@ def _ice_hockey_cards(
     paused_set: set,
     window_hours: Optional[int] = None,
 ) -> Dict:
-    from src.db.models import IceHockeyMatch
+    from src.db.models import IceHockeyMatch, init_db
     from src.sports.ice_hockey.picks.top_picks import load_ice_hockey_backtest_results, predict_ice_hockey_match
 
     init_db(db_path)
@@ -911,7 +925,9 @@ def get_picks_page_status(
     qualified_labels = [format_bet_type_label(k) for k in active_qualified]
 
     session = get_session(db_path)
+    max_saved_date = None
     try:
+        max_saved_date = session.query(m_cls.match_date).order_by(m_cls.match_date.desc()).limit(1).scalar()
         upcoming_rows = (
             session.query(m_cls)
             .filter(
@@ -931,15 +947,39 @@ def get_picks_page_status(
     finally:
         session.close()
 
+    last_updated = None
+    limit_reached = False
+    try:
+        from src.core.daily_log import load_last_run_status
+        lrs = load_last_run_status() or {}
+        last_updated = lrs.get("timestamp")
+        if sport == "Football":
+            limit_reached = bool(lrs.get("limit_reached"))
+    except Exception:
+        pass
+
+    try:
+        from src.core.api_usage import ApiUsageTracker
+        if sport == "Football":
+            limit_reached = limit_reached or not ApiUsageTracker("data/api_usage.json", 90).can_make_request(1)
+        elif sport == "Basketball":
+            limit_reached = not ApiUsageTracker("data/basketball_api_usage.json", 90).can_make_request(1)
+    except Exception:
+        pass
+
+    since_note = f"No fixtures downloaded since {max_saved_date}" if max_saved_date else "No fixtures downloaded yet"
+
     if upcoming_count == 0:
-        if sport == "American Football":
+        if limit_reached and sport in ("Football", "Basketball"):
+            reason = f"API daily limit reached for {sport}; resets at 01:00 WAT."
+        elif sport == "American Football":
             reason = (
                 f"No upcoming {sport} fixtures are saved for the next {days_ahead} days "
                 "(API-Sports free plans restrict NFL access to historical 2022–2024 seasons)."
             )
         elif sport == "Basketball":
             reason = (
-                f"No upcoming {sport} games are saved for the next {days_ahead} days. "
+                f"{since_note}. No upcoming {sport} games are saved for the next {days_ahead} days. "
                 "Run the daily refresh on your laptop (free API-Basketball plans cover yesterday, today, and tomorrow)."
             )
         elif sport == "Ice Hockey":
@@ -949,7 +989,7 @@ def get_picks_page_status(
             )
         else:
             reason = (
-                f"No upcoming {sport} matches are saved for the next {days_ahead} days. "
+                f"{since_note}. No upcoming {sport} matches are saved for the next {days_ahead} days. "
                 "Run the daily refresh on your laptop (free API-Football plans return today's date window only)."
             )
     elif with_data == 0:
@@ -975,4 +1015,7 @@ def get_picks_page_status(
         "qualified_types": active_qualified,
         "qualified_labels": qualified_labels,
         "reason": reason,
+        "last_updated": last_updated,
+        "max_saved_date": str(max_saved_date) if max_saved_date else None,
+        "limit_reached": limit_reached,
     }
