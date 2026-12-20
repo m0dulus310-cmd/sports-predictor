@@ -54,6 +54,7 @@ class Match(Base):
     # Both Teams to Score odds
     btts_yes_odds = Column(Float)
     btts_no_odds = Column(Float)
+    odds_updated_at = Column(DateTime)
     result = Column(String(1))  # H, D, A
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -765,6 +766,31 @@ class LeagueRegistry(Base):
     last_updated = Column(DateTime)
 
 
+class OddsSnapshot(Base):
+    """Timestamped odds snapshot per game, provider, bookmaker, and market."""
+
+    __tablename__ = 'odds_snapshots'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    match_id = Column(Integer, ForeignKey('matches.id'), nullable=False, index=True)
+    external_id = Column(String(64), index=True)
+    provider = Column(String(40), nullable=False, default="api-football")
+    bookmaker = Column(String(60), nullable=False, default="preferred")
+    market = Column(String(40), nullable=False, index=True)
+    odds_json = Column(Text, nullable=False)
+    fetched_at = Column(DateTime, nullable=False, index=True)
+    snapshot_date = Column(Date, index=True)
+    is_opening = Column(Integer, default=0, index=True)
+    is_closing = Column(Integer, default=0, index=True)
+
+    __table_args__ = (
+        UniqueConstraint(
+            'match_id', 'provider', 'bookmaker', 'market', 'fetched_at',
+            name='uq_odds_snap_key',
+        ),
+    )
+
+
 class TeamRegistry(Base):
     """Permanent API-Football team registry keyed by api_team_id so same-name clubs never merge."""
 
@@ -796,6 +822,7 @@ def ensure_schema(engine):
             "under_25_odds": "FLOAT",
             "btts_yes_odds": "FLOAT",
             "btts_no_odds": "FLOAT",
+            "odds_updated_at": "DATETIME",
         },
         "team_match_stats": {
             "days_rest": "INTEGER",

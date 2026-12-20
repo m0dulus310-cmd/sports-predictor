@@ -463,6 +463,67 @@ def send_evening_results(
     return {"ok": True, "status": "sent", "sent": True, "error": None, "resolved_today": msg["resolved_today"]}
 
 
+def send_odds_health_alert(
+    db_path: str,
+    state_file: str = TELEGRAM_STATE_FILE,
+    odds_state_file: Optional[str] = None,
+    stale_hours: float = 3.0,
+    token: Optional[str] = None,
+    chat_id: Optional[str] = None,
+    http_post: Optional[Callable] = None,
+) -> Dict:
+    """Send a deduplicated Telegram alert if upcoming odds are >3h old or odds budget is exhausted."""
+    if not is_telegram_enabled(state_file):
+        return {"ok": True, "status": "disabled", "sent": False, "error": None}
+
+    from src.core.odds_refresh import (
+        DEFAULT_ODDS_STATE_FILE,
+        format_odds_freshness,
+        load_odds_refresh_state,
+        select_eligible_odds_matches,
+    )
+    from src.core.settings import get_settings
+
+    ostate = load_odds_refresh_state(odds_state_file or DEFAULT_ODDS_STATE_FILE)
+    settings = get_settings()
+    today_str = now_wat().date().isoformat()
+    used_today = int(ostate.get("daily_odds_requests", {}).get(today_str, 0))
+    budget_exhausted = used_today >= int(settings.ODDS_DAILY_BUDGET)
+
+    stale_count = 0
+    sess = get_session(db_path)
+    try:
+        eligible = select_eligible_odds_matches(sess, horizon_hours=24)
+        for m in eligible:
+            if m.odds_updated_at is not None and format_odds_freshness(m.odds_updated_at, stale_hours=stale_hours).get("is_stale"):
+                stale_count += 1
+    finally:
+        sess.close()
+
+    if not budget_exhausted and stale_count == 0:
+        return {"ok": True, "status": "healthy", "sent": False, "error": None}
+
+    state = load_telegram_state(state_file)
+    alert_key = f"{today_str}:{'budget' if budget_exhausted else 'stale'}"
+    if alert_key in state.get("odds_alert_keys", {}):
+        return {"ok": True, "status": "already_sent", "sent": False, "error": None}
+
+    reasons = []
+    if budget_exhausted:
+        reasons.append(f"Daily odds budget used up ({used_today}/{settings.ODDS_DAILY_BUDGET}).")
+    if stale_count > 0:
+        reasons.append(f"{stale_count} upcoming match(es) have odds older than {stale_hours:.0f} hours.")
+
+    text = f"OddVault Odds Alert\n" + "\n".join(reasons)
+    res = _send_telegram_text(text, token=token, chat_id=chat_id, http_post=http_post)
+    if not res["ok"]:
+        return {"ok": False, "status": "failed", "sent": False, "error": res["error"]}
+
+    state.setdefault("odds_alert_keys", {})[alert_key] = now_wat().strftime("%Y-%m-%d %H:%M:%S WAT")
+    save_telegram_state(state, state_file)
+    return {"ok": True, "status": "sent", "sent": True, "error": None}
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Telegram daily notifications helper")
     parser.add_argument("--find-chat-id", action="store_true", help="Look up your Telegram chat ID after messaging your bot")

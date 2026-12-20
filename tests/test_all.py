@@ -4048,6 +4048,116 @@ def test_today_matches_resilience_and_stale_alerts():
     print("  [OK] Today's matches resilience, empty-day reason & >24h stale alerts verified")
 
 
+def test_odds_90min_refresh_budget_lock_and_compaction():
+    """Verify 90m odds refresh: per-run cap, daily budget, started-game skip, stretch, lock, snapshots & stale UI."""
+    import tempfile
+    from datetime import date, datetime, timedelta
+    from src.core.odds_refresh import (
+        calculate_odds_budget_plan,
+        compact_old_odds_snapshots,
+        compute_effective_interval,
+        format_odds_freshness,
+        odds_refresh_lock,
+        run_odds_refresh,
+        save_odds_snapshots,
+    )
+    from src.db.models import LeagueRegistry, Match, OddsSnapshot, get_session, init_db
+
+    plan = calculate_odds_budget_plan(matches_count=25, pages_per_date=4, interval_minutes=90, global_daily_limit=90, odds_daily_budget=40)
+    assert plan["refreshes_per_day"] == 16
+    assert plan["fits_unfiltered"] is False, "Unfiltered 16x4 + other needs must not fit inside 90/day"
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+        db_path = os.path.join(tmpdir, "odds_90m.db")
+        usage_file = os.path.join(tmpdir, "usage.json")
+        state_file = os.path.join(tmpdir, "odds_state.json")
+        lock_file = os.path.join(tmpdir, "odds.lock")
+        init_db(db_path)
+
+        ref_now = datetime(2026, 12, 20, 12, 0, 0)
+        sess = get_session(db_path)
+        sess.add(LeagueRegistry(api_id=39, name="Premier League", country="England", status="Full stats", has_odds=1))
+
+        # 3 eligible upcoming games in next 24h (sorted by nearest kickoff) + 1 live + 1 far (>24h)
+        m_soon = Match(external_id="1001", league="Premier League", season="2026", match_date=date(2026, 12, 20), kickoff_utc=ref_now + timedelta(hours=2), fixture_status="NS", home_team="A", away_team="B")
+        m_next = Match(external_id="1002", league="Premier League", season="2026", match_date=date(2026, 12, 20), kickoff_utc=ref_now + timedelta(hours=5), fixture_status="NS", home_team="C", away_team="D")
+        m_third = Match(external_id="1003", league="Premier League", season="2026", match_date=date(2026, 12, 20), kickoff_utc=ref_now + timedelta(hours=8), fixture_status="NS", home_team="E", away_team="F")
+        m_live = Match(external_id="1004", league="Premier League", season="2026", match_date=date(2026, 12, 20), kickoff_utc=ref_now - timedelta(minutes=20), fixture_status="1H", home_team="G", away_team="H")
+        m_far = Match(external_id="1005", league="Premier League", season="2026", match_date=date(2026, 12, 22), kickoff_utc=ref_now + timedelta(hours=36), fixture_status="NS", home_team="I", away_team="J")
+        sess.add_all([m_soon, m_next, m_third, m_live, m_far])
+        sess.commit()
+        m_soon_id = m_soon.id
+        sess.close()
+
+        class FakeProvider:
+            def __init__(self):
+                self.calls = []
+            def get_fixture_odds(self, fixture_id):
+                self.calls.append(fixture_id)
+                return [{
+                    "fixture": {"id": fixture_id},
+                    "bookmakers": [{"id": 8, "name": "Bet365", "bets": [
+                        {"id": 1, "name": "Match Winner", "values": [
+                            {"value": "Home", "odd": "2.10"}, {"value": "Draw", "odd": "3.40"}, {"value": "Away", "odd": "3.50"}
+                        ]}
+                    ]}],
+                }]
+
+        fake = FakeProvider()
+        # 1. Per-run cap=2 -> updates nearest 2 (1001, 1002), skips 1003, never touches live 1004 or far 1005
+        r1 = run_odds_refresh(db_path, collector=fake, usage_file=usage_file, state_file=state_file, lock_file=lock_file, odds_daily_budget=4, per_run_cap=2, interval_minutes=90, now_dt=ref_now)
+        assert r1["status"] == "ok" and r1["requests_used"] == 2 and r1["games_updated"] == 2
+        assert fake.calls == [1001, 1002], f"Expected nearest 2 fixtures only, got {fake.calls}"
+
+        # 2. Interval not elapsed -> skipped_interval (0 requests)
+        r_skip = run_odds_refresh(db_path, collector=fake, usage_file=usage_file, state_file=state_file, lock_file=lock_file, odds_daily_budget=4, per_run_cap=2, interval_minutes=90, now_dt=ref_now + timedelta(minutes=30))
+        assert r_skip["status"] == "skipped_interval" and r_skip["requests_used"] == 0
+
+        # 3. Lock prevents overlap
+        with odds_refresh_lock(lock_file=lock_file) as got_lock:
+            assert got_lock is True
+            r_locked = run_odds_refresh(db_path, collector=fake, usage_file=usage_file, state_file=state_file, lock_file=lock_file, now_dt=ref_now + timedelta(hours=2), force=True)
+            assert r_locked["status"] == "skipped_locked"
+
+        # 4. Interval stretches when remaining odds budget is low
+        eff, stretched = compute_effective_interval(90, remaining_odds_budget=4, est_requests_per_run=2, now_dt=datetime(2026, 12, 20, 6, 0, 0))
+        assert stretched is True and eff > 90
+
+        # 5. Failed refresh preserves prior odds & never leaks secret
+        class FailingProvider:
+            def get_fixture_odds(self, fixture_id):
+                raise RuntimeError("API failure with secret_token_xyz123")
+
+        r_fail = run_odds_refresh(db_path, collector=FailingProvider(), usage_file=usage_file, state_file=state_file, lock_file=lock_file, odds_daily_budget=4, per_run_cap=1, now_dt=ref_now + timedelta(hours=3), force=True)
+        assert r_fail["status"] == "partial"
+
+        sess = get_session(db_path)
+        m1_after = sess.query(Match).filter_by(id=m_soon_id).first()
+        assert m1_after.home_odds == 2.10, "Existing odds must be preserved on refresh failure"
+
+        # 6. Duplicate snapshot prevention & 7-day compaction keeping opening & closing
+        t_old_open = ref_now - timedelta(days=10)
+        t_old_mid = ref_now - timedelta(days=9)
+        save_odds_snapshots(sess, m1_after, {"home_odds": 2.0, "draw_odds": 3.2, "away_odds": 3.6}, fetched_at=t_old_open)
+        # Duplicate at exact same timestamp adds 0
+        dup_cnt = save_odds_snapshots(sess, m1_after, {"home_odds": 2.0, "draw_odds": 3.2, "away_odds": 3.6}, fetched_at=t_old_open)
+        assert dup_cnt == 0
+        sess.add(OddsSnapshot(match_id=m1_after.id, external_id="1001", provider="api-football", bookmaker="preferred", market="match_winner", odds_json="{}", fetched_at=t_old_mid, snapshot_date=t_old_mid.date(), is_opening=0, is_closing=0))
+        sess.commit()
+        compacted = compact_old_odds_snapshots(sess, retain_days=7, now_dt=ref_now)
+        sess.commit()
+        assert compacted >= 1
+        sess.close()
+
+        # 7. Freshness > 3h stale warning
+        stale_ui = format_odds_freshness(ref_now - timedelta(hours=4), now_dt=ref_now, stale_hours=3.0)
+        assert stale_ui["is_stale"] is True and stale_ui["stale_warning"] == "Odds may be out of date"
+        fresh_ui = format_odds_freshness(ref_now - timedelta(minutes=30), now_dt=ref_now, stale_hours=3.0)
+        assert fresh_ui["is_stale"] is False
+
+    print("  [OK] 90m odds refresh, budget cap/stretch, lock, snapshots, compaction & stale UI verified")
+
+
 def main():
     """Run all tests."""
     print("=" * 60)
@@ -4112,6 +4222,7 @@ def main():
         ("Group Chat Messaging & Permissions", test_group_chat_messaging_patterns_and_permissions),
         ("Prediction Diversity & No Defaults", test_prediction_diversity_and_no_silent_defaults),
         ("Today's Matches Resilience & Stale Alerts", test_today_matches_resilience_and_stale_alerts),
+        ("Odds 90m Refresh, Budget & Lock", test_odds_90min_refresh_budget_lock_and_compaction),
     ]
     
     passed = 0

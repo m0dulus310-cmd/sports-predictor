@@ -49,10 +49,26 @@ class Settings(BaseSettings):
         description="API key for API-Sports Hockey (falls back to FOOTBALL_API_KEY if unset)"
     )
     
-    # Odds provider API key
+    # Odds provider API key & refresh schedule
     ODDS_API_KEY: str = Field(
         default="your_odds_api_key_here",
         description="API key for betting odds (e.g., The Odds API, Pinnacle, etc.)"
+    )
+    ODDS_REFRESH_INTERVAL_MINUTES: int = Field(
+        default=90,
+        description="Single setting for target odds refresh interval in minutes (default 90)"
+    )
+    ODDS_DAILY_BUDGET: int = Field(
+        default=40,
+        description="Dedicated daily API request budget for odds refreshes"
+    )
+    ODDS_PER_RUN_CAP: int = Field(
+        default=5,
+        description="Maximum API requests allowed per odds refresh run"
+    )
+    ODDS_STALE_HOURS: float = Field(
+        default=3.0,
+        description="Hours after which odds are marked as potentially out of date"
     )
 
     # Telegram notifications (optional)

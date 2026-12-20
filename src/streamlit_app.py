@@ -3582,6 +3582,10 @@ def _render_today_section(db_path: str, sport: str, user_plan: str = "free"):
                     best_txt = f"Saved look: {c['best_pick']['plain_pick']} ({c['best_pick']['confidence_label']})"
                 elif c["state"] in ("live", "finished") and c["saved_picks"]:
                     best_txt = f"Saved before kickoff: {c['saved_picks'][0]['plain_pick']}"
+                of = c.get("odds_freshness") or {}
+                if of.get("has_timestamp"):
+                    stale_tag = " · Odds may be out of date" if of.get("is_stale") else ""
+                    best_txt = f"{best_txt} · {of['label']}{stale_tag}".strip(" ·")
 
                 short_map = {
                     "double_chance": "Double Chance",
@@ -5916,6 +5920,55 @@ def render_admin_page():
     from src.core.smart_scheduler import SmartScheduler
 
     db_path = get_db_path()
+    st.markdown("### Odds Refresh & Budget Monitor")
+    try:
+        from datetime import date as _date_cls
+        from src.core.odds_refresh import load_odds_refresh_state
+        from src.core.settings import get_settings as _get_settings
+        _oset = _get_settings()
+        _ostate = load_odds_refresh_state()
+        _today_k = _date_cls.today().isoformat()
+        _oused = int(_ostate.get("daily_odds_requests", {}).get(_today_k, 0))
+        _obudget = int(_oset.ODDS_DAILY_BUDGET)
+        _orem = max(0, _obudget - _oused)
+        _oruns = list(reversed((_ostate.get("runs") or [])[-10:]))
+        _latest_run = _oruns[0] if _oruns else {}
+
+        oc1, oc2, oc3 = st.columns(3)
+        with oc1:
+            st.metric("Odds Budget Left", f"{_orem}/{_obudget}")
+        with oc2:
+            st.metric("Target Interval", f"{_oset.ODDS_REFRESH_INTERVAL_MINUTES} min")
+        with oc3:
+            st.metric("Effective Interval", f"{_latest_run.get('effective_interval_minutes', _oset.ODDS_REFRESH_INTERVAL_MINUTES)} min")
+
+        if _latest_run.get("interval_stretched"):
+            st.warning(
+                f"Odds refresh interval automatically stretched to {_latest_run.get('effective_interval_minutes')} min "
+                "to protect today's remaining odds budget."
+            )
+        if _orem <= 0:
+            st.warning("Today's daily odds budget is exhausted. Nearest kick-offs will resume after reset.")
+        if _oruns:
+            st.dataframe(
+                [
+                    {
+                        "Time": r.get("timestamp", ""),
+                        "Status": r.get("status", ""),
+                        "Requests": r.get("requests_used", 0),
+                        "Games Updated": r.get("games_updated", 0),
+                        "Note": r.get("error") or ("Stretched" if r.get("interval_stretched") else "OK"),
+                    }
+                    for r in _oruns
+                ],
+                use_container_width=True,
+                hide_index=True,
+            )
+        else:
+            st.caption("No scheduled odds refreshes recorded yet.")
+    except Exception:
+        st.caption("Odds refresh monitor unavailable.")
+
     st.markdown("### Prediction Diversity Diagnostic")
     for sp_diag in ("Football", "Basketball"):
         v_diag = build_today_matches_view(db_path, sport=sp_diag, allow_log=False)

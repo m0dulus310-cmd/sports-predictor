@@ -11,6 +11,7 @@ Handles:
 from datetime import date, datetime, timedelta, timezone
 from typing import Dict, List, Optional
 
+from src.core.odds_refresh import format_odds_freshness
 from src.core.weekly_report import DEFAULT_OVERRIDES_PATH, build_weekly_report
 from src.db.models import (
     AmericanFootballMatch,
@@ -377,6 +378,7 @@ def _football_cards(
             "home_form": None,
             "away_form": None,
             "not_enough_data_reason": None,
+            "odds_freshness": format_odds_freshness(getattr(match, "odds_updated_at", None)),
         }
 
         if state in ("live", "finished"):
@@ -642,6 +644,7 @@ def _basketball_or_nfl_cards(
             "home_form": None,
             "away_form": None,
             "not_enough_data_reason": None,
+            "odds_freshness": format_odds_freshness(getattr(match, "odds_updated_at", None)),
         }
 
         if state in ("live", "finished"):

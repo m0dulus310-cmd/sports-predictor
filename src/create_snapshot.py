@@ -123,6 +123,8 @@ def create_snapshot(
             id_csv = ",".join(str(i) for i in sorted(m_ids))
             m_cnt = _copy_rows(src, dst, m_tbl, f"id IN ({id_csv})")
             s_cnt = _copy_rows(src, dst, s_tbl, f"match_id IN ({id_csv})")
+            if m_tbl == "matches":
+                _copy_rows(src, dst, "odds_snapshots", f"match_id IN ({id_csv})")
         else:
             m_cnt = 0
             s_cnt = 0
