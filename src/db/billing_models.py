@@ -152,6 +152,8 @@ class ChatGroup(BillingBase):
     owner_approves = Column(Integer, nullable=False, default=0)
     paused = Column(Integer, nullable=False, default=0)
     closed = Column(Integer, nullable=False, default=0)
+    announce_only = Column(Integer, nullable=False, default=0)
+    pinned_message_id = Column(Integer)
     created_at = Column(DateTime, default=utcnow_naive, index=True)
 
 
@@ -165,6 +167,8 @@ class ChatMember(BillingBase):
     user_id = Column(String(255), nullable=False, index=True)
     role = Column(String(20), nullable=False, default="member")  # owner | moderator | member | pending
     muted = Column(Integer, nullable=False, default=0)
+    group_muted = Column(Integer, nullable=False, default=0)
+    last_read_message_id = Column(Integer, nullable=False, default=0)
     joined_at = Column(DateTime, default=utcnow_naive)
 
     __table_args__ = (
@@ -198,7 +202,40 @@ class ChatMessage(BillingBase):
     text = Column(Text, nullable=False)
     created_at = Column(DateTime, default=utcnow_naive, index=True)
     deleted = Column(Integer, nullable=False, default=0)
+    deleted_for_everyone = Column(Integer, nullable=False, default=0)
+    deleted_by_users_json = Column(Text, nullable=False, default="[]")
     reported = Column(Integer, nullable=False, default=0)
+    reply_to_id = Column(Integer, index=True)
+    reactions_json = Column(Text, nullable=False, default="{}")
+    message_kind = Column(String(20), nullable=False, default="text")  # text | system | match_share
+    match_uid = Column(String(160))
+    delivery_status = Column(String(20), nullable=False, default="delivered")
+
+
+class ChatBlock(BillingBase):
+    """Per-user block list so blocked users' messages are hidden."""
+
+    __tablename__ = "chat_blocks"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    blocker_id = Column(String(255), nullable=False, index=True)
+    blocked_id = Column(String(255), nullable=False, index=True)
+    created_at = Column(DateTime, default=utcnow_naive)
+
+    __table_args__ = (
+        UniqueConstraint("blocker_id", "blocked_id", name="uq_chat_block"),
+    )
+
+
+class ChatGlobalState(BillingBase):
+    """Global chat safety switches (e.g. pause_all_chat)."""
+
+    __tablename__ = "chat_global_state"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    key = Column(String(60), nullable=False, unique=True)
+    value = Column(String(60), nullable=False, default="0")
+    updated_at = Column(DateTime, default=utcnow_naive)
 
 
 class ChatConsent(BillingBase):
@@ -318,6 +355,38 @@ def init_billing_db(db_url_or_path: Optional[str] = None):
             with engine.begin() as conn:
                 for sql in alters:
                     conn.execute(text(sql))
+
+    chat_migrations = {
+        "chat_groups": {
+            "announce_only": "INTEGER NOT NULL DEFAULT 0",
+            "pinned_message_id": "INTEGER",
+        },
+        "chat_members": {
+            "group_muted": "INTEGER NOT NULL DEFAULT 0",
+            "last_read_message_id": "INTEGER NOT NULL DEFAULT 0",
+        },
+        "chat_messages": {
+            "deleted_for_everyone": "INTEGER NOT NULL DEFAULT 0",
+            "deleted_by_users_json": "TEXT NOT NULL DEFAULT '[]'",
+            "reply_to_id": "INTEGER",
+            "reactions_json": "TEXT NOT NULL DEFAULT '{}'",
+            "message_kind": "VARCHAR(20) NOT NULL DEFAULT 'text'",
+            "match_uid": "VARCHAR(160)",
+            "delivery_status": "VARCHAR(20) NOT NULL DEFAULT 'delivered'",
+        },
+    }
+    for tbl, cols in chat_migrations.items():
+        if insp.has_table(tbl):
+            ex_cols = {c["name"] for c in insp.get_columns(tbl)}
+            stmts = [
+                f"ALTER TABLE {tbl} ADD COLUMN {col} {ctype}"
+                for col, ctype in cols.items()
+                if col not in ex_cols
+            ]
+            if stmts:
+                with engine.begin() as conn:
+                    for sql in stmts:
+                        conn.execute(text(sql))
 
     # Backfill initial ledger row for any pre-existing user that has no ledger entries yet
     Session = sessionmaker(bind=engine)

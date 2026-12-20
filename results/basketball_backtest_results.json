@@ -2,57 +2,57 @@
   "sport": "basketball",
   "league": "NBA",
   "test_start_date": "2023-10-24",
-  "timestamp": "2026-12-09",
+  "timestamp": "2026-12-20",
   "min_test_matches": 50,
   "min_edge": 0.03,
   "spread_line": 3.5,
   "total_line": 225.5,
   "train_games": 2553,
-  "test_games": 2695,
+  "test_games": 2738,
   "baselines": {
     "game_winner": {
-      "accuracy": 0.5465677179962894,
+      "accuracy": 0.545653761869978,
       "pick": "H",
-      "total": 2695
+      "total": 2738
     },
     "point_spread": {
-      "accuracy": 0.5272727272727272,
+      "accuracy": 0.5277574872169467,
       "pick": "Away +3.5",
-      "total": 2695
+      "total": 2738
     },
     "total_points": {
-      "accuracy": 0.525417439703154,
+      "accuracy": 0.5259313367421475,
       "pick": "Over 225.5",
-      "total": 2695
+      "total": 2738
     }
   },
   "results": {
     "game_winner": {
-      "correct": 1447,
-      "total": 2168,
-      "accuracy": 0.6674354243542435,
-      "baseline_accuracy": 0.5465677179962894,
-      "edge_over_baseline": 0.12086770635795407,
+      "correct": 1465,
+      "total": 2200,
+      "accuracy": 0.6659090909090909,
+      "baseline_accuracy": 0.545653761869978,
+      "edge_over_baseline": 0.12025532903911285,
       "qualified": true,
       "min_matches_met": true,
       "edge_met": true
     },
     "point_spread": {
-      "correct": 1357,
-      "total": 1997,
-      "accuracy": 0.6795192789183776,
-      "baseline_accuracy": 0.5272727272727272,
-      "edge_over_baseline": 0.15224655164565037,
+      "correct": 1378,
+      "total": 2030,
+      "accuracy": 0.6788177339901478,
+      "baseline_accuracy": 0.5277574872169467,
+      "edge_over_baseline": 0.15106024677320107,
       "qualified": true,
       "min_matches_met": true,
       "edge_met": true
     },
     "total_points": {
-      "correct": 1217,
-      "total": 1822,
-      "accuracy": 0.6679473106476399,
-      "baseline_accuracy": 0.525417439703154,
-      "edge_over_baseline": 0.14252987094448588,
+      "correct": 1232,
+      "total": 1845,
+      "accuracy": 0.6677506775067751,
+      "baseline_accuracy": 0.5259313367421475,
+      "edge_over_baseline": 0.14181934076462754,
       "qualified": true,
       "min_matches_met": true,
       "edge_met": true

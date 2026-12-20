@@ -2,7 +2,7 @@
   "sport": "american_football",
   "league": "NFL",
   "test_start_date": "2024-08-01",
-  "timestamp": "2026-12-09",
+  "timestamp": "2026-12-20",
   "min_test_matches": 50,
   "min_edge": 0.03,
   "train_games": 931,

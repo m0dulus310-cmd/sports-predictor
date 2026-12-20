@@ -428,6 +428,8 @@ def _football_cards(
         pred_items = []
         to_log = []
         for pred in raw_preds:
+            if pred.get("no_prediction") or pred.get("confidence") is None:
+                continue
             bt = pred["type"]
             acc_info = acc_results.get(bt, {})
             is_qual = (bt in qualified_types) and pred["confidence"] >= 0.55
@@ -672,6 +674,8 @@ def _basketball_or_nfl_cards(
         pred_items = []
         to_log = []
         for pred in raw_preds:
+            if pred.get("no_prediction") or pred.get("confidence") is None:
+                continue
             bt = pred["type"]
             acc_info = acc_results.get(bt, {})
             is_qual = (bt in qualified_types) and pred["confidence"] >= 0.55

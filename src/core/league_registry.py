@@ -24,29 +24,60 @@ EXCLUDED_CATEGORY_PATTERN = re.compile(
 
 # Tier 2: Free CSV leagues available from football-data.co.uk
 FOOTBALL_DATA_UK_LEAGUES = [
-    {"csv_code": "E0", "name": "Premier League", "country": "England", "api_id": 39},
-    {"csv_code": "E1", "name": "Championship", "country": "England", "api_id": 40},
-    {"csv_code": "E2", "name": "League One", "country": "England", "api_id": 41},
-    {"csv_code": "E3", "name": "League Two", "country": "England", "api_id": 42},
-    {"csv_code": "EC", "name": "National League", "country": "England", "api_id": 43},
-    {"csv_code": "SC0", "name": "Premiership", "country": "Scotland", "api_id": 179},
-    {"csv_code": "SC1", "name": "Championship", "country": "Scotland", "api_id": 180},
-    {"csv_code": "SC2", "name": "League One", "country": "Scotland", "api_id": 183},
-    {"csv_code": "SC3", "name": "League Two", "country": "Scotland", "api_id": 184},
-    {"csv_code": "D1", "name": "Bundesliga", "country": "Germany", "api_id": 78},
-    {"csv_code": "D2", "name": "2. Bundesliga", "country": "Germany", "api_id": 79},
-    {"csv_code": "I1", "name": "Serie A", "country": "Italy", "api_id": 135},
-    {"csv_code": "I2", "name": "Serie B", "country": "Italy", "api_id": 136},
-    {"csv_code": "SP1", "name": "La Liga", "country": "Spain", "api_id": 140},
-    {"csv_code": "SP2", "name": "Segunda División", "country": "Spain", "api_id": 141},
-    {"csv_code": "F1", "name": "Ligue 1", "country": "France", "api_id": 61},
-    {"csv_code": "F2", "name": "Ligue 2", "country": "France", "api_id": 62},
-    {"csv_code": "N1", "name": "Eredivisie", "country": "Netherlands", "api_id": 88},
-    {"csv_code": "B1", "name": "Jupiler Pro League", "country": "Belgium", "api_id": 144},
-    {"csv_code": "P1", "name": "Primeira Liga", "country": "Portugal", "api_id": 94},
-    {"csv_code": "T1", "name": "Süper Lig", "country": "Turkey", "api_id": 203},
-    {"csv_code": "G1", "name": "Super League 1", "country": "Greece", "api_id": 197},
+    {"csv_code": "E0", "name": "Premier League", "country": "England", "api_id": 39, "division_tier": 1},
+    {"csv_code": "E1", "name": "Championship", "country": "England", "api_id": 40, "division_tier": 2},
+    {"csv_code": "E2", "name": "League One", "country": "England", "api_id": 41, "division_tier": 3},
+    {"csv_code": "E3", "name": "League Two", "country": "England", "api_id": 42, "division_tier": 4},
+    {"csv_code": "EC", "name": "National League", "country": "England", "api_id": 43, "division_tier": 5},
+    {"csv_code": "SC0", "name": "Premiership", "country": "Scotland", "api_id": 179, "division_tier": 1},
+    {"csv_code": "SC1", "name": "Championship", "country": "Scotland", "api_id": 180, "division_tier": 2},
+    {"csv_code": "SC2", "name": "League One", "country": "Scotland", "api_id": 183, "division_tier": 3},
+    {"csv_code": "SC3", "name": "League Two", "country": "Scotland", "api_id": 184, "division_tier": 4},
+    {"csv_code": "D1", "name": "Bundesliga", "country": "Germany", "api_id": 78, "division_tier": 1},
+    {"csv_code": "D2", "name": "2. Bundesliga", "country": "Germany", "api_id": 79, "division_tier": 2},
+    {"csv_code": "I1", "name": "Serie A", "country": "Italy", "api_id": 135, "division_tier": 1},
+    {"csv_code": "I2", "name": "Serie B", "country": "Italy", "api_id": 136, "division_tier": 2},
+    {"csv_code": "SP1", "name": "La Liga", "country": "Spain", "api_id": 140, "division_tier": 1},
+    {"csv_code": "SP2", "name": "Segunda División", "country": "Spain", "api_id": 141, "division_tier": 2},
+    {"csv_code": "F1", "name": "Ligue 1", "country": "France", "api_id": 61, "division_tier": 1},
+    {"csv_code": "F2", "name": "Ligue 2", "country": "France", "api_id": 62, "division_tier": 2},
+    {"csv_code": "N1", "name": "Eredivisie", "country": "Netherlands", "api_id": 88, "division_tier": 1},
+    {"csv_code": "B1", "name": "Jupiler Pro League", "country": "Belgium", "api_id": 144, "division_tier": 1},
+    {"csv_code": "P1", "name": "Primeira Liga", "country": "Portugal", "api_id": 94, "division_tier": 1},
+    {"csv_code": "T1", "name": "Süper Lig", "country": "Turkey", "api_id": 203, "division_tier": 1},
+    {"csv_code": "G1", "name": "Super League 1", "country": "Greece", "api_id": 197, "division_tier": 1},
 ]
+
+_KNOWN_TIER_BY_ID = {l["api_id"]: l["division_tier"] for l in FOOTBALL_DATA_UK_LEAGUES}
+_KNOWN_TIER_BY_ID.update({
+    80: 3,   # Germany 3. Liga
+    138: 3,  # Italy Serie C
+    435: 3,  # Spain Primera RFEF
+    63: 3,   # France National 1
+    89: 2,   # Netherlands Eerste Divisie
+    95: 2,   # Portugal Liga Portugal 2
+    145: 2,  # Belgium Challenger Pro League
+    204: 2,  # Turkey 1. Lig
+    72: 2,   # Brazil Serie B
+    75: 3,   # Brazil Serie C
+    255: 2,  # USA USL Championship
+    129: 2,  # Argentina Primera Nacional
+    99: 2,   # Japan J2 League
+    263: 2,  # Mexico Liga de Expansión MX
+})
+
+
+def infer_division_tier(api_id: int, name: str = "", country: str = "") -> int:
+    if int(api_id) in _KNOWN_TIER_BY_ID:
+        return _KNOWN_TIER_BY_ID[int(api_id)]
+    low = (name or "").lower()
+    if any(k in low for k in ("national league", "league two", "4. liga", "serie d", "tercera")):
+        return 4
+    if any(k in low for k in ("league one", "3. liga", "serie c", "primera división rfef", "national 1", "j3 league", "serie c")):
+        return 3
+    if any(k in low for k in ("championship", "2. bundesliga", "serie b", "segunda", "ligue 2", "eerste divisie", "1. lig", "j2 league", "division 2", "2. division", "primera nacional", "usl championship", "challenger pro")):
+        return 2
+    return 1
 
 _REGION_MAP = {
     "England": "Europe", "Scotland": "Europe", "Wales": "Europe", "Northern Ireland": "Europe",
@@ -105,16 +136,18 @@ def format_league_label(
     country: str = "",
     country_code: str = "",
     with_badge: bool = True,
+    division_tier: int = 1,
 ) -> str:
-    """Never identify a league by name alone when country is known."""
+    """Never identify a league by name alone when country is known; show (tier N) for lower divisions."""
     n = (name or "").strip()
     c = (country or "").strip()
+    tier_suffix = f" (tier {int(division_tier)})" if int(division_tier or 1) >= 2 else ""
     if not c:
-        return n
+        return f"{n}{tier_suffix}"
     if with_badge:
         b = country_badge(c, country_code)
-        return f"[{b}] {c}: {n}"
-    return f"{c}: {n}"
+        return f"[{b}] {c}: {n}{tier_suffix}"
+    return f"{c}: {n}{tier_suffix}"
 
 
 def is_excluded_competition(name: str) -> bool:
@@ -192,9 +225,11 @@ def sync_league_registry_from_cache(
 
             existing = session.query(LeagueRegistry).filter(LeagueRegistry.api_id == api_id).first()
             saved_cnt = counts_by_id.get(api_id, 0)
+            div_tier = infer_division_tier(api_id, name, country)
             if existing:
                 existing.current_season = r.get("current_season") or existing.current_season
                 existing.coverage_tier = tier
+                existing.division_tier = div_tier
                 existing.has_events = 1 if r.get("events") else 0
                 existing.has_lineups = 1 if r.get("lineups") else 0
                 existing.has_stats = 1 if r.get("statistics_fixtures") else 0
@@ -222,6 +257,7 @@ def sync_league_registry_from_cache(
                         status=default_status,
                         is_excluded_category=excluded,
                         priority=prio,
+                        division_tier=div_tier,
                         csv_code=csv_code,
                         matches_saved=saved_cnt,
                         last_updated=datetime.now(timezone.utc).replace(tzinfo=None) if saved_cnt > 0 else None,
@@ -315,11 +351,12 @@ def get_picker_leagues(
         for r in rows:
             saved = int(r.matches_saved or 0)
             limited = (0 < saved < 20)
+            div_tier = int(getattr(r, "division_tier", 1) or 1)
             b = country_badge(r.country, r.country_code)
             q_badge = "Full stats" if r.coverage_tier == "full_stats" else "Scores only"
             lim_txt = " · Limited data" if limited else ""
-            short_lbl = format_league_label(r.name, r.country, r.country_code, with_badge=False)
-            disp_lbl = f"{format_league_label(r.name, r.country, r.country_code, with_badge=True)} · {q_badge}{lim_txt}"
+            short_lbl = format_league_label(r.name, r.country, r.country_code, with_badge=False, division_tier=div_tier)
+            disp_lbl = f"{format_league_label(r.name, r.country, r.country_code, with_badge=True, division_tier=div_tier)} · {q_badge}{lim_txt}"
             is_fav = r.api_id in fav_set
             is_pop = r.api_id in POPULAR_LEAGUE_IDS
             group_name = "Favourites" if is_fav else ("Popular" if is_pop else f"{r.region} · {r.country}")
@@ -329,6 +366,7 @@ def get_picker_leagues(
                 "country": r.country,
                 "badge": b,
                 "region": r.region,
+                "division_tier": div_tier,
                 "short_label": short_lbl,
                 "display_label": disp_lbl,
                 "quality_badge": q_badge,
@@ -345,6 +383,7 @@ def get_picker_leagues(
                 1 if x["limited_data"] else 0,
                 x["region"],
                 x["country"],
+                x["division_tier"],
                 x["name"],
             )
         )

@@ -3348,7 +3348,7 @@ def test_persistent_group_chat_db():
 
         msg = store.send_message(g["id"], "member@example.com", "<b>Go Oilers</b>")
         assert msg["safe_text"] == "&lt;b&gt;Go Oilers&lt;/b&gt;"
-        assert len(store.get_messages(g["id"], "owner@example.com")) == 1
+        assert len([m for m in store.get_messages(g["id"], "owner@example.com") if m["message_kind"] != "system"]) == 1
 
         try:
             store.send_message(g["id"], "member@example.com", "<b>Go Oilers</b>")
@@ -3357,7 +3357,7 @@ def test_persistent_group_chat_db():
             pass
 
         assert delete_user_account("member@example.com", db_url=db_url) is True
-        assert len(store.get_messages(g["id"], "owner@example.com")) == 0
+        assert len([m for m in store.get_messages(g["id"], "owner@example.com") if m["message_kind"] != "system"]) == 0
 
 
 def test_sport_plugin_registry():
@@ -3773,6 +3773,160 @@ def test_nhl_stage1_ot_so_wat_and_budget():
         assert client.tracker.can_make_request(1) is False
 
 
+def test_division_ratings_and_tier_labels():
+    """Verify tier labels and cross-division ratings for promoted/relegated clubs."""
+    from datetime import date
+    from src.core.league_registry import format_league_label
+    from src.sports.football.stats.division_ratings import rate_team_across_divisions
+
+    assert format_league_label("Championship", "England", "GB-ENG", division_tier=2) == "[ENG] England: Championship (tier 2)"
+    tiers = {"Premier League": 1, "Championship": 2}
+    matches = [
+        {"match_date": date(2026, 1, 1 + i), "league": "Championship", "home_team": "Ipswich", "away_team": f"Opp{i}", "home_score": 2, "away_score": 0}
+        for i in range(6)
+    ]
+    r_same = rate_team_across_divisions("Ipswich", "Championship", 2, matches, tiers, before_date=date(2026, 2, 1))
+    r_up = rate_team_across_divisions("Ipswich", "Premier League", 1, matches, tiers, before_date=date(2026, 2, 1))
+    assert r_same["sufficient_data"] is True and r_up["promoted_or_relegated"] is True
+    assert r_up["rating"] < r_same["rating"]
+
+
+def test_group_chat_messaging_patterns_and_permissions():
+    """Verify dual-account unread counts, replies, reactions, delete-for-everyone, announce-only, no seen receipts, and match share."""
+    import tempfile
+    from datetime import date, datetime, timedelta
+    from src.core.group_chat import GroupChatError
+    from src.core.group_chat_db import PersistentGroupChatStore
+    from src.core.group_chat_ui import format_date_divider, highlight_mentions_html, render_message_bubble_html
+    from src.db.billing_models import ChatMessage, get_billing_session
+
+    assert format_date_divider(datetime(2026, 12, 15, 10, 0), today=date(2026, 12, 15)) == "Today"
+    assert format_date_divider(datetime(2026, 12, 14, 10, 0), today=date(2026, 12, 15)) == "Yesterday"
+    assert '<span class="gc-mention">@alice</span>' in highlight_mentions_html("hey @alice look")
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+        db_url = f"sqlite:///{os.path.join(tmpdir, 'gc_msg.db').replace(os.sep, '/')}"
+        store = PersistentGroupChatStore(db_url_or_path=db_url)
+        g = store.create_group("owner@example.com", "Tactics Room", "Match talk")
+        store.join_group_by_code(g["invite_code"], "member@example.com")
+
+        # Owner posts -> member sees unread_count == 1
+        m1 = store.send_message(g["id"], "owner@example.com", "Welcome @member")
+        m_groups = store.get_groups_for_user("member@example.com")
+        assert m_groups[0]["unread_count"] == 1
+        store.mark_group_read(g["id"], "member@example.com")
+        assert store.get_groups_for_user("member@example.com")[0]["unread_count"] == 0
+
+        # Bubble HTML has tick icon but NEVER 'seen by'
+        b_html = render_message_bubble_html(m1, is_mine=True)
+        assert "✓✓" in b_html and "seen by" not in b_html.lower()
+
+        # Reply & Reaction
+        m2 = store.send_message(g["id"], "member@example.com", "Thanks!", reply_to_id=m1["id"])
+        assert m2["reply_to_id"] == m1["id"]
+        rx = store.toggle_reaction(g["id"], m1["id"], "member@example.com", "👍")
+        assert "member@example.com" in rx["👍"]
+
+        # External URL rejected; OddVault ?match= allowed
+        try:
+            store.send_message(g["id"], "member@example.com", "Check https://evil.example.com")
+            raise AssertionError("External URL must be blocked")
+        except GroupChatError:
+            pass
+        shared = store.share_match_to_group(g["id"], "member@example.com", "Arsenal vs Chelsea", "Premier League", "20:00 WAT", "football:42")
+        assert shared["message_kind"] == "match_share" and "Shared for discussion, not advice" in shared["text"]
+
+        # Delete for everyone within 15m works; >15m blocked for normal member
+        store.delete_message_for_everyone(g["id"], m2["id"], "member@example.com")
+        msgs = store.get_messages(g["id"], "owner@example.com")
+        assert any(x["id"] == m2["id"] and x["text"] == "This message was deleted" for x in msgs)
+
+        m3 = store.send_message(g["id"], "member@example.com", "Older msg")
+        sess = get_billing_session(db_url)
+        try:
+            row = sess.query(ChatMessage).filter(ChatMessage.id == m3["id"]).first()
+            row.created_at = row.created_at - timedelta(minutes=20)
+            sess.commit()
+        finally:
+            sess.close()
+        try:
+            store.delete_message_for_everyone(g["id"], m3["id"], "member@example.com")
+            raise AssertionError("Member >15m delete for everyone must fail")
+        except GroupChatError:
+            pass
+        # Moderator/owner can still delete anytime
+        store.delete_message_for_everyone(g["id"], m3["id"], "owner@example.com")
+
+        # Announce-only mode blocks member, allows owner
+        store.set_announce_only(g["id"], True, "owner@example.com")
+        try:
+            store.send_message(g["id"], "member@example.com", "Can I post?")
+            raise AssertionError("Announce-only must block normal member")
+        except GroupChatError:
+            pass
+        assert store.send_message(g["id"], "owner@example.com", "Owner announcement")["id"] > 0
+
+        # Global pause-all-chat blocks everyone
+        store.set_all_chat_paused(True)
+        try:
+            store.send_message(g["id"], "owner@example.com", "Paused?")
+            raise AssertionError("Global pause must block posting")
+        except GroupChatError:
+            pass
+
+
+def test_prediction_diversity_and_no_silent_defaults():
+    """Verify predictions differ with stats, swap home/away sensibly, reject missing data, and stay deterministic."""
+    from src.db.models import BasketballTeamGameStats, TeamMatchStats
+    from src.sports.basketball.backtest.predict import BasketballPredictionEngine
+    from src.sports.football.backtest.predict import PredictionEngine
+
+    eng = PredictionEngine()
+    strong_h = TeamMatchStats(
+        match_id=1, team_name="TeamA", is_home=1, has_enough_data_l5=1,
+        l5_wins=4, l5_draws=1, l5_losses=0, l5_goals_for=2.6, l5_goals_against=0.6,
+        l5_over_25=4, l5_btts=2, home_l10_wins=8, home_l10_draws=1,
+    )
+    weak_a = TeamMatchStats(
+        match_id=1, team_name="TeamB", is_home=0, has_enough_data_l5=1,
+        l5_wins=0, l5_draws=1, l5_losses=4, l5_goals_for=0.6, l5_goals_against=2.4,
+        l5_over_25=4, l5_btts=2, away_l10_wins=1, away_l10_draws=2,
+    )
+    mid_a = TeamMatchStats(
+        match_id=2, team_name="TeamC", is_home=0, has_enough_data_l5=1,
+        l5_wins=4, l5_draws=0, l5_losses=1, l5_goals_for=2.2, l5_goals_against=1.0,
+        l5_over_25=2, l5_btts=3, away_l10_wins=6, away_l10_draws=2,
+    )
+    thin_a = TeamMatchStats(match_id=3, team_name="Thin", is_home=0, has_enough_data_l5=0)
+
+    # 1. Missing/insufficient data -> NO_PREDICTION (no silent default)
+    miss_w = eng.predict_match_winner(strong_h, thin_a)
+    assert miss_w["no_prediction"] is True and miss_w["confidence"] is None
+
+    # 2. Differing team stats produce differing probabilities
+    p_strong_weak = eng.predict_match_winner(strong_h, weak_a)
+    p_strong_mid = eng.predict_match_winner(strong_h, mid_a)
+    assert p_strong_weak["confidence"] > p_strong_mid["confidence"]
+
+    # 3. Deterministic for same input
+    assert eng.predict_match_winner(strong_h, weak_a) == p_strong_weak
+
+    # 4. Swapping home/away flips favored side sensibly
+    swapped = eng.predict_match_winner(weak_a, strong_h)
+    assert p_strong_weak["pick"] == "H" and swapped["pick"] == "A"
+
+    # 5. Double chance & O/U 2.5 also differ cleanly and reject thin data
+    dc1 = eng.predict_double_chance(strong_h, weak_a)
+    dc2 = eng.predict_double_chance(strong_h, mid_a)
+    assert dc1["confidence"] != dc2["confidence"]
+    assert eng.predict_double_chance(strong_h, thin_a)["no_prediction"] is True
+
+    # 6. Basketball engine rejects thin data without substituting 112.0/0.5 defaults
+    bb_eng = BasketballPredictionEngine()
+    bb_thin = BasketballTeamGameStats(match_id=1, team_name="ThinBB", is_home=1, has_enough_data_l5=0)
+    assert bb_eng.predict_game_winner(bb_thin, bb_thin)["no_prediction"] is True
+
+
 def main():
     """Run all tests."""
     print("=" * 60)
@@ -3833,6 +3987,9 @@ def main():
         ("Worldwide Sync, Team IDs & Scale", test_worldwide_sync_team_ids_and_picker_scale),
         ("Unique League IDs & Picker", test_unique_league_ids_same_name_countries_and_picker),
         ("NHL Stage 1 OT/SO, WAT & Budget", test_nhl_stage1_ot_so_wat_and_budget),
+        ("Division Ratings & Tier Labels", test_division_ratings_and_tier_labels),
+        ("Group Chat Messaging & Permissions", test_group_chat_messaging_patterns_and_permissions),
+        ("Prediction Diversity & No Defaults", test_prediction_diversity_and_no_silent_defaults),
     ]
     
     passed = 0

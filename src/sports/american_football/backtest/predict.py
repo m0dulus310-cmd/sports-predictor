@@ -152,12 +152,31 @@ class AmericanFootballPredictionEngine:
             reasons.append(f"Away injuries — {names} ({len(away_injuries)}): +{injury_margin_adjustment(away_injuries, 'american_football')} pts for home")
         return expected_margin, reasons
 
+    def _check_sufficient(self, home_stats: AmericanFootballTeamGameStats, away_stats: AmericanFootballTeamGameStats, bet_type: str) -> Optional[Dict]:
+        if (
+            home_stats is None
+            or away_stats is None
+            or getattr(home_stats, "has_enough_data_l3", 0) != 1
+            or getattr(away_stats, "has_enough_data_l3", 0) != 1
+        ):
+            return {
+                "pick": "NO_PREDICTION",
+                "confidence": None,
+                "no_prediction": True,
+                "reasons": ["No prediction: not enough data (need 3+ prior games for both teams)."],
+                "type": bet_type,
+            }
+        return None
+
     def predict_game_winner(
         self,
         home_stats: AmericanFootballTeamGameStats,
         away_stats: AmericanFootballTeamGameStats,
         match_date: Optional[date] = None,
     ) -> Dict:
+        guard = self._check_sufficient(home_stats, away_stats, "game_winner")
+        if guard is not None:
+            return guard
         expected_margin, reasons = self._estimate_expected_margin(
             home_stats, away_stats, match_date=match_date
         )
@@ -178,6 +197,9 @@ class AmericanFootballPredictionEngine:
         spread_line: float = DEFAULT_NFL_SPREAD_LINE,
         match_date: Optional[date] = None,
     ) -> Dict:
+        guard = self._check_sufficient(home_stats, away_stats, "point_spread")
+        if guard is not None:
+            return guard
         expected_margin, reasons = self._estimate_expected_margin(
             home_stats, away_stats, match_date=match_date
         )
@@ -200,6 +222,9 @@ class AmericanFootballPredictionEngine:
         total_line: float = DEFAULT_NFL_TOTAL_LINE,
         match_date: Optional[date] = None,
     ) -> Dict:
+        guard = self._check_sufficient(home_stats, away_stats, "total_points")
+        if guard is not None:
+            return guard
         h_pf = _blend_nfl(home_stats.l3_pts_for, home_stats.l5_pts_for, home_stats.season_pts_for, 22.0)
         h_pa = _blend_nfl(home_stats.l3_pts_against, home_stats.l5_pts_against, home_stats.season_pts_against, 22.0)
         a_pf = _blend_nfl(away_stats.l3_pts_for, away_stats.l5_pts_for, away_stats.season_pts_for, 22.0)

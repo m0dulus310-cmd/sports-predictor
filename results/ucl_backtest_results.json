@@ -1,7 +1,7 @@
 {
   "league": "Champions League",
   "test_start_date": "2025-01-21",
-  "timestamp": "2026-12-12",
+  "timestamp": "2026-12-20",
   "min_test_matches": 50,
   "min_edge": 0.03,
   "total_ucl_with_stats": 146,
@@ -41,33 +41,33 @@
       "edge_met": false
     },
     "double_chance": {
-      "correct": 51,
-      "total": 81,
-      "accuracy": 0.6296296296296297,
+      "correct": 44,
+      "total": 69,
+      "accuracy": 0.6376811594202898,
       "baseline_accuracy": 0.6666666666666666,
-      "edge_over_baseline": -0.03703703703703698,
+      "edge_over_baseline": -0.02898550724637683,
       "qualified": false,
       "min_matches_met": true,
       "edge_met": false
     },
     "over_under_25": {
-      "correct": 6,
-      "total": 11,
-      "accuracy": 0.5454545454545454,
+      "correct": 50,
+      "total": 81,
+      "accuracy": 0.6172839506172839,
       "baseline_accuracy": 0.7037037037037037,
-      "edge_over_baseline": -0.1582491582491583,
+      "edge_over_baseline": -0.0864197530864198,
       "qualified": false,
-      "min_matches_met": false,
+      "min_matches_met": true,
       "edge_met": false
     },
     "btts": {
-      "correct": 29,
-      "total": 48,
-      "accuracy": 0.6041666666666666,
+      "correct": 32,
+      "total": 54,
+      "accuracy": 0.5925925925925926,
       "baseline_accuracy": 0.5925925925925926,
-      "edge_over_baseline": 0.01157407407407407,
+      "edge_over_baseline": 0.0,
       "qualified": false,
-      "min_matches_met": false,
+      "min_matches_met": true,
       "edge_met": false
     },
     "shots_on_target": {

@@ -152,6 +152,22 @@ class BasketballPredictionEngine:
 
         return expected_margin, reasons
 
+    def _check_sufficient(self, home_stats: BasketballTeamGameStats, away_stats: BasketballTeamGameStats, bet_type: str) -> Optional[Dict]:
+        if (
+            home_stats is None
+            or away_stats is None
+            or getattr(home_stats, "has_enough_data_l5", 0) != 1
+            or getattr(away_stats, "has_enough_data_l5", 0) != 1
+        ):
+            return {
+                "pick": "NO_PREDICTION",
+                "confidence": None,
+                "no_prediction": True,
+                "reasons": ["No prediction: not enough data (need 5+ prior games for both teams)."],
+                "type": bet_type,
+            }
+        return None
+
     def predict_game_winner(
         self,
         home_stats: BasketballTeamGameStats,
@@ -159,6 +175,9 @@ class BasketballPredictionEngine:
         match_date: Optional[date] = None,
     ) -> Dict:
         """Predict game winner (H or A — no draws)."""
+        guard = self._check_sufficient(home_stats, away_stats, "game_winner")
+        if guard is not None:
+            return guard
         expected_margin, reasons = self._estimate_expected_margin(
             home_stats, away_stats, match_date=match_date
         )
@@ -180,6 +199,9 @@ class BasketballPredictionEngine:
         match_date: Optional[date] = None,
     ) -> Dict:
         """Predict point spread: Home winning by more than spread_line vs Away covering."""
+        guard = self._check_sufficient(home_stats, away_stats, "point_spread")
+        if guard is not None:
+            return guard
         expected_margin, reasons = self._estimate_expected_margin(
             home_stats, away_stats, match_date=match_date
         )
@@ -204,6 +226,9 @@ class BasketballPredictionEngine:
         match_date: Optional[date] = None,
     ) -> Dict:
         """Predict total combined points Over or Under total_line."""
+        guard = self._check_sufficient(home_stats, away_stats, "total_points")
+        if guard is not None:
+            return guard
         h_pf = _blend(home_stats.l5_pts_for, home_stats.l10_pts_for, 112.0)
         h_pa = _blend(home_stats.l5_pts_against, home_stats.l10_pts_against, 112.0)
         a_pf = _blend(away_stats.l5_pts_for, away_stats.l10_pts_for, 112.0)

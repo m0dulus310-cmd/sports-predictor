@@ -753,6 +753,7 @@ class LeagueRegistry(Base):
     status = Column(String(20), default="Pending", index=True)  # Active | Scores only | Pending | Disabled
     is_excluded_category = Column(Integer, default=0)  # 1 = youth/reserve/amateur/women
     priority = Column(Integer, default=3, index=True)
+    division_tier = Column(Integer, default=1, index=True)
     csv_code = Column(String(16))
     seasons_imported = Column(Text, default="[]")
     matches_saved = Column(Integer, default=0)
@@ -841,6 +842,7 @@ def ensure_schema(engine):
             "profit": "FLOAT",
         },
         "league_registry": {
+            "division_tier": "INTEGER DEFAULT 1",
             "search_count": "INTEGER DEFAULT 0",
             "open_count": "INTEGER DEFAULT 0",
             "fav_count": "INTEGER DEFAULT 0",

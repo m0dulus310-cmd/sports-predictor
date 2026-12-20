@@ -62,6 +62,12 @@ from src.core.legal_texts import (
     TERMS_OF_SERVICE_MD,
 )
 from src.core.json_safe import restore_chart_dates, to_json_safe
+from src.core.group_chat_ui import (
+    GROUP_CHAT_CSS,
+    format_date_divider,
+    render_chat_list_row_html,
+    render_message_bubble_html,
+)
 from src.core.league_registry import get_league_display_map
 from src.core.lucide_icons import lucide_svg
 from src.core.match_row_ui import (
@@ -230,6 +236,9 @@ def _ensure_app_db_initialized(db_path: str) -> bool:
     return True
 
 
+MODEL_VERSION = "2026-12-20.1"
+
+
 @st.cache_data(ttl=120, show_spinner=False)
 def _cached_today_view(
     db_path: str,
@@ -238,6 +247,7 @@ def _cached_today_view(
     allow_log: bool,
     db_sig: str,
     window_hours: Optional[int] = None,
+    model_version: str = MODEL_VERSION,
 ) -> dict:
     return build_today_matches_view(
         db_path=db_path,
@@ -250,12 +260,12 @@ def _cached_today_view(
 
 
 @st.cache_data(ttl=120, show_spinner=False)
-def _cached_picks_status(db_path: str, sport: str, days_ahead: int, db_sig: str) -> dict:
+def _cached_picks_status(db_path: str, sport: str, days_ahead: int, db_sig: str, model_version: str = MODEL_VERSION) -> dict:
     return get_picks_page_status(db_path=db_path, sport=sport, days_ahead=days_ahead)
 
 
 @st.cache_data(ttl=120, show_spinner=False)
-def _cached_top5(db_path: str, sport: str, days_ahead: int, log_predictions: bool, db_sig: str) -> list:
+def _cached_top5(db_path: str, sport: str, days_ahead: int, log_predictions: bool, db_sig: str, model_version: str = MODEL_VERSION) -> list:
     if sport == "Football":
         return find_top_picks(db_path, days_ahead=days_ahead, log_predictions=log_predictions)
     if sport == "Basketball":
@@ -2265,6 +2275,29 @@ def open_match_detail_popup(match_uid: str):
         if st.button("★ Saved" if is_bm else "☆ Bookmark", key="popup_bm_btn", use_container_width=True):
             _toggle_bookmark_match(match_uid)
             st.rerun()
+
+    if user_ctx["logged_in"]:
+        from src.core.group_chat import GroupChatError
+        from src.core.group_chat_db import PersistentGroupChatStore
+        _gstore = PersistentGroupChatStore()
+        _my_groups = _gstore.get_groups_for_user(user_ctx["email"])
+        if _my_groups:
+            with st.expander("Share match to a group (discussion only)", expanded=False):
+                _gmap = {g["id"]: g["name"] for g in _my_groups}
+                _sgid = st.selectbox("Group", list(_gmap.keys()), format_func=lambda x: _gmap[x], key="popup_share_gid")
+                if st.button("Post match card to group", key="popup_share_post_btn"):
+                    try:
+                        _gstore.share_match_to_group(
+                            group_id=_sgid,
+                            user_id=user_ctx["email"],
+                            match_label=f"{payload['home_team']} vs {payload['away_team']}",
+                            league=payload["league"],
+                            kickoff_wat=f"{payload['date']} {payload['kickoff_wat']}",
+                            match_uid=match_uid,
+                        )
+                        st.success("Match card shared for discussion.")
+                    except GroupChatError as exc:
+                        st.warning(str(exc))
 
     tab_choices = ["Prediction", "Form", "Past meetings", "Stats"]
     has_odds = any(payload.get(k) is not None for k in ("home_odds", "draw_odds", "away_odds"))
@@ -5175,18 +5208,16 @@ def render_dashboard_page():
 @st.fragment
 @safe_section
 def _groups_workspace_fragment():
-    from src.core.group_chat import GroupChatError
-    from src.core.group_chat_db import PersistentGroupChatStore
+    from src.core.group_chat import GroupChatError, MAX_MESSAGE_LENGTH
+    from src.core.group_chat_db import ALLOWED_REACTIONS, PersistentGroupChatStore
 
     user_ctx = get_current_user_plan()
-    st.markdown(
-        '<div class="page-head"><h1>Invite-Only Groups</h1>'
-        '<p class="muted-sub">Private discussion rooms for verified members. '
-        'Only people with an invite code can join.</p></div>',
-        unsafe_allow_html=True,
-    )
-
     if not user_ctx["logged_in"]:
+        st.markdown(
+            '<div class="page-head"><h1>Invite-Only Groups</h1>'
+            '<p class="muted-sub">Private discussion rooms for verified members.</p></div>',
+            unsafe_allow_html=True,
+        )
         _render_signin_gate_card("join or create an invite-only group", key_suffix="groups_gate")
         return
 
@@ -5204,12 +5235,7 @@ def _groups_workspace_fragment():
                 try:
                     store.record_consent(
                         user_email,
-                        {
-                            "adult": c_adult,
-                            "community_guidelines": c_guide,
-                            "terms": c_terms,
-                            "privacy": c_priv,
-                        },
+                        {"adult": c_adult, "community_guidelines": c_guide, "terms": c_terms, "privacy": c_priv},
                     )
                     st.success("Preferences saved.")
                     st.rerun()
@@ -5217,150 +5243,258 @@ def _groups_workspace_fragment():
                     st.warning(str(exc))
         return
 
-    col_join, col_create = st.columns(2)
-    with col_join:
-        with st.expander("Join a group with an invite code", expanded=False):
-            with st.form("join_group_form"):
-                code_in = st.text_input("Invite code (e.g. OM-ABCD-EFGH)", key="gc_join_code")
-                if st.form_submit_button("Join group", type="primary"):
-                    try:
-                        joined = store.join_group_by_code(code_in, user_email)
-                        if joined.get("my_role") == "pending":
-                            st.info(f"Request sent to **{joined['name']}**. Waiting for owner approval.")
-                        else:
-                            st.success(f"Joined **{joined['name']}**!")
-                        st.session_state["gc_selected_group_id"] = joined["id"]
-                        st.rerun()
-                    except GroupChatError as exc:
-                        st.warning(str(exc))
+    all_paused = store.is_all_chat_paused()
+    if all_paused:
+        st.warning("All group chat is temporarily paused by the site owner.")
 
-    with col_create:
-        with st.expander("Create a new private group", expanded=False):
-            with st.form("create_group_form"):
-                g_name = st.text_input("Group name", max_chars=80, key="gc_new_name")
-                g_desc = st.text_input("Short description (optional)", max_chars=200, key="gc_new_desc")
-                g_cap = st.number_input("Member limit", min_value=2, max_value=200, value=50, key="gc_new_cap")
-                if st.form_submit_button("Create group", type="primary"):
-                    try:
-                        created = store.create_group(
-                            owner_id=user_email,
-                            name=g_name,
-                            description=g_desc,
-                            member_cap=int(g_cap),
-                        )
-                        st.success(f"Created **{created['name']}**! Invite code: `{created['invite_code']}`")
-                        st.session_state["gc_selected_group_id"] = created["id"]
-                        st.rerun()
-                    except GroupChatError as exc:
-                        st.warning(str(exc))
+    # Mobile view switcher: 'list' or 'chat'
+    mob_view = st.session_state.setdefault("gc_mobile_view", "list")
 
-    groups = store.get_groups_for_user(user_email)
-    if not groups:
-        st.markdown(
-            '<div class="ov-empty-state"><h3>No groups yet</h3>'
-            '<p>Join an existing group using an invite code, or create your own private room above.</p></div>',
-            unsafe_allow_html=True,
-        )
-        return
+    def _render_chat_list_pane():
+        search_q = st.text_input("Search groups", placeholder="Search...", key="gc_list_search", label_visibility="collapsed")
+        b1, b2 = st.columns(2)
+        with b1:
+            with st.expander("Join with code", expanded=False):
+                with st.form("join_group_form"):
+                    code_in = st.text_input("Invite code (OM-XXXX-XXXX)", key="gc_join_code")
+                    if st.form_submit_button("Join", type="primary"):
+                        try:
+                            joined = store.join_group_by_code(code_in, user_email)
+                            if joined.get("my_role") == "pending":
+                                st.info(f"Request sent to {joined['name']}.")
+                            else:
+                                st.session_state["gc_selected_group_id"] = joined["id"]
+                                st.session_state["gc_mobile_view"] = "chat"
+                            st.rerun()
+                        except GroupChatError as exc:
+                            st.warning(str(exc))
+        with b2:
+            with st.expander("Create group", expanded=False):
+                with st.form("create_group_form"):
+                    g_name = st.text_input("Group name", max_chars=80, key="gc_new_name")
+                    g_desc = st.text_input("Description", max_chars=200, key="gc_new_desc")
+                    g_cap = st.number_input("Max members", min_value=2, max_value=200, value=50, key="gc_new_cap")
+                    if st.form_submit_button("Create", type="primary"):
+                        try:
+                            created = store.create_group(user_email, g_name, g_desc, member_cap=int(g_cap))
+                            st.session_state["gc_selected_group_id"] = created["id"]
+                            st.session_state["gc_mobile_view"] = "chat"
+                            st.rerun()
+                        except GroupChatError as exc:
+                            st.warning(str(exc))
 
-    group_map = {g["id"]: g for g in groups}
-    default_gid = st.session_state.get("gc_selected_group_id")
-    if default_gid not in group_map:
-        default_gid = groups[0]["id"]
-
-    sel_gid = st.selectbox(
-        "Your groups",
-        options=[g["id"] for g in groups],
-        index=[g["id"] for g in groups].index(default_gid),
-        format_func=lambda gid: f"{group_map[gid]['icon']} {group_map[gid]['name']} ({group_map[gid]['member_count']}/{group_map[gid]['member_cap']})",
-        key="gc_group_select",
-    )
-    st.session_state["gc_selected_group_id"] = sel_gid
-    active_g = group_map[sel_gid]
-
-    st.markdown(
-        f'<div class="card" style="padding:0.9rem 1.1rem; margin-bottom:0.8rem;">'
-        f'<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">'
-        f'<div><strong>{html.escape(active_g["icon"])} {html.escape(active_g["name"])}</strong>'
-        f'<div class="card-meta">{html.escape(active_g["description"] or "Private OddVault group")} · '
-        f'{active_g["member_count"]}/{active_g["member_cap"]} members · Role: {html.escape(active_g["my_role"].title())}</div></div>'
-        f'<div><code>{html.escape(active_g["invite_code"])}</code></div>'
-        f'</div></div>',
-        unsafe_allow_html=True,
-    )
-
-    if active_g["my_role"] in ("owner", "moderator"):
-        with st.expander("Group settings & moderation", expanded=False):
-            c1, c2, c3 = st.columns(3)
-            with c1:
-                if st.button("New invite code", key=f"gc_regen_{sel_gid}"):
-                    new_code = store.regenerate_invite_code(sel_gid, user_email)
-                    st.success(f"New invite code: `{new_code}`")
-                    st.rerun()
-            with c2:
-                pause_lbl = "Resume joining" if active_g["paused"] else "Pause joining"
-                if st.button(pause_lbl, key=f"gc_pause_{sel_gid}"):
-                    store.set_group_paused(sel_gid, not active_g["paused"], user_email)
-                    st.rerun()
-            with c3:
-                appr_lbl = "Auto-approve joins" if active_g["owner_approves"] else "Require approval"
-                if st.button(appr_lbl, key=f"gc_appr_{sel_gid}"):
-                    store.set_owner_approves(sel_gid, not active_g["owner_approves"], user_email)
-                    st.rerun()
-
-            members = store.list_members(sel_gid, user_email)
-            pending = [m for m in members if m["role"] == "pending"]
-            if pending:
-                st.markdown("**Pending requests**")
-                for pm in pending:
-                    pc1, pc2 = st.columns([3, 1])
-                    pc1.write(pm["user_id"])
-                    if pc2.button("Approve", key=f"gc_approve_{sel_gid}_{pm['user_id']}"):
-                        store.approve_membership(sel_gid, pm["user_id"], actor_id=user_email)
-                        st.rerun()
-
-            non_owners = [m for m in members if m["role"] in ("moderator", "member")]
-            if non_owners:
-                st.markdown("**Members**")
-                for mem in non_owners:
-                    mc1, mc2, mc3 = st.columns([3, 1, 1])
-                    mc1.write(f"{mem['user_id']} ({mem['role']}{' · muted' if mem['muted'] else ''})")
-                    mute_lbl = "Unmute" if mem["muted"] else "Mute"
-                    if mc2.button(mute_lbl, key=f"gc_mute_{sel_gid}_{mem['user_id']}"):
-                        store.set_member_muted(sel_gid, mem["user_id"], not mem["muted"], user_email)
-                        st.rerun()
-                    if mc3.button("Remove", key=f"gc_rm_{sel_gid}_{mem['user_id']}"):
-                        store.remove_membership(sel_gid, mem["user_id"], user_email)
-                        st.rerun()
-
-    messages = store.get_messages(sel_gid, user_email)
-    if not messages:
-        st.caption("No messages yet. Start the conversation below.")
-    else:
-        for msg in messages:
-            sender_disp = msg["sender_id"].split("@", 1)[0]
-            ts = msg["created_at"].strftime("%b %d %H:%M") if msg.get("created_at") else ""
+        groups = store.get_groups_for_user(user_email, search_query=search_q)
+        if not groups:
             st.markdown(
-                f'<div class="card" style="padding:0.65rem 0.9rem; margin-bottom:0.45rem;">'
-                f'<div class="card-meta" style="font-size:0.78rem;"><strong>{html.escape(sender_disp)}</strong> · {html.escape(ts)}</div>'
-                f'<div style="margin-top:0.2rem;">{msg["safe_text"]}</div>'
-                f'</div>',
+                '<div class="ov-empty-state"><h3>No conversations yet</h3>'
+                '<p>Join a group with an invite code or create your own private room above.</p></div>',
                 unsafe_allow_html=True,
             )
+            return None
 
-    if active_g["closed"]:
-        st.warning("This group is closed.")
-    elif active_g["my_muted"]:
-        st.warning("You are currently muted in this group.")
-    else:
-        with st.form(f"send_msg_form_{sel_gid}", clear_on_submit=True):
-            msg_in = st.text_input("Write a message", max_chars=500, key=f"gc_msg_in_{sel_gid}")
-            if st.form_submit_button("Send", type="primary"):
+        sel_gid = st.session_state.get("gc_selected_group_id")
+        if sel_gid not in {g["id"] for g in groups}:
+            sel_gid = groups[0]["id"]
+            st.session_state["gc_selected_group_id"] = sel_gid
+
+        for g in groups:
+            is_sel = g["id"] == sel_gid
+            st.markdown(render_chat_list_row_html(g, is_selected=is_sel), unsafe_allow_html=True)
+            if st.button(f"Open {g['name']}", key=f"gc_open_row_{g['id']}", use_container_width=True):
+                st.session_state["gc_selected_group_id"] = g["id"]
+                st.session_state["gc_mobile_view"] = "chat"
+                st.rerun()
+        return {g["id"]: g for g in groups}
+
+    def _render_conversation_pane(group_map: Optional[dict]):
+        if not group_map:
+            return
+        sel_gid = st.session_state.get("gc_selected_group_id")
+        if sel_gid not in group_map:
+            return
+        active_g = group_map[sel_gid]
+        is_mod = active_g["my_role"] in ("owner", "moderator")
+
+        h1, h2, h3 = st.columns([0.8, 3.2, 1.2])
+        with h1:
+            if st.button("← Back", key="gc_mob_back_btn"):
+                st.session_state["gc_mobile_view"] = "list"
+                st.rerun()
+        with h2:
+            ann_tag = " · Announce-only" if active_g.get("announce_only") else ""
+            st.markdown(f"**{html.escape(active_g['icon'])} {html.escape(active_g['name'])}** ({active_g['member_count']}/{active_g['member_cap']}){ann_tag}")
+        with h3:
+            show_info = st.toggle("Group info", value=st.session_state.get("gc_show_info", False), key="gc_show_info")
+
+        if show_info:
+            with st.container(border=True):
+                st.caption(active_g["description"] or "Private OddVault discussion room")
+                st.markdown(f"**Invite code:** `{active_g['invite_code']}`")
+                st.caption("18+ Responsible Gambling: Group chat is for discussion only, never financial advice, and not encrypted.")
+                ic1, ic2, ic3 = st.columns(3)
+                with ic1:
+                    m_lbl = "Unmute notifications" if active_g.get("group_muted") else "Mute notifications"
+                    if st.button(m_lbl, key=f"gc_umute_{sel_gid}"):
+                        store.set_user_group_muted(sel_gid, user_email, not active_g.get("group_muted"))
+                        st.rerun()
+                with ic2:
+                    if active_g["my_role"] != "owner" and st.button("Leave group", key=f"gc_leave_{sel_gid}"):
+                        store.leave_group(sel_gid, user_email)
+                        st.session_state.pop("gc_selected_group_id", None)
+                        st.session_state["gc_mobile_view"] = "list"
+                        st.rerun()
+                if is_mod:
+                    mc1, mc2, mc3 = st.columns(3)
+                    with mc1:
+                        if st.button("Regenerate code", key=f"gc_regen_{sel_gid}"):
+                            store.regenerate_invite_code(sel_gid, user_email)
+                            st.rerun()
+                    with mc2:
+                        if st.button("Disable announce-only" if active_g.get("announce_only") else "Announce-only", key=f"gc_ann_{sel_gid}"):
+                            store.set_announce_only(sel_gid, not active_g.get("announce_only"), user_email)
+                            st.rerun()
+                    with mc3:
+                        if st.button("Resume chat" if active_g["paused"] else "Pause chat", key=f"gc_pause_{sel_gid}"):
+                            store.set_group_paused(sel_gid, not active_g["paused"], user_email)
+                            st.rerun()
+
+                members = store.list_members(sel_gid, user_email)
+                st.markdown("**Members**")
+                for mem in members:
+                    mc1, mc2, mc3 = st.columns([3, 1, 1])
+                    mc1.write(f"{mem['user_id'].split('@', 1)[0]} · {mem['role'].title()}{' (muted)' if mem['muted'] else ''}")
+                    if is_mod and mem["role"] != "owner":
+                        if mc2.button("Unmute" if mem["muted"] else "Mute", key=f"gc_mmute_{sel_gid}_{mem['user_id']}"):
+                            store.set_member_muted(sel_gid, mem["user_id"], not mem["muted"], user_email)
+                            st.rerun()
+                        if mc3.button("Ban", key=f"gc_mban_{sel_gid}_{mem['user_id']}"):
+                            store.ban_user(sel_gid, mem["user_id"], user_email)
+                            st.rerun()
+
+        # Load messages (paginated)
+        msg_limit = int(st.session_state.get(f"gc_limit_{sel_gid}", 30))
+        messages = store.get_messages(sel_gid, user_email, limit=msg_limit)
+        if len(messages) >= msg_limit:
+            if st.button("Load older messages", key=f"gc_older_{sel_gid}"):
+                st.session_state[f"gc_limit_{sel_gid}"] = msg_limit + 30
+                st.rerun()
+
+        msg_by_id = {m["id"]: m for m in messages}
+        pinned_id = active_g.get("pinned_message_id")
+        if pinned_id and pinned_id in msg_by_id:
+            pm = msg_by_id[pinned_id]
+            st.markdown(f'<div class="gc-pinned-bar">📌 <strong>Pinned:</strong> {pm["safe_text"]}</div>', unsafe_allow_html=True)
+
+        last_read_id = int(active_g.get("last_read_message_id") or 0)
+        unread_divider_shown = False
+        prev_date_lbl = None
+        prev_sender = None
+
+        st.markdown('<div aria-live="polite" aria-label="Chat messages">', unsafe_allow_html=True)
+        if not messages:
+            st.caption("No messages yet. Start the conversation below.")
+        for msg in messages:
+            d_lbl = format_date_divider(msg.get("created_at"))
+            if d_lbl != prev_date_lbl:
+                st.markdown(f'<div class="gc-date-div">{html.escape(d_lbl)}</div>', unsafe_allow_html=True)
+                prev_date_lbl = d_lbl
+                prev_sender = None
+
+            if not unread_divider_shown and msg["id"] > last_read_id and msg["sender_id"] != user_email and msg["message_kind"] != "system":
+                st.markdown('<div class="gc-unread-div">New messages</div>', unsafe_allow_html=True)
+                unread_divider_shown = True
+
+            is_mine = (msg["sender_id"] == user_email)
+            show_sender = (msg["sender_id"] != prev_sender)
+            prev_sender = msg["sender_id"] if msg["message_kind"] != "system" else None
+            rep_msg = msg_by_id.get(msg.get("reply_to_id"))
+            st.markdown(render_message_bubble_html(msg, is_mine=is_mine, show_sender=show_sender, reply_msg=rep_msg), unsafe_allow_html=True)
+
+            if msg["message_kind"] != "system" and not msg["deleted_for_everyone"]:
+                with st.expander("Actions", expanded=False):
+                    ac1, ac2, ac3, ac4 = st.columns(4)
+                    if ac1.button("Reply", key=f"gc_rep_{msg['id']}"):
+                        st.session_state[f"gc_reply_to_{sel_gid}"] = msg["id"]
+                        st.rerun()
+                    if ac2.button("Report", key=f"gc_rpt_{msg['id']}"):
+                        store.report_message(sel_gid, msg["id"], user_email)
+                        st.info("Message reported to moderators.")
+                    if ac3.button("Delete for me", key=f"gc_dme_{msg['id']}"):
+                        store.delete_message_for_me(sel_gid, msg["id"], user_email)
+                        st.rerun()
+                    if (is_mine or is_mod) and ac4.button("Delete all", key=f"gc_dall_{msg['id']}"):
+                        try:
+                            store.delete_message_for_everyone(sel_gid, msg["id"], user_email)
+                            st.rerun()
+                        except GroupChatError as exc:
+                            st.warning(str(exc))
+                    r_cols = st.columns(len(ALLOWED_REACTIONS) + (1 if is_mod else 0))
+                    for ri, em in enumerate(ALLOWED_REACTIONS):
+                        if r_cols[ri].button(em, key=f"gc_rx_{msg['id']}_{ri}"):
+                            store.toggle_reaction(sel_gid, msg["id"], user_email, em)
+                            st.rerun()
+                    if is_mod and r_cols[-1].button("Pin", key=f"gc_pin_{msg['id']}"):
+                        store.pin_message(sel_gid, msg["id"], user_email)
+                        st.rerun()
+        st.markdown('</div>', unsafe_allow_html=True)
+
+        # Mark read when conversation is viewed
+        store.mark_group_read(sel_gid, user_email)
+
+        # Composer
+        reply_id = st.session_state.get(f"gc_reply_to_{sel_gid}")
+        if reply_id and reply_id in msg_by_id:
+            rc1, rc2 = st.columns([4, 1])
+            rc1.caption(f"Replying to {msg_by_id[reply_id]['sender_id'].split('@', 1)[0]}: {msg_by_id[reply_id]['text'][:60]}")
+            if rc2.button("Cancel reply", key=f"gc_cancel_rep_{sel_gid}"):
+                st.session_state.pop(f"gc_reply_to_{sel_gid}", None)
+                st.rerun()
+
+        disabled_reason = None
+        if all_paused:
+            disabled_reason = "All group chat is temporarily paused by the site owner."
+        elif active_g["closed"]:
+            disabled_reason = "This group is closed."
+        elif active_g["paused"]:
+            disabled_reason = "Chat is currently paused by a moderator."
+        elif active_g["my_muted"]:
+            disabled_reason = "You are currently muted in this group."
+        elif active_g.get("announce_only") and not is_mod:
+            disabled_reason = "Announce-only mode: only owners and moderators can post."
+
+        if disabled_reason:
+            st.info(disabled_reason)
+        else:
+            draft_key = f"gc_draft_{sel_gid}"
+            em_cols = st.columns(len(ALLOWED_REACTIONS))
+            for ei, em in enumerate(ALLOWED_REACTIONS):
+                if em_cols[ei].button(em, key=f"gc_ins_em_{sel_gid}_{ei}"):
+                    st.session_state[draft_key] = (st.session_state.get(draft_key, "") + " " + em).strip()
+                    st.rerun()
+            msg_in = st.text_area(
+                "Message",
+                max_chars=MAX_MESSAGE_LENGTH,
+                height=80,
+                placeholder="Type a message (text only, @mention members)...",
+                key=draft_key,
+                label_visibility="collapsed",
+            )
+            if len(msg_in or "") >= 400:
+                st.caption(f"{len(msg_in)}/{MAX_MESSAGE_LENGTH} characters")
+            if st.button("Send", type="primary", key=f"gc_send_btn_{sel_gid}"):
                 try:
-                    store.send_message(sel_gid, user_email, msg_in)
+                    store.send_message(sel_gid, user_email, msg_in, reply_to_id=reply_id)
+                    st.session_state.pop(f"gc_reply_to_{sel_gid}", None)
+                    st.session_state[draft_key] = ""
                     st.rerun()
                 except GroupChatError as exc:
                     st.warning(str(exc))
+
+    left_col, right_col = st.columns([1.15, 2.15])
+    with left_col:
+        gmap = _render_chat_list_pane()
+    with right_col:
+        _render_conversation_pane(gmap)
 
 
 def render_groups_page():
@@ -5739,10 +5873,31 @@ def render_admin_page():
         unsafe_allow_html=True,
     )
 
+    from src.core.group_chat_db import PersistentGroupChatStore
+    _admin_gc = PersistentGroupChatStore()
+    _gc_paused = _admin_gc.is_all_chat_paused()
+    if st.toggle("Pause all group chat globally", value=_gc_paused, key="admin_pause_all_chat") != _gc_paused:
+        _admin_gc.set_all_chat_paused(not _gc_paused)
+        st.rerun()
+
     from src.core.league_registry import list_registry_leagues, sync_league_registry_from_cache, update_league_status
     from src.core.smart_scheduler import SmartScheduler
 
     db_path = get_db_path()
+    st.markdown("### Prediction Diversity Diagnostic")
+    for sp_diag in ("Football", "Basketball"):
+        v_diag = build_today_matches_view(db_path, sport=sp_diag, allow_log=False)
+        cards_diag = v_diag.get("all_cards") or (v_diag.get("recommended", []) + v_diag.get("other", []))
+        sigs = {
+            tuple((p.get("bet_type"), p.get("pick"), p.get("confidence")) for p in (c.get("predictions") or []))
+            for c in cards_diag if c.get("predictions")
+        }
+        with_preds = sum(1 for c in cards_diag if c.get("predictions"))
+        if with_preds >= 3 and len(sigs) <= max(1, with_preds // 3):
+            st.warning(f"{sp_diag}: Low prediction diversity ({len(sigs)} distinct outputs across {with_preds} games)!")
+        else:
+            st.caption(f"{sp_diag}: {len(sigs)} distinct prediction sets across {with_preds} games with data ({len(cards_diag)} total).")
+
     sched = SmartScheduler()
     st.markdown("### Smart Scheduler & League Registry")
     st.caption(sched.daily_progress_summary())
@@ -5790,7 +5945,7 @@ def render_admin_page():
 # MAIN
 # ============================================================
 EXTRA_CSS = """
-""" + MATCH_POPUP_CSS + """
+""" + MATCH_POPUP_CSS + "\n" + GROUP_CHAT_CSS + """
 /* Bet-type hero cards & paired bar visuals (redesigned match results) */
 .bet-card { display:flex; gap:0.5rem; align-items:flex-start; background-color:#0E1512; border:1px solid #1F3329; border-radius:12px; padding:0.6rem; margin-bottom:0.5rem; }
 .bet-card-icon { flex-shrink:0; }

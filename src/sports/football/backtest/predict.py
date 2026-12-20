@@ -81,8 +81,27 @@ class PredictionEngine:
         query = query.order_by(Match.match_date)
         return query.all()
     
+    def _check_sufficient(self, home_stats: TeamMatchStats, away_stats: TeamMatchStats, bet_type: str) -> Optional[Dict]:
+        if (
+            home_stats is None
+            or away_stats is None
+            or getattr(home_stats, "has_enough_data_l5", 0) != 1
+            or getattr(away_stats, "has_enough_data_l5", 0) != 1
+        ):
+            return {
+                "pick": "NO_PREDICTION",
+                "confidence": None,
+                "no_prediction": True,
+                "reasons": ["No prediction: not enough data (need 5+ prior matches for both teams)."],
+                "type": bet_type,
+            }
+        return None
+
     def predict_match_winner(self, home_stats: TeamMatchStats, away_stats: TeamMatchStats) -> Dict:
         """Predict match winner based on recent form and home advantage."""
+        guard = self._check_sufficient(home_stats, away_stats, "match_winner")
+        if guard is not None:
+            return guard
         reasons = []
         
         home_form = home_stats.l5_wins * 3 + home_stats.l5_draws
@@ -122,45 +141,51 @@ class PredictionEngine:
     
     def predict_double_chance(self, home_stats: TeamMatchStats, away_stats: TeamMatchStats) -> Dict:
         """Predict double chance (Home/Draw or Away/Draw)."""
+        guard = self._check_sufficient(home_stats, away_stats, "double_chance")
+        if guard is not None:
+            return guard
         reasons = []
         
-        home_form_pts = home_stats.l5_wins * 3 + home_stats.l5_draws
-        away_form_pts = away_stats.l5_wins * 3 + away_stats.l5_draws
+        home_form_pts = (home_stats.l5_wins or 0) * 3 + (home_stats.l5_draws or 0)
+        away_form_pts = (away_stats.l5_wins or 0) * 3 + (away_stats.l5_draws or 0)
         
-        home_strong = home_stats.home_l10_wins + home_stats.home_l10_draws
-        away_strong = away_stats.away_l10_wins + away_stats.away_l10_draws
-        
+        home_strong = (home_stats.home_l10_wins or 0) + (home_stats.home_l10_draws or 0)
+        away_strong = (away_stats.away_l10_wins or 0) + (away_stats.away_l10_draws or 0)
+        gd_diff = ((home_stats.l5_goals_for or 0) - (home_stats.l5_goals_against or 0)) - (
+            (away_stats.l5_goals_for or 0) - (away_stats.l5_goals_against or 0)
+        )
+        margin = (home_form_pts - away_form_pts) + 0.3 * (home_strong - away_strong) + 0.8 * gd_diff
+
         if home_form_pts >= away_form_pts + 3:
             pick = "1X"
-            confidence = 0.65
+            confidence = round(min(0.82, max(0.58, 0.62 + abs(margin) * 0.015)), 4)
             reasons.append(f"Home strong: {home_stats.l5_wins}W-{home_stats.l5_draws}D in last 5")
             reasons.append(f"Home home record (L10): {home_stats.home_l10_wins}W-{home_stats.home_l10_draws}D")
         elif away_form_pts >= home_form_pts + 3:
             pick = "X2"
-            confidence = 0.65
+            confidence = round(min(0.82, max(0.58, 0.62 + abs(margin) * 0.015)), 4)
             reasons.append(f"Away strong: {away_stats.l5_wins}W-{away_stats.l5_draws}D in last 5")
             reasons.append(f"Away away record (L10): {away_stats.away_l10_wins}W-{away_stats.away_l10_draws}D")
         else:
-            # Pick the side with better form
-            if home_form_pts > away_form_pts:
-                pick = "1X"
-            else:
-                pick = "X2"
-            confidence = 0.55
+            pick = "1X" if home_form_pts > away_form_pts else "X2"
+            confidence = round(min(0.64, max(0.51, 0.53 + abs(margin) * 0.012)), 4)
             reasons.append(f"Close call - Home form pts: {home_form_pts}, Away form pts: {away_form_pts}")
         
         return {"pick": pick, "confidence": confidence, "reasons": reasons, "type": "double_chance"}
     
     def predict_over_under_25(self, home_stats: TeamMatchStats, away_stats: TeamMatchStats) -> Dict:
         """Predict over/under 2.5 goals."""
+        guard = self._check_sufficient(home_stats, away_stats, "over_under_25")
+        if guard is not None:
+            return guard
         reasons = []
         
         home_over_rate = home_stats.l5_over_25 / 5 if home_stats.l5_over_25 else 0
         away_over_rate = away_stats.l5_over_25 / 5 if away_stats.l5_over_25 else 0
         combined_over_rate = (home_over_rate + away_over_rate) / 2
         
-        home_goals = home_stats.l5_goals_for + home_stats.l5_goals_against or 0
-        away_goals = away_stats.l5_goals_for + away_stats.l5_goals_against or 0
+        home_goals = (home_stats.l5_goals_for or 0) + (home_stats.l5_goals_against or 0)
+        away_goals = (away_stats.l5_goals_for or 0) + (away_stats.l5_goals_against or 0)
         avg_total_goals = (home_goals + away_goals) / 10
         
         reasons.append(f"Home over 2.5 rate (L5): {home_over_rate:.0%}")
@@ -169,18 +194,21 @@ class PredictionEngine:
         
         if combined_over_rate > 0.6 and avg_total_goals > 2.7:
             pick = "Over 2.5"
-            confidence = min(0.75, 0.5 + combined_over_rate * 0.3)
+            confidence = round(min(0.78, 0.52 + combined_over_rate * 0.25 + max(0.0, avg_total_goals - 2.5) * 0.04), 4)
         elif combined_over_rate < 0.4 and avg_total_goals < 2.3:
             pick = "Under 2.5"
-            confidence = min(0.75, 0.5 + (1 - combined_over_rate) * 0.3)
+            confidence = round(min(0.78, 0.52 + (1 - combined_over_rate) * 0.25 + max(0.0, 2.5 - avg_total_goals) * 0.04), 4)
         else:
             pick = "Over 2.5" if combined_over_rate > 0.5 else "Under 2.5"
-            confidence = 0.52
+            confidence = round(min(0.60, max(0.505, 0.505 + abs(avg_total_goals - 2.5) * 0.04 + abs(combined_over_rate - 0.5) * 0.12)), 4)
         
         return {"pick": pick, "confidence": confidence, "reasons": reasons, "type": "over_under_25"}
     
     def predict_btts(self, home_stats: TeamMatchStats, away_stats: TeamMatchStats) -> Dict:
         """Predict both teams to score."""
+        guard = self._check_sufficient(home_stats, away_stats, "btts")
+        if guard is not None:
+            return guard
         reasons = []
         
         home_btts_rate = home_stats.l5_btts / 5 if home_stats.l5_btts else 0
@@ -199,27 +227,29 @@ class PredictionEngine:
         
         if combined_btts_rate > 0.6 and home_goals_for > 1 and away_goals_for > 1:
             pick = "Yes"
-            confidence = min(0.75, 0.5 + combined_btts_rate * 0.3)
+            confidence = round(min(0.76, 0.52 + combined_btts_rate * 0.24 + min(home_goals_for, away_goals_for) * 0.03), 4)
         elif combined_btts_rate < 0.4 or home_goals_for < 0.8 or away_goals_for < 0.8:
             pick = "No"
-            confidence = min(0.75, 0.5 + (1 - combined_btts_rate) * 0.3)
+            confidence = round(min(0.76, 0.52 + (1 - combined_btts_rate) * 0.24), 4)
         else:
             pick = "Yes" if combined_btts_rate > 0.5 else "No"
-            confidence = 0.52
+            confidence = round(min(0.60, max(0.505, 0.505 + abs(combined_btts_rate - 0.5) * 0.15 + abs(home_goals_for - away_goals_for) * 0.02)), 4)
         
         return {"pick": pick, "confidence": confidence, "reasons": reasons, "type": "btts"}
     
     def predict_shots_on_target(self, home_stats: TeamMatchStats, away_stats: TeamMatchStats) -> Dict:
         """Predict team shots on target over/under a line."""
+        guard = self._check_sufficient(home_stats, away_stats, "shots_on_target")
+        if guard is not None:
+            return guard
+        if home_stats.l5_shots_on_target_for is None or away_stats.l5_shots_on_target_against is None:
+            return {"pick": "NO_PREDICTION", "confidence": None, "no_prediction": True, "reasons": ["No prediction: shots on target data missing."], "type": "shots_on_target"}
         reasons = []
         
-        home_sot = home_stats.l5_shots_on_target_for or 0
+        home_sot = home_stats.l5_shots_on_target_for
         away_sot = away_stats.l5_shots_on_target_for or 0
-        
         home_sot_against = home_stats.l5_shots_on_target_against or 0
-        away_sot_against = away_stats.l5_shots_on_target_against or 0
-        
-        # Use 4.5 as a typical line
+        away_sot_against = away_stats.l5_shots_on_target_against
         line = 4.5
         
         reasons.append(f"Home avg SOT (L5): {home_sot:.1f}")
@@ -227,30 +257,25 @@ class PredictionEngine:
         reasons.append(f"Home concedes SOT (L5): {home_sot_against:.1f}")
         reasons.append(f"Away concedes SOT (L5): {away_sot_against:.1f}")
         
-        # Predict home team shots on target
-        if home_sot > line + 0.5:
-            pick = f"Home Over {line}"
-            confidence = 0.6
-        elif home_sot < line - 0.5:
-            pick = f"Home Under {line}"
-            confidence = 0.6
-        else:
-            pick = f"Home Over {line}" if home_sot > line else f"Home Under {line}"
-            confidence = 0.5
-        
+        pick = f"Home Over {line}" if home_sot > line else f"Home Under {line}"
+        confidence = round(min(0.74, max(0.505, 0.51 + abs(home_sot - line) * 0.06)), 4)
         return {"pick": pick, "confidence": confidence, "reasons": reasons, "type": "shots_on_target"}
     
     def predict_corners(self, home_stats: TeamMatchStats, away_stats: TeamMatchStats) -> Dict:
         """Predict total corners over/under."""
+        guard = self._check_sufficient(home_stats, away_stats, "corners")
+        if guard is not None:
+            return guard
+        if home_stats.l5_corners_for is None or away_stats.l5_corners_for is None:
+            return {"pick": "NO_PREDICTION", "confidence": None, "no_prediction": True, "reasons": ["No prediction: corner data missing."], "type": "corners"}
         reasons = []
         
-        home_corners = home_stats.l5_corners_for or 0
-        away_corners = away_stats.l5_corners_for or 0
+        home_corners = home_stats.l5_corners_for
+        away_corners = away_stats.l5_corners_for
         home_corners_against = home_stats.l5_corners_against or 0
         away_corners_against = away_stats.l5_corners_against or 0
-        
         total_avg = home_corners + away_corners
-        line = 9.5  # typical line
+        line = 9.5
         
         reasons.append(f"Home avg corners (L5): {home_corners:.1f}")
         reasons.append(f"Away avg corners (L5): {away_corners:.1f}")
@@ -258,16 +283,8 @@ class PredictionEngine:
         reasons.append(f"Away concedes corners (L5): {away_corners_against:.1f}")
         reasons.append(f"Expected total: {total_avg:.1f}")
         
-        if total_avg > line + 1:
-            pick = f"Over {line}"
-            confidence = 0.6
-        elif total_avg < line - 1:
-            pick = f"Under {line}"
-            confidence = 0.6
-        else:
-            pick = f"Over {line}" if total_avg > line else f"Under {line}"
-            confidence = 0.5
-        
+        pick = f"Over {line}" if total_avg > line else f"Under {line}"
+        confidence = round(min(0.74, max(0.505, 0.51 + abs(total_avg - line) * 0.04)), 4)
         return {"pick": pick, "confidence": confidence, "reasons": reasons, "type": "corners"}
     
     def get_match_context(
@@ -518,7 +535,7 @@ class BacktestEngine:
                 predictions = self.predictor.make_all_predictions(home_stats, away_stats, match_context=ctx)
                 pred = next((p for p in predictions if p["type"] == bet_type), None)
                 
-                if pred and pred["confidence"] >= 0.55:  # Only count confident predictions
+                if pred and not pred.get("no_prediction") and pred.get("confidence") is not None and pred["confidence"] >= 0.55:  # Only count confident predictions
                     if self.predictor.evaluate_prediction(pred, match):
                         correct += 1
                     total += 1

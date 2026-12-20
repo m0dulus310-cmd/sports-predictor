@@ -1,74 +1,74 @@
 {
   "test_start_date": "2024-01-01",
-  "timestamp": "2026-12-09",
+  "timestamp": "2026-12-20",
   "min_test_matches": 50,
   "min_edge": 0.03,
   "baselines": {
     "match_winner": {
-      "accuracy": 0.4151291512915129,
+      "accuracy": 0.41741204531902204,
       "pick": "H",
-      "total": 1626
+      "total": 1677
     },
     "double_chance": {
-      "accuracy": 0.6771217712177122,
+      "accuracy": 0.6797853309481217,
       "pick": "1X",
-      "total": 1626
+      "total": 1677
     },
     "over_under_25": {
-      "accuracy": 0.5565805658056581,
+      "accuracy": 0.5581395348837209,
       "pick": "Over 2.5",
-      "total": 1626
+      "total": 1677
     },
     "btts": {
-      "accuracy": 0.5547355473554736,
+      "accuracy": 0.5551580202742994,
       "pick": "Yes",
-      "total": 1626
+      "total": 1677
     }
   },
   "results": {
     "match_winner": {
-      "correct": 744,
-      "total": 1492,
-      "accuracy": 0.49865951742627346,
-      "baseline_accuracy": 0.4151291512915129,
-      "edge_over_baseline": 0.08353036613476056,
+      "correct": 766,
+      "total": 1540,
+      "accuracy": 0.4974025974025974,
+      "baseline_accuracy": 0.41741204531902204,
+      "edge_over_baseline": 0.07999055208357536,
       "qualified": false,
       "min_matches_met": true,
       "edge_met": true
     },
     "double_chance": {
-      "correct": 1178,
-      "total": 1626,
-      "accuracy": 0.7244772447724477,
-      "baseline_accuracy": 0.6771217712177122,
-      "edge_over_baseline": 0.04735547355473546,
+      "correct": 1013,
+      "total": 1336,
+      "accuracy": 0.7582335329341318,
+      "baseline_accuracy": 0.6797853309481217,
+      "edge_over_baseline": 0.0784482019860101,
       "qualified": true,
       "min_matches_met": true,
       "edge_met": true
     },
     "over_under_25": {
-      "correct": 113,
-      "total": 221,
-      "accuracy": 0.5113122171945701,
-      "baseline_accuracy": 0.5565805658056581,
-      "edge_over_baseline": -0.04526834861108797,
+      "correct": 914,
+      "total": 1677,
+      "accuracy": 0.545020870602266,
+      "baseline_accuracy": 0.5581395348837209,
+      "edge_over_baseline": -0.013118664281454917,
       "qualified": false,
       "min_matches_met": true,
       "edge_met": false
     },
     "btts": {
-      "correct": 438,
-      "total": 808,
-      "accuracy": 0.5420792079207921,
-      "baseline_accuracy": 0.5547355473554736,
-      "edge_over_baseline": -0.012656339434681474,
+      "correct": 514,
+      "total": 977,
+      "accuracy": 0.526100307062436,
+      "baseline_accuracy": 0.5551580202742994,
+      "edge_over_baseline": -0.029057713211863345,
       "qualified": false,
       "min_matches_met": true,
       "edge_met": false
     },
     "shots_on_target": {
       "correct": 0,
-      "total": 1084,
+      "total": 1100,
       "accuracy": 0.0,
       "baseline_accuracy": 0,
       "edge_over_baseline": 0.0,
@@ -78,7 +78,7 @@
     },
     "corners": {
       "correct": 0,
-      "total": 1063,
+      "total": 1075,
       "accuracy": 0.0,
       "baseline_accuracy": 0,
       "edge_over_baseline": 0.0,
@@ -103,29 +103,34 @@
     },
     "double_chance": {
       "buckets": {
-        "0.55": 0.6473,
-        "0.65": 0.7377
+        "0.55": 0.6406,
+        "0.60": 0.7917,
+        "0.65": 0.6013,
+        "0.70": 0.707,
+        "0.75": 0.7863,
+        "0.80": 0.8306
       },
       "overall": 0.7021,
       "train_samples": 6859
     },
     "over_under_25": {
       "buckets": {
-        "0.50": 0.5218,
-        "0.70": 0.5309,
-        "0.75": 0.5374
+        "0.55": null,
+        "0.60": 0.5219,
+        "0.75": 0.4407,
+        "0.80": 0.5381
       },
       "overall": 0.5237,
       "train_samples": 6859
     },
     "btts": {
       "buckets": {
-        "0.50": 0.4969,
-        "0.55": null,
-        "0.60": 0.4968,
-        "0.65": 0.4617,
-        "0.70": 0.5217,
-        "0.75": 0.521
+        "0.50": 0.4811,
+        "0.55": 0.5049,
+        "0.60": 0.5243,
+        "0.65": 0.4791,
+        "0.70": 0.5158,
+        "0.75": 0.5466
       },
       "overall": 0.5047,
       "train_samples": 6859
@@ -136,101 +141,101 @@
     "stake_per_bet": 1.0,
     "summary": {
       "qualified_value_picks": {
-        "bets": 456,
-        "wins": 254,
-        "win_rate": 0.557,
-        "profit": -8.05,
-        "roi": -0.0176
+        "bets": 279,
+        "wins": 167,
+        "win_rate": 0.5986,
+        "profit": -5.24,
+        "roi": -0.0188
       },
       "qualified_all_picks": {
-        "bets": 1461,
-        "wins": 1060,
-        "win_rate": 0.7255,
-        "profit": -41.22,
-        "roi": -0.0282
+        "bets": 1179,
+        "wins": 892,
+        "win_rate": 0.7566,
+        "profit": -36.28,
+        "roi": -0.0308
       },
       "all_value_picks": {
-        "bets": 1029,
-        "wins": 448,
-        "win_rate": 0.4354,
-        "profit": -87.97,
-        "roi": -0.0855
+        "bets": 1201,
+        "wins": 499,
+        "win_rate": 0.4155,
+        "profit": -108.47,
+        "roi": -0.0903
       },
       "betting_on_everything": {
-        "bets": 4431,
-        "wins": 2587,
-        "win_rate": 0.5838,
-        "profit": -207.32,
-        "roi": -0.0468
+        "bets": 4511,
+        "wins": 2626,
+        "win_rate": 0.5821,
+        "profit": -210.22,
+        "roi": -0.0466
       }
     },
     "by_type": {
       "match_winner": {
-        "odds_available": 1485,
+        "odds_available": 1505,
         "all_bets": {
-          "bets": 1485,
-          "wins": 718,
-          "win_rate": 0.4835,
-          "profit": -115.44,
-          "roi": -0.0777
+          "bets": 1505,
+          "wins": 725,
+          "win_rate": 0.4817,
+          "profit": -114.93,
+          "roi": -0.0764
         },
         "value_bets": {
-          "bets": 511,
-          "wins": 169,
-          "win_rate": 0.3307,
-          "profit": -70.47,
-          "roi": -0.1379
+          "bets": 522,
+          "wins": 173,
+          "win_rate": 0.3314,
+          "profit": -67.12,
+          "roi": -0.1286
         }
       },
       "double_chance": {
-        "odds_available": 1461,
+        "odds_available": 1481,
         "all_bets": {
-          "bets": 1461,
-          "wins": 1060,
-          "win_rate": 0.7255,
-          "profit": -41.22,
-          "roi": -0.0282
+          "bets": 1481,
+          "wins": 1073,
+          "win_rate": 0.7245,
+          "profit": -38.21,
+          "roi": -0.0258
         },
         "value_bets": {
-          "bets": 456,
-          "wins": 254,
-          "win_rate": 0.557,
-          "profit": -8.05,
-          "roi": -0.0176
+          "bets": 279,
+          "wins": 167,
+          "win_rate": 0.5986,
+          "profit": -5.24,
+          "roi": -0.0188
         }
       },
       "over_under_25": {
-        "odds_available": 1485,
+        "odds_available": 1505,
         "all_bets": {
-          "bets": 1485,
-          "wins": 809,
-          "win_rate": 0.5448,
-          "profit": -50.66,
-          "roi": -0.0341
+          "bets": 1505,
+          "wins": 818,
+          "win_rate": 0.5435,
+          "profit": -54.97,
+          "roi": -0.0365
         },
         "value_bets": {
-          "bets": 62,
-          "wins": 25,
-          "win_rate": 0.4032,
-          "profit": -9.45,
-          "roi": -0.1524
+          "bets": 395,
+          "wins": 157,
+          "win_rate": 0.3975,
+          "profit": -35.56,
+          "roi": -0.09
         }
       },
       "btts": {
-        "odds_available": 0,
+        "odds_available": 20,
         "all_bets": {
-          "bets": 0,
-          "wins": 0,
-          "win_rate": 0.0,
-          "profit": 0.0,
-          "roi": 0.0
+          "bets": 20,
+          "wins": 10,
+          "win_rate": 0.5,
+          "profit": -2.11,
+          "roi": -0.1055
         },
         "value_bets": {
-          "bets": 0,
-          "wins": 0,
-          "win_rate": 0.0,
-          "profit": 0.0,
-          "roi": 0.0
+          "bets": 5,
+          "wins": 2,
+          "win_rate": 0.4,
+          "profit": -0.55,
+          "roi": -0.11
         }
       }
     }
