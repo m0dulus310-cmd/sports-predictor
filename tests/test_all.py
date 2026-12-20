@@ -1356,7 +1356,8 @@ def test_today_matches_and_simplified_ui():
         # Verify matches with enough data and no qualified picks still appear as 'Not reliable yet' with tappable predictions
         from src.core.weekly_report import set_bet_type_override
         paused_ov = os.path.join(tmpdir, "paused_overrides.json")
-        set_bet_type_override("football", "double_chance", "force_off", overrides_path=paused_ov)
+        for _bt in ("match_winner", "double_chance", "over_under_25", "btts"):
+            set_bet_type_override("football", _bt, "force_off", overrides_path=paused_ov)
         paused_view = build_today_matches_view(
             db_path=db_path, sport="Football", target_date=today,
             allow_log=False, overrides_path=paused_ov,
@@ -3925,6 +3926,39 @@ def test_prediction_diversity_and_no_silent_defaults():
     bb_eng = BasketballPredictionEngine()
     bb_thin = BasketballTeamGameStats(match_id=1, team_name="ThinBB", is_home=1, has_enough_data_l5=0)
     assert bb_eng.predict_game_winner(bb_thin, bb_thin)["no_prediction"] is True
+
+    # 7. Poisson score-grid consistency & hero card separation ('This match' vs 'Bet type record')
+    from src.sports.football.backtest.poisson_model import predict_poisson_markets
+    from src.core.prediction_cards import render_bet_type_card_html
+
+    pm = predict_poisson_markets(strong_h, mid_a, home_name="Strong", away_name="Mid")
+    assert pm["sufficient_data"] is True
+    assert abs((pm["prob_home"] + pm["prob_draw"] + pm["prob_away"]) - 1.0) < 0.01
+    pm_boost = predict_poisson_markets(
+        TeamMatchStats(
+            match_id=9, team_name="Boost", is_home=1, has_enough_data_l5=1,
+            l5_wins=5, l5_draws=0, l5_losses=0, l5_goals_for=3.4, l5_goals_against=0.4,
+            l5_over_25=4, l5_btts=2, home_l10_wins=9, home_l10_draws=1,
+        ),
+        mid_a,
+        home_name="Boost",
+        away_name="Mid",
+    )
+    assert pm_boost["prob_home"] > pm["prob_home"]
+
+    card_html = render_bet_type_card_html({
+        "bet_type": "double_chance",
+        "pick": "Home or Draw (1X)",
+        "confidence": 0.84,
+        "model_prob": 0.84,
+        "qualified": True,
+        "tested_accuracy": 0.758,
+        "sample_size": 1677,
+    })
+    assert "This match: <strong>84.0%</strong>" in card_html
+    assert "Bet type record: <strong>75.8%</strong>" in card_html
+    assert ">84%<" in card_html
+    assert ">76%<" not in card_html
 
 
 def main():

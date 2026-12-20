@@ -41,6 +41,9 @@ def get_calibrated_prob(bet_type: str, confidence: float, calibration: Optional[
     return confidence
 
 
+from src.sports.football.backtest.poisson_model import predict_poisson_markets
+
+
 class PredictionEngine:
     def __init__(self, db_path: str = None):
         self.session = get_session(db_path)
@@ -98,144 +101,110 @@ class PredictionEngine:
         return None
 
     def predict_match_winner(self, home_stats: TeamMatchStats, away_stats: TeamMatchStats) -> Dict:
-        """Predict match winner based on recent form and home advantage."""
+        """Predict match winner from the Poisson + Dixon-Coles score grid."""
         guard = self._check_sufficient(home_stats, away_stats, "match_winner")
         if guard is not None:
             return guard
-        reasons = []
-        
-        home_form = home_stats.l5_wins * 3 + home_stats.l5_draws
-        away_form = away_stats.l5_wins * 3 + away_stats.l5_draws
-        
-        home_goals = home_stats.l5_goals_for or 0
-        away_goals = away_stats.l5_goals_for or 0
-        home_goals_against = home_stats.l5_goals_against or 0
-        away_goals_against = away_stats.l5_goals_against or 0
-        
-        # Home advantage factor
-        home_advantage = (home_stats.home_l10_wins or 0) - (away_stats.away_l10_wins or 0)
-        
-        home_score = home_form + (home_goals - home_goals_against) * 2 + home_advantage * 0.5
-        away_score = away_form + (away_goals - away_goals_against) * 2 - home_advantage * 0.5
-        
-        if home_score > away_score + 1:
-            pick = "H"
-            confidence = min(0.8, 0.5 + (home_score - away_score) * 0.05)
-            reasons.append(f"Home form: {home_stats.l5_wins}W-{home_stats.l5_draws}D-{home_stats.l5_losses}L")
-            reasons.append(f"Away form: {away_stats.l5_wins}W-{away_stats.l5_draws}D-{away_stats.l5_losses}L")
-            reasons.append(f"Home goal diff (L5): {home_goals - home_goals_against:+.1f}")
-            reasons.append(f"Away goal diff (L5): {away_goals - away_goals_against:+.1f}")
-        elif away_score > home_score + 1:
-            pick = "A"
-            confidence = min(0.8, 0.5 + (away_score - home_score) * 0.05)
-            reasons.append(f"Home form: {home_stats.l5_wins}W-{home_stats.l5_draws}D-{home_stats.l5_losses}L")
-            reasons.append(f"Away form: {away_stats.l5_wins}W-{away_stats.l5_draws}D-{away_stats.l5_losses}L")
-            reasons.append(f"Home goal diff (L5): {home_goals - home_goals_against:+.1f}")
-            reasons.append(f"Away goal diff (L5): {away_goals - away_goals_against:+.1f}")
-        else:
-            pick = "D"
-            confidence = 0.45
-            reasons.append(f"Close match - Home: {home_stats.l5_wins}W-{home_stats.l5_draws}D, Away: {away_stats.l5_wins}W-{away_stats.l5_draws}D")
-        
-        return {"pick": pick, "confidence": confidence, "reasons": reasons, "type": "match_winner"}
-    
+        pm = predict_poisson_markets(
+            home_stats,
+            away_stats,
+            home_name=getattr(home_stats, "team_name", "Home"),
+            away_name=getattr(away_stats, "team_name", "Away"),
+        )
+        if not pm.get("sufficient_data"):
+            return self._check_sufficient(None, None, "match_winner")
+
+        probs = {"H": pm["prob_home"], "D": pm["prob_draw"], "A": pm["prob_away"]}
+        pick = max(probs, key=probs.get)
+        confidence = probs[pick]
+        return {
+            "pick": pick,
+            "confidence": confidence,
+            "prob_home": pm["prob_home"],
+            "prob_draw": pm["prob_draw"],
+            "prob_away": pm["prob_away"],
+            "lambda_home": pm["lambda_home"],
+            "lambda_away": pm["lambda_away"],
+            "top_scores": pm["top_scores"],
+            "reasons": list(pm["reasons"]),
+            "type": "match_winner",
+        }
+
     def predict_double_chance(self, home_stats: TeamMatchStats, away_stats: TeamMatchStats) -> Dict:
-        """Predict double chance (Home/Draw or Away/Draw)."""
+        """Predict double chance (1X or X2) from the Poisson + Dixon-Coles score grid."""
         guard = self._check_sufficient(home_stats, away_stats, "double_chance")
         if guard is not None:
             return guard
-        reasons = []
-        
-        home_form_pts = (home_stats.l5_wins or 0) * 3 + (home_stats.l5_draws or 0)
-        away_form_pts = (away_stats.l5_wins or 0) * 3 + (away_stats.l5_draws or 0)
-        
-        home_strong = (home_stats.home_l10_wins or 0) + (home_stats.home_l10_draws or 0)
-        away_strong = (away_stats.away_l10_wins or 0) + (away_stats.away_l10_draws or 0)
-        gd_diff = ((home_stats.l5_goals_for or 0) - (home_stats.l5_goals_against or 0)) - (
-            (away_stats.l5_goals_for or 0) - (away_stats.l5_goals_against or 0)
+        pm = predict_poisson_markets(
+            home_stats,
+            away_stats,
+            home_name=getattr(home_stats, "team_name", "Home"),
+            away_name=getattr(away_stats, "team_name", "Away"),
         )
-        margin = (home_form_pts - away_form_pts) + 0.3 * (home_strong - away_strong) + 0.8 * gd_diff
+        if not pm.get("sufficient_data"):
+            return self._check_sufficient(None, None, "double_chance")
+        pick = "1X" if pm["prob_1x"] >= pm["prob_x2"] else "X2"
+        confidence = pm["prob_1x"] if pick == "1X" else pm["prob_x2"]
+        return {
+            "pick": pick,
+            "confidence": confidence,
+            "lambda_home": pm["lambda_home"],
+            "lambda_away": pm["lambda_away"],
+            "reasons": list(pm["reasons"]),
+            "type": "double_chance",
+        }
 
-        if home_form_pts >= away_form_pts + 3:
-            pick = "1X"
-            confidence = round(min(0.82, max(0.58, 0.62 + abs(margin) * 0.015)), 4)
-            reasons.append(f"Home strong: {home_stats.l5_wins}W-{home_stats.l5_draws}D in last 5")
-            reasons.append(f"Home home record (L10): {home_stats.home_l10_wins}W-{home_stats.home_l10_draws}D")
-        elif away_form_pts >= home_form_pts + 3:
-            pick = "X2"
-            confidence = round(min(0.82, max(0.58, 0.62 + abs(margin) * 0.015)), 4)
-            reasons.append(f"Away strong: {away_stats.l5_wins}W-{away_stats.l5_draws}D in last 5")
-            reasons.append(f"Away away record (L10): {away_stats.away_l10_wins}W-{away_stats.away_l10_draws}D")
-        else:
-            pick = "1X" if home_form_pts > away_form_pts else "X2"
-            confidence = round(min(0.64, max(0.51, 0.53 + abs(margin) * 0.012)), 4)
-            reasons.append(f"Close call - Home form pts: {home_form_pts}, Away form pts: {away_form_pts}")
-        
-        return {"pick": pick, "confidence": confidence, "reasons": reasons, "type": "double_chance"}
-    
     def predict_over_under_25(self, home_stats: TeamMatchStats, away_stats: TeamMatchStats) -> Dict:
-        """Predict over/under 2.5 goals."""
+        """Predict Over/Under 2.5 goals from the Poisson + Dixon-Coles score grid."""
         guard = self._check_sufficient(home_stats, away_stats, "over_under_25")
         if guard is not None:
             return guard
-        reasons = []
-        
-        home_over_rate = home_stats.l5_over_25 / 5 if home_stats.l5_over_25 else 0
-        away_over_rate = away_stats.l5_over_25 / 5 if away_stats.l5_over_25 else 0
-        combined_over_rate = (home_over_rate + away_over_rate) / 2
-        
-        home_goals = (home_stats.l5_goals_for or 0) + (home_stats.l5_goals_against or 0)
-        away_goals = (away_stats.l5_goals_for or 0) + (away_stats.l5_goals_against or 0)
-        avg_total_goals = (home_goals + away_goals) / 10
-        
-        reasons.append(f"Home over 2.5 rate (L5): {home_over_rate:.0%}")
-        reasons.append(f"Away over 2.5 rate (L5): {away_over_rate:.0%}")
-        reasons.append(f"Combined avg goals (L5): {avg_total_goals:.2f}")
-        
-        if combined_over_rate > 0.6 and avg_total_goals > 2.7:
-            pick = "Over 2.5"
-            confidence = round(min(0.78, 0.52 + combined_over_rate * 0.25 + max(0.0, avg_total_goals - 2.5) * 0.04), 4)
-        elif combined_over_rate < 0.4 and avg_total_goals < 2.3:
-            pick = "Under 2.5"
-            confidence = round(min(0.78, 0.52 + (1 - combined_over_rate) * 0.25 + max(0.0, 2.5 - avg_total_goals) * 0.04), 4)
-        else:
-            pick = "Over 2.5" if combined_over_rate > 0.5 else "Under 2.5"
-            confidence = round(min(0.60, max(0.505, 0.505 + abs(avg_total_goals - 2.5) * 0.04 + abs(combined_over_rate - 0.5) * 0.12)), 4)
-        
-        return {"pick": pick, "confidence": confidence, "reasons": reasons, "type": "over_under_25"}
-    
+        pm = predict_poisson_markets(
+            home_stats,
+            away_stats,
+            home_name=getattr(home_stats, "team_name", "Home"),
+            away_name=getattr(away_stats, "team_name", "Away"),
+        )
+        if not pm.get("sufficient_data"):
+            return self._check_sufficient(None, None, "over_under_25")
+        pick = "Over 2.5" if pm["prob_over_25"] >= pm["prob_under_25"] else "Under 2.5"
+        confidence = pm["prob_over_25"] if pick == "Over 2.5" else pm["prob_under_25"]
+        return {
+            "pick": pick,
+            "confidence": confidence,
+            "prob_over_25": pm["prob_over_25"],
+            "prob_under_25": pm["prob_under_25"],
+            "lambda_home": pm["lambda_home"],
+            "lambda_away": pm["lambda_away"],
+            "reasons": list(pm["reasons"]),
+            "type": "over_under_25",
+        }
+
     def predict_btts(self, home_stats: TeamMatchStats, away_stats: TeamMatchStats) -> Dict:
-        """Predict both teams to score."""
+        """Predict Both Teams to Score from the Poisson + Dixon-Coles score grid."""
         guard = self._check_sufficient(home_stats, away_stats, "btts")
         if guard is not None:
             return guard
-        reasons = []
-        
-        home_btts_rate = home_stats.l5_btts / 5 if home_stats.l5_btts else 0
-        away_btts_rate = away_stats.l5_btts / 5 if away_stats.l5_btts else 0
-        combined_btts_rate = (home_btts_rate + away_btts_rate) / 2
-        
-        home_goals_for = home_stats.l5_goals_for or 0
-        away_goals_for = away_stats.l5_goals_for or 0
-        home_goals_against = home_stats.l5_goals_against or 0
-        away_goals_against = away_stats.l5_goals_against or 0
-        
-        reasons.append(f"Home BTTS rate (L5): {home_btts_rate:.0%}")
-        reasons.append(f"Away BTTS rate (L5): {away_btts_rate:.0%}")
-        reasons.append(f"Home avg goals for: {home_goals_for:.2f}, against: {home_goals_against:.2f}")
-        reasons.append(f"Away avg goals for: {away_goals_for:.2f}, against: {away_goals_against:.2f}")
-        
-        if combined_btts_rate > 0.6 and home_goals_for > 1 and away_goals_for > 1:
-            pick = "Yes"
-            confidence = round(min(0.76, 0.52 + combined_btts_rate * 0.24 + min(home_goals_for, away_goals_for) * 0.03), 4)
-        elif combined_btts_rate < 0.4 or home_goals_for < 0.8 or away_goals_for < 0.8:
-            pick = "No"
-            confidence = round(min(0.76, 0.52 + (1 - combined_btts_rate) * 0.24), 4)
-        else:
-            pick = "Yes" if combined_btts_rate > 0.5 else "No"
-            confidence = round(min(0.60, max(0.505, 0.505 + abs(combined_btts_rate - 0.5) * 0.15 + abs(home_goals_for - away_goals_for) * 0.02)), 4)
-        
-        return {"pick": pick, "confidence": confidence, "reasons": reasons, "type": "btts"}
+        pm = predict_poisson_markets(
+            home_stats,
+            away_stats,
+            home_name=getattr(home_stats, "team_name", "Home"),
+            away_name=getattr(away_stats, "team_name", "Away"),
+        )
+        if not pm.get("sufficient_data"):
+            return self._check_sufficient(None, None, "btts")
+        pick = "Yes" if pm["prob_btts_yes"] >= pm["prob_btts_no"] else "No"
+        confidence = pm["prob_btts_yes"] if pick == "Yes" else pm["prob_btts_no"]
+        return {
+            "pick": pick,
+            "confidence": confidence,
+            "prob_btts_yes": pm["prob_btts_yes"],
+            "prob_btts_no": pm["prob_btts_no"],
+            "lambda_home": pm["lambda_home"],
+            "lambda_away": pm["lambda_away"],
+            "reasons": list(pm["reasons"]),
+            "type": "btts",
+        }
     
     def predict_shots_on_target(self, home_stats: TeamMatchStats, away_stats: TeamMatchStats) -> Dict:
         """Predict team shots on target over/under a line."""

@@ -266,13 +266,14 @@ def render_confidence_ring_html(
     ring_color = "#4ADE80" if is_premium_value else "#22C55E"
     if tested_accuracy is not None and sample_size > 0:
         acc_html = (
+            f'This match: <strong>{pct_val:.1f}%</strong> · Bet type record: '
             f'<span class="oddvault-count" data-target="{tested_accuracy * 100:.1f}" '
             f'data-decimals="1" data-suffix="%">{tested_accuracy:.1%}</span>'
-            f' tested (<span class="oddvault-count" data-target="{int(sample_size)}" '
-            f'data-decimals="0" data-suffix="">{int(sample_size)}</span> games)'
+            f' (<span class="oddvault-count" data-target="{int(sample_size)}" '
+            f'data-decimals="0" data-suffix="">{int(sample_size)}</span> games · 60% bar)'
         )
     else:
-        acc_html = "Not tested yet"
+        acc_html = f"This match: <strong>{pct_val:.1f}%</strong> · Bet type record: Not tested yet"
 
     return (
         f'<div class="conf-ring-row">'

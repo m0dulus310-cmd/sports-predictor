@@ -31,44 +31,44 @@
   },
   "results": {
     "match_winner": {
-      "correct": 41,
-      "total": 75,
-      "accuracy": 0.5466666666666666,
+      "correct": 27,
+      "total": 38,
+      "accuracy": 0.7105263157894737,
       "baseline_accuracy": 0.5185185185185185,
-      "edge_over_baseline": 0.028148148148148144,
+      "edge_over_baseline": 0.19200779727095518,
       "qualified": false,
-      "min_matches_met": true,
-      "edge_met": false
+      "min_matches_met": false,
+      "edge_met": true
     },
     "double_chance": {
-      "correct": 44,
-      "total": 69,
-      "accuracy": 0.6376811594202898,
+      "correct": 57,
+      "total": 81,
+      "accuracy": 0.7037037037037037,
       "baseline_accuracy": 0.6666666666666666,
-      "edge_over_baseline": -0.02898550724637683,
-      "qualified": false,
+      "edge_over_baseline": 0.03703703703703709,
+      "qualified": true,
       "min_matches_met": true,
-      "edge_met": false
+      "edge_met": true
     },
     "over_under_25": {
-      "correct": 50,
-      "total": 81,
-      "accuracy": 0.6172839506172839,
+      "correct": 49,
+      "total": 72,
+      "accuracy": 0.6805555555555556,
       "baseline_accuracy": 0.7037037037037037,
-      "edge_over_baseline": -0.0864197530864198,
+      "edge_over_baseline": -0.02314814814814814,
       "qualified": false,
       "min_matches_met": true,
       "edge_met": false
     },
     "btts": {
-      "correct": 32,
-      "total": 54,
-      "accuracy": 0.5925925925925926,
+      "correct": 43,
+      "total": 68,
+      "accuracy": 0.6323529411764706,
       "baseline_accuracy": 0.5925925925925926,
-      "edge_over_baseline": 0.0,
-      "qualified": false,
+      "edge_over_baseline": 0.039760348583878,
+      "qualified": true,
       "min_matches_met": true,
-      "edge_met": false
+      "edge_met": true
     },
     "shots_on_target": {
       "correct": 0,
@@ -91,6 +91,9 @@
       "edge_met": false
     }
   },
-  "qualified_types": [],
-  "status_message": "Not enough data or accuracy/edge not cleared yet (81 test matches; picks shown as 'not reliable yet')."
+  "qualified_types": [
+    "btts",
+    "double_chance"
+  ],
+  "status_message": "Qualified bet types: btts, double_chance"
 }

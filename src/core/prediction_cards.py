@@ -203,7 +203,13 @@ def render_bet_type_card_html(item: Dict) -> str:
     lit_side = None
     if bt in ("match_winner", "game_winner"):
         lit_side = "home" if "Home" in (pick or "") else "away"
-    center = f"{tested_acc * 100:.0f}%" if tested_acc is not None else ""
+    match_prob = item.get("model_prob") if item.get("model_prob") is not None else item.get("confidence")
+    if isinstance(match_prob, (int, float)):
+        center = f"{float(match_prob) * 100:.0f}%"
+    elif tested_acc is not None:
+        center = f"{tested_acc * 100:.0f}%"
+    else:
+        center = ""
     svg = bet_type_icon_svg(bt, lit=lit, lit_side=lit_side, center_text=center)
     if not qualified:
         # Honest colours: the ring/icon is amber unless the bet type is qualified.
@@ -215,12 +221,13 @@ def render_bet_type_card_html(item: Dict) -> str:
     parts.append('<div class="bet-card-body">')
     parts.append(f'<div class="bet-card-title">{label}: {pick}</div>')
     parts.append(f'<div class="bet-card-badge">{badge}</div>')
+    if isinstance(match_prob, (int, float)):
+        parts.append(f'<div class="bet-card-num">This match: <strong>{float(match_prob) * 100:.1f}%</strong></div>')
     if tested_acc is not None:
-        parts.append(f'<div class="bet-card-num">Tested accuracy: <strong>{tested_acc * 100:.1f}%</strong></div>')
+        sample_str = f" ({int(sample)} games · 60% bar)" if sample is not None else " (60% bar)"
+        parts.append(f'<div class="bet-card-num">Bet type record: <strong>{tested_acc * 100:.1f}%</strong>{sample_str}</div>')
     if odds is not None:
         parts.append(f'<div class="bet-card-num">Odds: <strong>{esc(odds)}</strong></div>')
-    if sample is not None:
-        parts.append(f'<div class="bet-card-num">{int(sample)} games</div>')
     parts.append(progress)
     reasons = list(item.get("reasons") or [])
     parts.append('<details class="bet-card-why">')

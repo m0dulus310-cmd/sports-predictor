@@ -299,7 +299,7 @@ def build_morning_message(
     if picks:
         for idx, p in enumerate(picks, 1):
             odds_part = f"Odds {p['odds']:.2f}" if p.get("odds") else "Odds N/A"
-            acc_part = f"Tested: {p['tested_accuracy']:.1%} ({p['sample_size']} games)"
+            acc_part = f"This match: {p['prob']:.1%} | Bet type record: {p['tested_accuracy']:.1%} ({p['sample_size']} games)"
             lines.append(f"{idx}. {p['match']} ({p['league']}) · {p['kickoff_wat']}")
             lines.append(f"   Pick: {p['plain_pick']} | {odds_part}")
             lines.append(f"   {acc_part}")

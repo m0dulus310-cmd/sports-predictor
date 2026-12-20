@@ -27,41 +27,41 @@
   },
   "results": {
     "match_winner": {
-      "correct": 766,
-      "total": 1540,
-      "accuracy": 0.4974025974025974,
+      "correct": 375,
+      "total": 606,
+      "accuracy": 0.6188118811881188,
       "baseline_accuracy": 0.41741204531902204,
-      "edge_over_baseline": 0.07999055208357536,
-      "qualified": false,
+      "edge_over_baseline": 0.20139983586909677,
+      "qualified": true,
       "min_matches_met": true,
       "edge_met": true
     },
     "double_chance": {
-      "correct": 1013,
-      "total": 1336,
-      "accuracy": 0.7582335329341318,
+      "correct": 1271,
+      "total": 1677,
+      "accuracy": 0.7579010137149672,
       "baseline_accuracy": 0.6797853309481217,
-      "edge_over_baseline": 0.0784482019860101,
+      "edge_over_baseline": 0.07811568276684555,
       "qualified": true,
       "min_matches_met": true,
       "edge_met": true
     },
     "over_under_25": {
-      "correct": 914,
-      "total": 1677,
-      "accuracy": 0.545020870602266,
+      "correct": 746,
+      "total": 1281,
+      "accuracy": 0.5823575331772053,
       "baseline_accuracy": 0.5581395348837209,
-      "edge_over_baseline": -0.013118664281454917,
+      "edge_over_baseline": 0.024217998293484366,
       "qualified": false,
       "min_matches_met": true,
       "edge_met": false
     },
     "btts": {
-      "correct": 514,
-      "total": 977,
-      "accuracy": 0.526100307062436,
+      "correct": 625,
+      "total": 1124,
+      "accuracy": 0.556049822064057,
       "baseline_accuracy": 0.5551580202742994,
-      "edge_over_baseline": -0.029057713211863345,
+      "edge_over_baseline": 0.0008918017897575625,
       "qualified": false,
       "min_matches_met": true,
       "edge_met": false
@@ -90,49 +90,67 @@
   "calibration": {
     "match_winner": {
       "buckets": {
-        "0.45": 0.2903,
-        "0.55": 0.408,
-        "0.60": 0.4151,
-        "0.65": 0.3929,
-        "0.70": 0.4733,
-        "0.75": 0.4228,
-        "0.80": 0.5472
+        "0.35": 0.3686,
+        "0.40": 0.3981,
+        "0.45": 0.4353,
+        "0.50": 0.4873,
+        "0.55": 0.5115,
+        "0.60": 0.5846,
+        "0.65": 0.6278,
+        "0.70": 0.6886,
+        "0.75": 0.6884,
+        "0.80": 0.7279,
+        "0.85": 0.8182,
+        "0.90": 0.7838,
+        "0.95": null
       },
-      "overall": 0.4795,
+      "overall": 0.4969,
       "train_samples": 6859
     },
     "double_chance": {
       "buckets": {
-        "0.55": 0.6406,
-        "0.60": 0.7917,
-        "0.65": 0.6013,
-        "0.70": 0.707,
-        "0.75": 0.7863,
-        "0.80": 0.8306
+        "0.60": 0.6667,
+        "0.65": 0.6638,
+        "0.70": 0.6766,
+        "0.75": 0.719,
+        "0.80": 0.7713,
+        "0.85": 0.8069,
+        "0.90": 0.8511,
+        "0.95": 0.88,
+        "1.00": 0.9545
       },
-      "overall": 0.7021,
+      "overall": 0.7457,
       "train_samples": 6859
     },
     "over_under_25": {
       "buckets": {
-        "0.55": null,
-        "0.60": 0.5219,
-        "0.75": 0.4407,
-        "0.80": 0.5381
+        "0.50": 0.5059,
+        "0.55": 0.5431,
+        "0.60": 0.5407,
+        "0.65": 0.5458,
+        "0.70": 0.5665,
+        "0.75": 0.6157,
+        "0.80": 0.6104,
+        "0.85": 0.6979,
+        "0.90": null,
+        "0.95": null
       },
-      "overall": 0.5237,
+      "overall": 0.5505,
       "train_samples": 6859
     },
     "btts": {
       "buckets": {
-        "0.50": 0.4811,
-        "0.55": 0.5049,
-        "0.60": 0.5243,
-        "0.65": 0.4791,
-        "0.70": 0.5158,
-        "0.75": 0.5466
+        "0.50": 0.4883,
+        "0.55": 0.5029,
+        "0.60": 0.5253,
+        "0.65": 0.5405,
+        "0.70": 0.5973,
+        "0.75": 0.6264,
+        "0.80": 0.6087,
+        "0.85": null,
+        "0.90": null
       },
-      "overall": 0.5047,
+      "overall": 0.5225,
       "train_samples": 6859
     }
   },
@@ -141,32 +159,32 @@
     "stake_per_bet": 1.0,
     "summary": {
       "qualified_value_picks": {
-        "bets": 279,
-        "wins": 167,
-        "win_rate": 0.5986,
-        "profit": -5.24,
-        "roi": -0.0188
+        "bets": 593,
+        "wins": 338,
+        "win_rate": 0.57,
+        "profit": -26.74,
+        "roi": -0.0451
       },
       "qualified_all_picks": {
-        "bets": 1179,
-        "wins": 892,
-        "win_rate": 0.7566,
-        "profit": -36.28,
-        "roi": -0.0308
+        "bets": 2024,
+        "wins": 1457,
+        "win_rate": 0.7199,
+        "profit": -77.61,
+        "roi": -0.0383
       },
       "all_value_picks": {
-        "bets": 1201,
-        "wins": 499,
-        "win_rate": 0.4155,
-        "profit": -108.47,
-        "roi": -0.0903
+        "bets": 850,
+        "wins": 449,
+        "win_rate": 0.5282,
+        "profit": -63.7,
+        "roi": -0.0749
       },
       "betting_on_everything": {
-        "bets": 4511,
-        "wins": 2626,
-        "win_rate": 0.5821,
-        "profit": -210.22,
-        "roi": -0.0466
+        "bets": 4510,
+        "wins": 2709,
+        "win_rate": 0.6007,
+        "profit": -280.68,
+        "roi": -0.0622
       }
     },
     "by_type": {
@@ -174,68 +192,68 @@
         "odds_available": 1505,
         "all_bets": {
           "bets": 1505,
-          "wins": 725,
-          "win_rate": 0.4817,
-          "profit": -114.93,
-          "roi": -0.0764
+          "wins": 744,
+          "win_rate": 0.4944,
+          "profit": -132.98,
+          "roi": -0.0884
         },
         "value_bets": {
-          "bets": 522,
-          "wins": 173,
-          "win_rate": 0.3314,
-          "profit": -67.12,
-          "roi": -0.1286
+          "bets": 200,
+          "wins": 96,
+          "win_rate": 0.48,
+          "profit": -10.7,
+          "roi": -0.0535
         }
       },
       "double_chance": {
-        "odds_available": 1481,
+        "odds_available": 1480,
         "all_bets": {
-          "bets": 1481,
-          "wins": 1073,
-          "win_rate": 0.7245,
-          "profit": -38.21,
-          "roi": -0.0258
+          "bets": 1480,
+          "wins": 1120,
+          "win_rate": 0.7568,
+          "profit": -52.77,
+          "roi": -0.0357
         },
         "value_bets": {
-          "bets": 279,
-          "wins": 167,
-          "win_rate": 0.5986,
-          "profit": -5.24,
-          "roi": -0.0188
+          "bets": 393,
+          "wins": 242,
+          "win_rate": 0.6158,
+          "profit": -16.04,
+          "roi": -0.0408
         }
       },
       "over_under_25": {
         "odds_available": 1505,
         "all_bets": {
           "bets": 1505,
-          "wins": 818,
-          "win_rate": 0.5435,
-          "profit": -54.97,
-          "roi": -0.0365
+          "wins": 834,
+          "win_rate": 0.5542,
+          "profit": -92.96,
+          "roi": -0.0618
         },
         "value_bets": {
-          "bets": 395,
-          "wins": 157,
-          "win_rate": 0.3975,
-          "profit": -35.56,
-          "roi": -0.09
+          "bets": 250,
+          "wins": 108,
+          "win_rate": 0.432,
+          "profit": -35.53,
+          "roi": -0.1421
         }
       },
       "btts": {
         "odds_available": 20,
         "all_bets": {
           "bets": 20,
-          "wins": 10,
-          "win_rate": 0.5,
-          "profit": -2.11,
-          "roi": -0.1055
+          "wins": 11,
+          "win_rate": 0.55,
+          "profit": -1.97,
+          "roi": -0.0985
         },
         "value_bets": {
-          "bets": 5,
-          "wins": 2,
-          "win_rate": 0.4,
-          "profit": -0.55,
-          "roi": -0.11
+          "bets": 7,
+          "wins": 3,
+          "win_rate": 0.4286,
+          "profit": -1.43,
+          "roi": -0.2043
         }
       }
     }
