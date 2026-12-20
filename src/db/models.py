@@ -166,6 +166,8 @@ class PredictionLog(Base):
     reasons = Column(Text)  # JSON string
     status = Column(String(20), default='pending')  # pending, correct, incorrect, void
     result = Column(String(50))  # actual result when resolved
+    model_version = Column(String(40))
+    odds_snapshot_json = Column(Text)
     created_at = Column(DateTime, default=datetime.utcnow)
     resolved_at = Column(DateTime)
     
@@ -834,6 +836,8 @@ def ensure_schema(engine):
             "value_edge": "FLOAT",
             "is_value": "INTEGER DEFAULT 0",
             "profit": "FLOAT",
+            "model_version": "VARCHAR(40)",
+            "odds_snapshot_json": "TEXT",
         },
         "basketball_matches": {
             "league_api_id": "INTEGER",
@@ -859,6 +863,8 @@ def ensure_schema(engine):
             "value_edge": "FLOAT",
             "is_value": "INTEGER DEFAULT 0",
             "profit": "FLOAT",
+            "model_version": "VARCHAR(40)",
+            "odds_snapshot_json": "TEXT",
         },
         "american_football_prediction_log": {
             "odds": "FLOAT",
@@ -867,6 +873,8 @@ def ensure_schema(engine):
             "value_edge": "FLOAT",
             "is_value": "INTEGER DEFAULT 0",
             "profit": "FLOAT",
+            "model_version": "VARCHAR(40)",
+            "odds_snapshot_json": "TEXT",
         },
         "league_registry": {
             "division_tier": "INTEGER DEFAULT 1",

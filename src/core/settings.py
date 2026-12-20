@@ -70,6 +70,14 @@ class Settings(BaseSettings):
         default=3.0,
         description="Hours after which odds are marked as potentially out of date"
     )
+    FREE_POPUP_SHOW_VERDICT_AND_TOP_ONLY: bool = Field(
+        default=True,
+        description="When True, free users see the verdict card + top market and unlock the rest with Premium or 1 token"
+    )
+    POPUP_UNLOCK_TOKEN_COST: int = Field(
+        default=1,
+        description="Tokens required to unlock a single match's full prediction popup"
+    )
 
     # Telegram notifications (optional)
     TELEGRAM_BOT_TOKEN: str = Field(

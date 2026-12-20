@@ -4158,6 +4158,139 @@ def test_odds_90min_refresh_budget_lock_and_compaction():
     print("  [OK] 90m odds refresh, budget cap/stretch, lock, snapshots, compaction & stale UI verified")
 
 
+def test_match_popup_full_prediction_odds_and_gating():
+    """Verify match popup across sports: fair odds, margin removal, Possible value, stale odds, gating & finished games."""
+    import tempfile
+    from datetime import date, datetime, timedelta
+    from src.core.match_popup_service import (
+        apply_popup_plan_gating,
+        build_match_popup_data,
+        compute_fair_odds,
+    )
+    from src.core.match_row_ui import build_match_uid
+    from src.db.models import (
+        AmericanFootballMatch,
+        BasketballMatch,
+        IceHockeyMatch,
+        LeagueRegistry,
+        Match,
+        PredictionLog,
+        TeamMatchStats,
+        get_session,
+        init_db,
+    )
+    from src.sports.football.value.analysis import bookmaker_probs_match_winner, remove_margin
+
+    # 1. Fair odds = 1 / prob & margin removal sums to 100%
+    assert compute_fair_odds(0.5) == 2.0
+    assert compute_fair_odds(0.8) == 1.25
+    probs_no_margin = bookmaker_probs_match_winner(2.0, 3.5, 4.0)
+    assert abs(sum(probs_no_margin) - 1.0) < 1e-6
+    assert abs(sum(remove_margin([0.55, 0.30, 0.25])) - 1.0) < 1e-6
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+        db_path = os.path.join(tmpdir, "popup_full.db")
+        init_db(db_path)
+        ref_now = datetime(2026, 12, 20, 12, 0, 0)
+        sess = get_session(db_path)
+        sess.add(LeagueRegistry(api_id=39, name="Premier League", country="England", status="Full stats"))
+
+        # Upcoming Football with stale odds (>3h) + enough stats
+        m_fb = Match(
+            external_id="pop_fb_1", league="Premier League", season="2026",
+            match_date=date(2026, 12, 20), match_time="15:00", kickoff_utc=ref_now + timedelta(hours=3),
+            fixture_status="NS", home_team="Arsenal", away_team="Chelsea",
+            home_odds=2.80, draw_odds=3.40, away_odds=2.60,
+            odds_updated_at=ref_now - timedelta(hours=4),
+        )
+        # Upcoming Football with NO odds
+        m_fb_no_odds = Match(
+            external_id="pop_fb_2", league="Premier League", season="2026",
+            match_date=date(2026, 12, 20), match_time="18:00", kickoff_utc=ref_now + timedelta(hours=6),
+            fixture_status="NS", home_team="Liverpool", away_team="Everton",
+        )
+        # Finished Football with saved pre-match log (must never compute new predictions)
+        m_fb_fin = Match(
+            external_id="pop_fb_3", league="Premier League", season="2026",
+            match_date=date(2026, 12, 19), match_time="15:00", kickoff_utc=ref_now - timedelta(hours=24),
+            fixture_status="FT", home_team="Brighton", away_team="Brentford",
+            home_score=2, away_score=1, result="H",
+        )
+        # Other sports
+        m_bb = BasketballMatch(external_id="pop_bb_1", league="NBA", season="2026-27", match_date=date(2026, 12, 20), kickoff_utc=ref_now + timedelta(hours=4), fixture_status="NS", home_team="Celtics", away_team="Heat")
+        m_nfl = AmericanFootballMatch(external_id="pop_nfl_1", league="NFL", season="2026", match_date=date(2026, 12, 20), kickoff_utc=ref_now + timedelta(hours=5), fixture_status="NS", home_team="Chiefs", away_team="Bills")
+        m_nhl = IceHockeyMatch(external_id="pop_nhl_1", league="NHL", season="2026", match_date=date(2026, 12, 20), kickoff_utc=ref_now + timedelta(hours=6), fixture_status="NS", home_team="Rangers", away_team="Bruins")
+        sess.add_all([m_fb, m_fb_no_odds, m_fb_fin, m_bb, m_nfl, m_nhl])
+        sess.commit()
+
+        for m_obj in (m_fb, m_fb_no_odds):
+            sess.add_all([
+                TeamMatchStats(
+                    match_id=m_obj.id, team_name=m_obj.home_team, is_home=1, has_enough_data_l5=1, prior_matches_count=12,
+                    l5_goals_for=2.4, l5_goals_against=0.8, l10_goals_for=2.2, l10_goals_against=0.9,
+                    l5_shots_on_target_for=6.5, l5_shots_on_target_against=2.5, l10_shots_on_target_for=6.0, l10_shots_on_target_against=3.0,
+                    l5_wins=4, l5_draws=1, l5_losses=0, l10_wins=8, l10_draws=1, l10_losses=1,
+                    home_l10_goals_for=2.3, home_l10_goals_against=0.7, home_l10_wins=8, home_l10_draws=2, home_l10_losses=0,
+                    l5_over_25=3, l5_btts=2, l10_over_25=6, l10_btts=4, days_rest=6,
+                ),
+                TeamMatchStats(
+                    match_id=m_obj.id, team_name=m_obj.away_team, is_home=0, has_enough_data_l5=1, prior_matches_count=12,
+                    l5_goals_for=1.0, l5_goals_against=1.8, l10_goals_for=1.1, l10_goals_against=1.7,
+                    l5_shots_on_target_for=3.0, l5_shots_on_target_against=5.5, l10_shots_on_target_for=3.2, l10_shots_on_target_against=5.0,
+                    l5_wins=1, l5_draws=1, l5_losses=3, l10_wins=2, l10_draws=3, l10_losses=5,
+                    away_l10_goals_for=0.9, away_l10_goals_against=1.9, away_l10_wins=2, away_l10_draws=2, away_l10_losses=6,
+                    l5_over_25=3, l5_btts=3, l10_over_25=5, l10_btts=5, days_rest=3,
+                ),
+            ])
+        sess.add(PredictionLog(
+            match_id=m_fb_fin.id, prediction_date=date(2026, 12, 19), bet_type="double_chance",
+            pick="1X", confidence=0.80, tested_accuracy=0.75, sample_size=500, status="correct", result="H",
+            model_version="poisson-dc-v1",
+        ))
+        sess.commit()
+        ids = {
+            "fb": m_fb.id, "fb_no": m_fb_no_odds.id, "fb_fin": m_fb_fin.id,
+            "bb": m_bb.id, "nfl": m_nfl.id, "nhl": m_nhl.id,
+        }
+        sess.close()
+
+        # 2. Football upcoming with stale odds -> logs pre-match with model_version & snapshot
+        p_fb = build_match_popup_data(build_match_uid("Football", ids["fb"]), db_path, allow_log=True, model_version="poisson-dc-v1", now_dt=ref_now)
+        assert p_fb["country"] == "England"
+        assert p_fb["expected_goals"] is not None and len(p_fb["top_scores"]) == 3
+        assert p_fb["odds_freshness"]["is_stale"] is True
+        assert any(m["bet_type"] == "over_under_15" for m in p_fb["markets"])
+        for mk in p_fb["markets"]:
+            if not mk["qualified"]:
+                assert mk["possible_value"] is False, "Possible value must NEVER appear for unqualified bet types"
+
+        sess = get_session(db_path)
+        logged = sess.query(PredictionLog).filter_by(match_id=ids["fb"]).all()
+        assert len(logged) > 0 and all(l.model_version == "poisson-dc-v1" and l.odds_snapshot_json for l in logged)
+        sess.close()
+
+        # 3. Server-side gating: Free sees only 1 market + locked stubs; token unlock or Pro sees all
+        gated_free = apply_popup_plan_gating(p_fb, user_plan="free", unlocked_uids=set())
+        assert gated_free["is_locked_preview"] is True and len(gated_free["markets"]) == 1 and len(gated_free["locked_markets"]) >= 1
+        gated_tok = apply_popup_plan_gating(p_fb, user_plan="free", unlocked_uids={p_fb["uid"]})
+        assert gated_tok["is_locked_preview"] is False and len(gated_tok["markets"]) == len(p_fb["markets"])
+
+        # 4. Game with no odds still works and shows fair odds
+        p_no_odds = build_match_popup_data(build_match_uid("Football", ids["fb_no"]), db_path, allow_log=False, now_dt=ref_now)
+        assert p_no_odds["has_odds"] is False and p_no_odds["markets"][0]["fair_odds"] is not None
+
+        # 5. Finished game never computes new predictions
+        p_fin = build_match_popup_data(build_match_uid("Football", ids["fb_fin"]), db_path, allow_log=False, now_dt=ref_now)
+        assert p_fin["state"] == "finished" and p_fin["markets"] == [] and len(p_fin["saved_logs"]) == 1
+
+        # 6. Popup opens cleanly for Basketball, American Football, and Ice Hockey
+        for sp, key in (("Basketball", "bb"), ("American Football", "nfl"), ("Ice Hockey", "nhl")):
+            p_other = build_match_popup_data(build_match_uid(sp, ids[key]), db_path, allow_log=False, now_dt=ref_now)
+            assert p_other is not None and p_other["not_enough_data"] is True
+
+    print("  [OK] Match popup across sports, fair odds, margin removal, Possible value, gating & finished games verified")
+
+
 def main():
     """Run all tests."""
     print("=" * 60)
@@ -4223,6 +4356,7 @@ def main():
         ("Prediction Diversity & No Defaults", test_prediction_diversity_and_no_silent_defaults),
         ("Today's Matches Resilience & Stale Alerts", test_today_matches_resilience_and_stale_alerts),
         ("Odds 90m Refresh, Budget & Lock", test_odds_90min_refresh_budget_lock_and_compaction),
+        ("Match Popup Prediction, Odds & Gating", test_match_popup_full_prediction_odds_and_gating),
     ]
     
     passed = 0
