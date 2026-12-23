@@ -279,7 +279,15 @@ def _cached_weekly_report(db_path: str, days_back: Optional[int], db_sig: str) -
 
 
 @st.cache_data(ttl=300, show_spinner=False)
-def _cached_match_leagues_and_teams(db_path: str, sport: str, selected_league: Optional[str], db_sig: str) -> tuple:
+def _cached_match_leagues_and_teams(
+    db_path: str,
+    sport: str,
+    selected_league: Optional[str],
+    db_sig: str,
+    selected_api_id: Optional[int] = None,
+) -> tuple:
+    from src.core.ucl_clubs import get_ucl_clubs_overview
+
     session = get_session(db_path)
     try:
         if sport == "Football":
@@ -290,12 +298,46 @@ def _cached_match_leagues_and_teams(db_path: str, sport: str, selected_league: O
             model_cls = IceHockeyMatch
         else:
             model_cls = AmericanFootballMatch
+
         leagues = sorted({r[0] for r in session.query(model_cls.league).distinct().all() if r[0]})
+        if selected_league is None and not leagues:
+            return [], []
+
+        # Never silently fall back to leagues[0] (Bundesliga) when a league is selected
+        if sport == "Football" and (selected_api_id is not None or selected_league is not None):
+            aliases = set()
+            if selected_league:
+                aliases.add(selected_league)
+            if selected_api_id == 2 or (selected_league and "champions league" in selected_league.lower()):
+                aliases.update({"Champions League", "UEFA Champions League"})
+
+            conds = [model_cls.league.in_(sorted(aliases))] if aliases else []
+            if selected_api_id is not None:
+                conds.append(model_cls.league_api_id == int(selected_api_id))
+
+            teams_set = set()
+            if conds:
+                from sqlalchemy import or_
+                h_teams = {r[0] for r in session.query(model_cls.home_team).filter(or_(*conds)).distinct().all() if r[0]}
+                a_teams = {r[0] for r in session.query(model_cls.away_team).filter(or_(*conds)).distinct().all() if r[0]}
+                teams_set |= h_teams | a_teams
+
+            if selected_api_id == 2 or (selected_league and "champions league" in selected_league.lower()):
+                for c in get_ucl_clubs_overview(db_path, include_qualifying=True):
+                    if c.get("name"):
+                        teams_set.add(c["name"])
+            elif selected_api_id is not None and not teams_set:
+                from src.db.models import TeamRegistry
+                reg_t = {r[0] for r in session.query(TeamRegistry.name).filter(TeamRegistry.last_league_api_id == int(selected_api_id)).distinct().all() if r[0]}
+                teams_set |= reg_t
+
+            return leagues, sorted(teams_set)
+
         if not leagues:
             return [], []
         active_lg = selected_league if selected_league in leagues else leagues[0]
-        h_teams = {r[0] for r in session.query(model_cls.home_team).filter(model_cls.league == active_lg).distinct().all()}
-        a_teams = {r[0] for r in session.query(model_cls.away_team).filter(model_cls.league == active_lg).distinct().all()}
+        h_teams = {r[0] for r in session.query(model_cls.home_team).filter(model_cls.league == active_lg).distinct().all() if r[0]}
+        a_teams = {r[0] for r in session.query(model_cls.away_team).filter(model_cls.league == active_lg).distinct().all() if r[0]}
         return leagues, sorted(h_teams | a_teams)
     finally:
         session.close()
@@ -4166,7 +4208,10 @@ def _match_predictor_fragment():
                     fav_ids.append(sel_meta["api_id"])
                 st.rerun()
 
-    _, team_names = _cached_match_leagues_and_teams(db_path, sport, selected_league, db_sig)
+    sel_api_id = sel_meta["api_id"] if (sport == "Football" and sel_meta) else None
+    _, team_names = _cached_match_leagues_and_teams(
+        db_path, sport, selected_league, db_sig, selected_api_id=sel_api_id
+    )
 
     is_ucl_selected = sport == "Football" and (
         (sel_meta and sel_meta.get("api_id") == 2) or "Champions League" in str(selected_league)
@@ -4225,6 +4270,10 @@ def _match_predictor_fragment():
 
     with ucl_tab_pred:
         pass
+
+    if not team_names:
+        st.info(f"No clubs saved for {selected_league} yet (data loading).")
+        return
 
     with c_home:
         home_team = st.selectbox("Home team", team_names, key=f"mp_home_{sport}_{selected_league}")

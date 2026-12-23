@@ -4421,6 +4421,47 @@ def test_group_chat_refined_bubbles_grouping_and_two_accounts():
     print("  [OK] Refined group chat bubbles, 2-min grouping, header, retry & two-account flow verified")
 
 
+def test_no_bundesliga_fallback_and_league_team_sync():
+    """Verify team dropdown never falls back to Bundesliga when picking UCL or an empty league."""
+    import tempfile
+    from datetime import date
+    from src.db.models import LeagueRegistry, Match, TeamRegistry, get_session, init_db
+    from src.streamlit_app import _cached_match_leagues_and_teams
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+        db_path = os.path.join(tmpdir, "no_bundesliga.db")
+        init_db(db_path)
+        sess = get_session(db_path)
+        sess.add_all([
+            LeagueRegistry(api_id=78, name="Bundesliga", country="Germany", status="Active"),
+            LeagueRegistry(api_id=39, name="Premier League", country="England", status="Active"),
+            LeagueRegistry(api_id=2, name="UEFA Champions League", country="World", status="Active"),
+            LeagueRegistry(api_id=3, name="UEFA Europa League", country="World", status="Active"),
+            Match(external_id="bl_1", league="Bundesliga", season="2024", match_date=date(2024, 9, 1), home_team="1. FC Heidenheim", away_team="SC Freiburg", home_score=2, away_score=1, result="H"),
+            Match(external_id="pl_1", league="Premier League", season="2024", match_date=date(2024, 9, 1), home_team="Arsenal", away_team="Chelsea", home_score=1, away_score=1, result="D"),
+            Match(external_id="ucl_1", league="Champions League", season="2024", match_date=date(2024, 9, 17), home_team="Real Madrid", away_team="AC Milan", home_score=3, away_score=1, result="H"),
+            TeamRegistry(api_team_id=9001, name="FK Zero Domestic", country="Slovakia", last_league_api_id=2),
+        ])
+        sess.commit()
+        sess.close()
+
+        # 1. UCL ('UEFA Champions League', api_id=2) must return UCL clubs (incl. 0-match TeamRegistry), NEVER Bundesliga
+        _, ucl_teams = _cached_match_leagues_and_teams(db_path, "Football", "UEFA Champions League", "sig1", selected_api_id=2)
+        assert "Real Madrid" in ucl_teams and "AC Milan" in ucl_teams
+        assert "1. FC Heidenheim" not in ucl_teams, "UCL must never fall back to Bundesliga clubs!"
+        assert len(ucl_teams) == len(set(ucl_teams))
+
+        # 2. Premier League returns PL clubs only
+        _, pl_teams = _cached_match_leagues_and_teams(db_path, "Football", "Premier League", "sig1", selected_api_id=39)
+        assert pl_teams == ["Arsenal", "Chelsea"]
+
+        # 3. Empty league ('UEFA Europa League', api_id=3) returns [] — NEVER Bundesliga
+        _, uel_teams = _cached_match_leagues_and_teams(db_path, "Football", "UEFA Europa League", "sig1", selected_api_id=3)
+        assert uel_teams == [], f"Empty league must return [], got {uel_teams}"
+
+    print("  [OK] League-to-team mapping verified: zero Bundesliga fallback across UCL, PL & empty leagues")
+
+
 def main():
     """Run all tests."""
     print("=" * 60)
@@ -4489,6 +4530,7 @@ def main():
         ("Match Popup Prediction, Odds & Gating", test_match_popup_full_prediction_odds_and_gating),
         ("UCL Clubs Registry & Thin Ratings", test_ucl_clubs_registry_and_thin_ratings),
         ("Group Chat Refined UI & Two Accounts", test_group_chat_refined_bubbles_grouping_and_two_accounts),
+        ("No Bundesliga Fallback & League Sync", test_no_bundesliga_fallback_and_league_team_sync),
     ]
     
     passed = 0
