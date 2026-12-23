@@ -5532,6 +5532,13 @@ def render_dashboard_page():
 def _groups_workspace_fragment():
     from src.core.group_chat import GroupChatError, MAX_MESSAGE_LENGTH
     from src.core.group_chat_db import ALLOWED_REACTIONS, PersistentGroupChatStore
+    from src.core.group_chat_ui import (
+        format_date_divider,
+        render_chat_header_html,
+        render_chat_list_row_html,
+        render_message_bubble_html,
+        should_group_messages,
+    )
 
     user_ctx = get_current_user_plan()
     if not user_ctx["logged_in"]:
@@ -5637,16 +5644,15 @@ def _groups_workspace_fragment():
         active_g = group_map[sel_gid]
         is_mod = active_g["my_role"] in ("owner", "moderator")
 
-        h1, h2, h3 = st.columns([0.8, 3.2, 1.2])
+        h1, h2, h3 = st.columns([0.75, 3.35, 1.1])
         with h1:
             if st.button("← Back", key="gc_mob_back_btn"):
                 st.session_state["gc_mobile_view"] = "list"
                 st.rerun()
         with h2:
-            ann_tag = " · Announce-only" if active_g.get("announce_only") else ""
-            st.markdown(f"**{html.escape(active_g['icon'])} {html.escape(active_g['name'])}** ({active_g['member_count']}/{active_g['member_cap']}){ann_tag}")
+            st.markdown(render_chat_header_html(active_g), unsafe_allow_html=True)
         with h3:
-            show_info = st.toggle("Group info", value=st.session_state.get("gc_show_info", False), key="gc_show_info")
+            show_info = st.toggle("Menu", value=st.session_state.get("gc_show_info", False), key="gc_show_info")
 
         if show_info:
             with st.container(border=True):
@@ -5693,12 +5699,15 @@ def _groups_workspace_fragment():
                             store.ban_user(sel_gid, mem["user_id"], user_email)
                             st.rerun()
 
-        # Load messages (paginated)
+        # Load messages (paginated with skeleton state)
         msg_limit = int(st.session_state.get(f"gc_limit_{sel_gid}", 30))
+        if st.session_state.pop(f"gc_loading_older_{sel_gid}", False):
+            st.markdown(render_skeleton_cards_html(1), unsafe_allow_html=True)
         messages = store.get_messages(sel_gid, user_email, limit=msg_limit)
         if len(messages) >= msg_limit:
             if st.button("Load older messages", key=f"gc_older_{sel_gid}"):
                 st.session_state[f"gc_limit_{sel_gid}"] = msg_limit + 30
+                st.session_state[f"gc_loading_older_{sel_gid}"] = True
                 st.rerun()
 
         msg_by_id = {m["id"]: m for m in messages}
@@ -5708,11 +5717,21 @@ def _groups_workspace_fragment():
             st.markdown(f'<div class="gc-pinned-bar">📌 <strong>Pinned:</strong> {pm["safe_text"]}</div>', unsafe_allow_html=True)
 
         last_read_id = int(active_g.get("last_read_message_id") or 0)
+        unread_count_in_feed = sum(
+            1 for m in messages if m["id"] > last_read_id and m["sender_id"] != user_email and m["message_kind"] != "system"
+        )
         unread_divider_shown = False
         prev_date_lbl = None
-        prev_sender = None
+        prev_msg_obj = None
 
-        st.markdown('<div aria-live="polite" aria-label="Chat messages">', unsafe_allow_html=True)
+        # Summarized live region (never reads every incoming message aloud)
+        if unread_count_in_feed > 0:
+            st.markdown(
+                f'<div class="sr-only" aria-live="polite">{unread_count_in_feed} unread message(s) in {html.escape(active_g["name"])}.</div>',
+                unsafe_allow_html=True,
+            )
+
+        st.markdown('<div class="gc-shell" role="feed" aria-label="Chat messages">', unsafe_allow_html=True)
         if not messages:
             st.caption("No messages yet. Start the conversation below.")
         for msg in messages:
@@ -5720,15 +5739,16 @@ def _groups_workspace_fragment():
             if d_lbl != prev_date_lbl:
                 st.markdown(f'<div class="gc-date-div">{html.escape(d_lbl)}</div>', unsafe_allow_html=True)
                 prev_date_lbl = d_lbl
-                prev_sender = None
+                prev_msg_obj = None
 
             if not unread_divider_shown and msg["id"] > last_read_id and msg["sender_id"] != user_email and msg["message_kind"] != "system":
                 st.markdown('<div class="gc-unread-div">New messages</div>', unsafe_allow_html=True)
                 unread_divider_shown = True
 
             is_mine = (msg["sender_id"] == user_email)
-            show_sender = (msg["sender_id"] != prev_sender)
-            prev_sender = msg["sender_id"] if msg["message_kind"] != "system" else None
+            is_grouped = should_group_messages(prev_msg_obj, msg, window_seconds=120)
+            show_sender = not is_grouped
+            prev_msg_obj = msg if msg["message_kind"] != "system" else None
             rep_msg = msg_by_id.get(msg.get("reply_to_id"))
             st.markdown(render_message_bubble_html(msg, is_mine=is_mine, show_sender=show_sender, reply_msg=rep_msg), unsafe_allow_html=True)
 
@@ -5758,12 +5778,48 @@ def _groups_workspace_fragment():
                     if is_mod and r_cols[-1].button("Pin", key=f"gc_pin_{msg['id']}"):
                         store.pin_message(sel_gid, msg["id"], user_email)
                         st.rerun()
-        st.markdown('</div>', unsafe_allow_html=True)
+
+        # Optimistic failed message retry card if last send failed
+        failed_draft = st.session_state.get(f"gc_failed_{sel_gid}")
+        if failed_draft:
+            st.markdown(
+                render_message_bubble_html(
+                    {
+                        "id": "failed",
+                        "sender_id": user_email,
+                        "message_kind": "text",
+                        "safe_text": html.escape(failed_draft),
+                        "text": failed_draft,
+                        "created_at": datetime.now(timezone.utc),
+                        "delivery_status": "failed",
+                    },
+                    is_mine=True,
+                    show_sender=True,
+                ),
+                unsafe_allow_html=True,
+            )
+            if st.button("Tap to retry failed message", key=f"gc_retry_{sel_gid}"):
+                try:
+                    store.send_message(sel_gid, user_email, failed_draft, reply_to_id=st.session_state.get(f"gc_reply_to_{sel_gid}"))
+                    st.session_state.pop(f"gc_failed_{sel_gid}", None)
+                    st.session_state.pop(f"gc_reply_to_{sel_gid}", None)
+                    st.rerun()
+                except GroupChatError as exc:
+                    st.warning(str(exc))
+
+        latest_badge = f" ({unread_count_in_feed} new)" if unread_count_in_feed > 0 else ""
+        st.markdown(
+            f'<div id="gc-feed-bottom"></div>'
+            f'<button type="button" class="gc-scroll-latest" '
+            f'onclick="document.getElementById(\'gc-feed-bottom\')?.scrollIntoView({{behavior:\'smooth\'}});">'
+            f'↓ Scroll to latest{latest_badge}</button></div>',
+            unsafe_allow_html=True,
+        )
 
         # Mark read when conversation is viewed
         store.mark_group_read(sel_gid, user_email)
 
-        # Composer
+        # Composer (sticky bottom bar)
         reply_id = st.session_state.get(f"gc_reply_to_{sel_gid}")
         if reply_id and reply_id in msg_by_id:
             rc1, rc2 = st.columns([4, 1])
@@ -5788,29 +5844,42 @@ def _groups_workspace_fragment():
             st.info(disabled_reason)
         else:
             draft_key = f"gc_draft_{sel_gid}"
-            em_cols = st.columns(len(ALLOWED_REACTIONS))
-            for ei, em in enumerate(ALLOWED_REACTIONS):
-                if em_cols[ei].button(em, key=f"gc_ins_em_{sel_gid}_{ei}"):
-                    st.session_state[draft_key] = (st.session_state.get(draft_key, "") + " " + em).strip()
+            st.markdown('<div class="gc-composer-bar">', unsafe_allow_html=True)
+            if st.session_state.get(f"gc_show_emojis_{sel_gid}"):
+                em_cols = st.columns(len(ALLOWED_REACTIONS))
+                for ei, em in enumerate(ALLOWED_REACTIONS):
+                    if em_cols[ei].button(em, key=f"gc_ins_em_{sel_gid}_{ei}"):
+                        st.session_state[draft_key] = (st.session_state.get(draft_key, "") + " " + em).strip()
+                        st.rerun()
+            c_emj, c_inp, c_snd = st.columns([0.55, 4.2, 0.75])
+            with c_emj:
+                if st.button("☺", key=f"gc_emoji_toggle_{sel_gid}", help="Insert emoji"):
+                    st.session_state[f"gc_show_emojis_{sel_gid}"] = not st.session_state.get(f"gc_show_emojis_{sel_gid}", False)
                     st.rerun()
-            msg_in = st.text_area(
-                "Message",
-                max_chars=MAX_MESSAGE_LENGTH,
-                height=80,
-                placeholder="Type a message (text only, @mention members)...",
-                key=draft_key,
-                label_visibility="collapsed",
-            )
+            with c_inp:
+                msg_in = st.text_area(
+                    "Message",
+                    max_chars=MAX_MESSAGE_LENGTH,
+                    height=72,
+                    placeholder="Type a message (text only, @mention members)...",
+                    key=draft_key,
+                    label_visibility="collapsed",
+                )
+            with c_snd:
+                if (msg_in or "").strip():
+                    if st.button("➤", type="primary", key=f"gc_send_btn_{sel_gid}", help="Send message"):
+                        try:
+                            store.send_message(sel_gid, user_email, msg_in, reply_to_id=reply_id)
+                            st.session_state.pop(f"gc_reply_to_{sel_gid}", None)
+                            st.session_state.pop(f"gc_failed_{sel_gid}", None)
+                            st.session_state[draft_key] = ""
+                            st.rerun()
+                        except GroupChatError as exc:
+                            st.session_state[f"gc_failed_{sel_gid}"] = msg_in
+                            st.warning(str(exc))
             if len(msg_in or "") >= 400:
                 st.caption(f"{len(msg_in)}/{MAX_MESSAGE_LENGTH} characters")
-            if st.button("Send", type="primary", key=f"gc_send_btn_{sel_gid}"):
-                try:
-                    store.send_message(sel_gid, user_email, msg_in, reply_to_id=reply_id)
-                    st.session_state.pop(f"gc_reply_to_{sel_gid}", None)
-                    st.session_state[draft_key] = ""
-                    st.rerun()
-                except GroupChatError as exc:
-                    st.warning(str(exc))
+            st.markdown('</div>', unsafe_allow_html=True)
 
     left_col, right_col = st.columns([1.15, 2.15])
     with left_col:

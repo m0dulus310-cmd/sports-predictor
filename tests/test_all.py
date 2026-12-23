@@ -4360,6 +4360,67 @@ def test_ucl_clubs_registry_and_thin_ratings():
     print("  [OK] UCL clubs registry, no duplicates, scores-only domestic leagues & thin ratings verified")
 
 
+def test_group_chat_refined_bubbles_grouping_and_two_accounts():
+    """Verify refined group chat UI: 75%/82% bubbles, 2-min grouping, 56px header, 72px rows, motion & two accounts."""
+    import tempfile
+    from datetime import datetime, timedelta, timezone
+    from src.core.group_chat_db import PersistentGroupChatStore
+    from src.core.group_chat_ui import (
+        GROUP_CHAT_CSS,
+        render_chat_header_html,
+        render_chat_list_row_html,
+        render_message_bubble_html,
+        should_group_messages,
+    )
+
+    # 1. CSS checks (laptop 75%, phone 82%, 72px list rows, 56px header, 150ms 6px rise, reduced motion)
+    assert "max-width: 82%" in GROUP_CHAT_CSS
+    assert "max-width: 75%" in GROUP_CHAT_CSS
+    assert "min-height: 72px" in GROUP_CHAT_CSS
+    assert "min-height: 56px" in GROUP_CHAT_CSS
+    assert "translateY(6px)" in GROUP_CHAT_CSS and "150ms" in GROUP_CHAT_CSS
+    assert "120ms" in GROUP_CHAT_CSS
+    assert "prefers-reduced-motion: reduce" in GROUP_CHAT_CSS
+
+    # 2. 2-minute grouping
+    t0 = datetime(2026, 12, 23, 10, 0, 0, tzinfo=timezone.utc)
+    m_a1 = {"id": 1, "sender_id": "alice@example.com", "message_kind": "text", "safe_text": "Hey", "text": "Hey", "created_at": t0}
+    m_a2 = {"id": 2, "sender_id": "alice@example.com", "message_kind": "text", "safe_text": "Ready?", "text": "Ready?", "created_at": t0 + timedelta(seconds=90)}
+    m_a3 = {"id": 3, "sender_id": "alice@example.com", "message_kind": "text", "safe_text": "Later", "text": "Later", "created_at": t0 + timedelta(minutes=5)}
+    assert should_group_messages(m_a1, m_a2, window_seconds=120) is True
+    assert should_group_messages(m_a2, m_a3, window_seconds=120) is False
+
+    b1 = render_message_bubble_html(m_a1, is_mine=False, show_sender=True)
+    b2 = render_message_bubble_html(m_a2, is_mine=False, show_sender=False, reply_msg=m_a1)
+    b_fail = render_message_bubble_html({**m_a3, "delivery_status": "failed"}, is_mine=True, show_sender=True)
+    assert "gc-first" in b1 and "alice" in b1
+    assert "gc-grouped" in b2 and "scrollIntoView" in b2
+    assert "Not sent, tap to retry" in b_fail and "✓" not in b_fail
+
+    # 3. Two-account DB behaviour (Alice & Bob)
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+        db_url = f"sqlite:///{os.path.join(tmpdir, 'gc_two_acct.db').replace(os.sep, '/')}"
+        store = PersistentGroupChatStore(db_url)
+        for em in ("alice@example.com", "bob@example.com"):
+            store.record_consent(em, {"adult": True, "community_guidelines": True, "terms": True, "privacy": True})
+
+        grp = store.create_group("alice@example.com", "Match Talk", "Premier League room")
+        store.join_group_by_code(grp["invite_code"], "bob@example.com")
+
+        msg1 = store.send_message(grp["id"], "alice@example.com", "Arsenal look strong today")
+        store.send_message(grp["id"], "bob@example.com", "Agreed, @alice!", reply_to_id=msg1["id"])
+        store.toggle_reaction(grp["id"], msg1["id"], "bob@example.com", "👍")
+
+        bob_groups = store.get_groups_for_user("bob@example.com")
+        assert len(bob_groups) == 1
+        hdr = render_chat_header_html(bob_groups[0])
+        row = render_chat_list_row_html(bob_groups[0], is_selected=True)
+        assert "Match Talk" in hdr and "2/50 members" in hdr
+        assert "gc-list-row is-selected" in row
+
+    print("  [OK] Refined group chat bubbles, 2-min grouping, header, retry & two-account flow verified")
+
+
 def main():
     """Run all tests."""
     print("=" * 60)
@@ -4427,6 +4488,7 @@ def main():
         ("Odds 90m Refresh, Budget & Lock", test_odds_90min_refresh_budget_lock_and_compaction),
         ("Match Popup Prediction, Odds & Gating", test_match_popup_full_prediction_odds_and_gating),
         ("UCL Clubs Registry & Thin Ratings", test_ucl_clubs_registry_and_thin_ratings),
+        ("Group Chat Refined UI & Two Accounts", test_group_chat_refined_bubbles_grouping_and_two_accounts),
     ]
     
     passed = 0
