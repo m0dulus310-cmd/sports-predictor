@@ -4168,6 +4168,64 @@ def _match_predictor_fragment():
 
     _, team_names = _cached_match_leagues_and_teams(db_path, sport, selected_league, db_sig)
 
+    is_ucl_selected = sport == "Football" and (
+        (sel_meta and sel_meta.get("api_id") == 2) or "Champions League" in str(selected_league)
+    )
+    if is_ucl_selected:
+        ucl_tab_pred, ucl_tab_clubs = st.tabs(["Match Prediction", "Clubs"])
+    else:
+        ucl_tab_pred = st.container()
+        ucl_tab_clubs = None
+
+    if ucl_tab_clubs is not None:
+        with ucl_tab_clubs:
+            from src.core.ucl_clubs import get_ucl_clubs_overview
+            ucl_search = st.text_input("Search Champions League clubs (by name or country)", key="ucl_club_search")
+            clubs_list = get_ucl_clubs_overview(db_path, search_query=ucl_search, include_qualifying=True)
+            if not clubs_list:
+                st.info("No Champions League clubs match your search.")
+            else:
+                st.caption(f"Showing {len(clubs_list)} participating club(s) · Initials only (no club crests).")
+                sel_club_name = st.selectbox(
+                    "Open club details",
+                    [c["name"] for c in clubs_list],
+                    key="ucl_selected_club",
+                )
+                for c in clubs_list[:30]:
+                    av = render_initials_circle_html(team_initials(c["name"]), variant="team", size=34)
+                    b_tone = "reliable" if c["data_quality_badge"] == "Full history" else ("neutral" if c["data_quality_badge"] == "Scores only" else "warning")
+                    st.markdown(
+                        f'<div class="card" style="display:flex;align-items:center;justify-content:space-between;padding:0.6rem 0.85rem;margin-bottom:0.45rem;">'
+                        f'<div style="display:flex;align-items:center;gap:0.6rem;">{av}<div><strong>{html.escape(c["name"])}</strong>'
+                        f'<div class="card-meta">{html.escape(c["country"])} · {html.escape(c["domestic_league"])} ({html.escape(c["domestic_status"])}) · {c["matches_saved"]} matches</div></div></div>'
+                        f'<div>{_badge_html(c["data_quality_badge"], b_tone)} {_badge_html(c["form_index_label"], "neutral")}</div>'
+                        f'</div>',
+                        unsafe_allow_html=True,
+                    )
+                chosen_club = next((c for c in clubs_list if c["name"] == sel_club_name), None)
+                if chosen_club:
+                    with st.expander(f"Club Profile: {chosen_club['name']} ({chosen_club['country']})", expanded=True):
+                        rat = chosen_club["rating"]
+                        if rat.get("not_enough_data"):
+                            st.warning(rat.get("reason") or "Not enough data")
+                        else:
+                            st.write(
+                                f"Cross-competition rating ({rat['matches_count']} matches): "
+                                f"**Attack {rat['attack_rating']}** · **Defence {rat['defence_rating']}** · "
+                                f"Form: **{chosen_club['form_index_label']}**"
+                            )
+                        if chosen_club["recent_results"]:
+                            st.markdown("**Recent results (all competitions):**")
+                            for rm in chosen_club["recent_results"]:
+                                st.write(f"- {rm['date']} ({rm['league']}): {rm['home_team']} {rm['score']} {rm['away_team']}")
+                        if chosen_club["upcoming_fixtures"]:
+                            st.markdown("**Upcoming fixtures:**")
+                            for um in chosen_club["upcoming_fixtures"]:
+                                st.write(f"- {um['date']} ({um['league']}): {um['home_team']} vs {um['away_team']}")
+
+    with ucl_tab_pred:
+        pass
+
     with c_home:
         home_team = st.selectbox("Home team", team_names, key=f"mp_home_{sport}_{selected_league}")
     with c_away:

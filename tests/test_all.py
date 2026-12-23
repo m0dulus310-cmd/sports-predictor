@@ -4291,6 +4291,75 @@ def test_match_popup_full_prediction_odds_and_gating():
     print("  [OK] Match popup across sports, fair odds, margin removal, Possible value, gating & finished games verified")
 
 
+def test_ucl_clubs_registry_and_thin_ratings():
+    """Verify UCL clubs registry: all clubs appear, no duplicates, thin ratings & scores-only domestic leagues."""
+    import json
+    import tempfile
+    from datetime import date, timedelta
+    from src.core.ucl_clubs import (
+        compute_shrunk_club_rating,
+        get_ucl_clubs_overview,
+        match_club_by_id_or_name,
+        register_missing_domestic_leagues_as_scores_only,
+        sync_ucl_clubs_from_cache,
+    )
+    from src.db.models import LeagueRegistry, Match, TeamRegistry, get_session, init_db
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+        db_path = os.path.join(tmpdir, "ucl_clubs.db")
+        cache_path = os.path.join(tmpdir, "ucl_teams.json")
+        init_db(db_path)
+
+        with open(cache_path, "w", encoding="utf-8") as f:
+            json.dump([
+                {"team": {"id": 42, "name": "Arsenal", "country": "England"}},
+                {"team": {"id": 541, "name": "Real Madrid", "country": "Spain"}},
+                {"team": {"id": 9991, "name": "FK Thin Club", "country": "Slovakia"}},
+                {"team": {"id": 9992, "name": "Arsenal", "country": "Argentina"}},
+            ], f)
+
+        # 1. Sync twice -> no duplicates by api_team_id
+        s1 = sync_ucl_clubs_from_cache(db_path, cache_path=cache_path, include_qualifying=True)
+        s2 = sync_ucl_clubs_from_cache(db_path, cache_path=cache_path, include_qualifying=True)
+        assert s1["total_clubs"] == 4 and s2["added"] == 0
+
+        # 2. Missing domestic league added as 'Scores only'
+        reg_res = register_missing_domestic_leagues_as_scores_only(db_path, ["Slovakia"])
+        assert reg_res["total_added_or_enabled"] == 1
+        sess = get_session(db_path)
+        slov_lg = sess.query(LeagueRegistry).filter_by(country="Slovakia").first()
+        assert slov_lg is not None and slov_lg.status == "Scores only"
+
+        # 3. Same-name clubs in different countries stay separate; uncertain name match is flagged
+        m_exact = match_club_by_id_or_name(sess, None, "Arsenal", country="Argentina")
+        assert m_exact["matched"] is True and m_exact["team"].api_team_id == 9992
+        m_uncertain = match_club_by_id_or_name(sess, None, "Arsena", country="")
+        assert m_uncertain["uncertain"] is True and len(m_uncertain["candidates"]) >= 1
+
+        # 4. Thin-data ratings: <5 matches -> not enough data; 6 matches -> shrunk rating
+        for i in range(6):
+            sess.add(Match(
+                external_id=f"ars_{i}", league="Premier League", season="2024",
+                match_date=date(2024, 9, 1) + timedelta(days=i * 7),
+                home_team="Arsenal", away_team="Opponent", home_score=2, away_score=0, result="H",
+            ))
+        sess.commit()
+        r_ok = compute_shrunk_club_rating(sess, "Arsenal")
+        r_thin = compute_shrunk_club_rating(sess, "FK Thin Club")
+        assert r_ok["not_enough_data"] is False and r_ok["attack_rating"] is not None
+        assert r_thin["not_enough_data"] is True and r_thin["attack_rating"] is None
+        sess.close()
+
+        # 5. Overview includes zero-match clubs marked 'Limited data'
+        ov = get_ucl_clubs_overview(db_path, cache_path=cache_path, include_qualifying=True)
+        by_id = {c["api_team_id"]: c for c in ov}
+        assert len(ov) == 4
+        assert by_id[9991]["data_quality_badge"] == "Limited data"
+        assert by_id[42]["data_quality_badge"] == "Scores only"
+
+    print("  [OK] UCL clubs registry, no duplicates, scores-only domestic leagues & thin ratings verified")
+
+
 def main():
     """Run all tests."""
     print("=" * 60)
@@ -4357,6 +4426,7 @@ def main():
         ("Today's Matches Resilience & Stale Alerts", test_today_matches_resilience_and_stale_alerts),
         ("Odds 90m Refresh, Budget & Lock", test_odds_90min_refresh_budget_lock_and_compaction),
         ("Match Popup Prediction, Odds & Gating", test_match_popup_full_prediction_odds_and_gating),
+        ("UCL Clubs Registry & Thin Ratings", test_ucl_clubs_registry_and_thin_ratings),
     ]
     
     passed = 0
