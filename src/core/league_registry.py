@@ -101,6 +101,72 @@ _REGION_MAP = {
 
 POPULAR_LEAGUE_IDS = (39, 140, 78, 135, 61, 2, 3, 40, 88, 94, 71, 253)
 
+# Permanent region for continental / international competitions (country is "World" so
+# the region must come from the competition itself, never its name alone).
+_CONTINENTAL_REGION_BY_API_ID = {
+    # Europe (UEFA)
+    2: "Europe", 3: "Europe", 4: "Europe", 5: "Europe", 848: "Europe",
+    # Africa (CAF)
+    6: "Africa", 12: "Africa",
+    # South America (CONMEBOL)
+    13: "South America",
+    # North America (CONCACAF)
+    16: "North America", 536: "North America", 808: "North America",
+    # Asia (AFC)
+    7: "Asia", 17: "Asia", 18: "Asia",
+    # World (FIFA / global)
+    1: "World", 8: "World", 15: "World",
+    # Oceania (OFC)
+    27: "Oceania",
+}
+
+_CONTINENTAL_CLUB_KEYWORDS = (
+    "champions league", "europa league", "conference league", "libertadores",
+    "club world cup", "arab club champions cup", "asean club championship",
+    "gulf champions league", "concacaf w champions cup", "oceania champions league",
+)
+
+_INTERNATIONAL_KEYWORDS = (
+    "world cup", "nations league", "africa cup of nations", "asian cup",
+    "euro championship", "european championship", "ofc nations cup",
+    "concacaf nations league", "asean championship",
+)
+
+
+def competition_type_for(name: str, country: str, cache_type: str) -> str:
+    """Explicit competition type: league | cup | continental | international."""
+    n = (name or "").lower()
+    c = (country or "").strip()
+    if c == "World":
+        for kw in _CONTINENTAL_CLUB_KEYWORDS:
+            if kw in n:
+                return "continental"
+        for kw in _INTERNATIONAL_KEYWORDS:
+            if kw in n:
+                return "international"
+    return "league" if (cache_type or "League") == "League" else "cup"
+
+
+def picker_region_for(api_id: int, name: str, country: str, region: str) -> str:
+    """Region used to sub-group international & continental competitions."""
+    if (country or "").strip() == "World":
+        return _CONTINENTAL_REGION_BY_API_ID.get(int(api_id), "World")
+    return region or "Other"
+
+
+PICKER_REGION_ORDER = ["Europe", "Africa", "South America", "North America", "Asia", "Oceania", "World", "Other"]
+
+
+def picker_region_rank(region: str) -> int:
+    try:
+        return PICKER_REGION_ORDER.index(region)
+    except ValueError:
+        return len(PICKER_REGION_ORDER)
+
+
+def is_continental_competition(competition_type: str, country: str) -> bool:
+    return competition_type in ("continental", "international") or (country or "").strip() == "World"
+
 
 def infer_region(country: str) -> str:
     return _REGION_MAP.get(country or "", "Other")
@@ -206,6 +272,7 @@ def sync_league_registry_from_cache(
             tier = r.get("tier") or "scores_only"
             csv_entry = csv_by_id.get(api_id)
             csv_code = (active_by_id.get(api_id) or {}).get("csv_code") or (csv_entry or {}).get("csv_code")
+            comp_type = competition_type_for(name, country, str(r.get("type") or "League"))
 
             if api_id in active_by_id:
                 default_status = "Active" if tier == "full_stats" else "Scores only"
@@ -230,6 +297,7 @@ def sync_league_registry_from_cache(
                 existing.current_season = r.get("current_season") or existing.current_season
                 existing.coverage_tier = tier
                 existing.division_tier = div_tier
+                existing.competition_type = comp_type
                 existing.has_events = 1 if r.get("events") else 0
                 existing.has_lineups = 1 if r.get("lineups") else 0
                 existing.has_stats = 1 if r.get("statistics_fixtures") else 0
@@ -246,6 +314,7 @@ def sync_league_registry_from_cache(
                         country_code=str(r.get("country_code") or ""),
                         region=infer_region(country),
                         league_type=str(r.get("type") or "League"),
+                        competition_type=comp_type,
                         current_season=r.get("current_season"),
                         coverage_tier=tier,
                         has_fixtures=1,
@@ -291,6 +360,7 @@ def list_registry_leagues(
                 "country": r.country,
                 "country_code": country_badge(r.country, r.country_code),
                 "region": r.region,
+                "competition_type": r.competition_type,
                 "coverage_tier": r.coverage_tier,
                 "quality_badge": "Full stats" if r.coverage_tier == "full_stats" else ("Scores only" if r.coverage_tier == "scores_only" else "Minimal"),
                 "status": r.status,
@@ -330,14 +400,26 @@ def get_picker_leagues(
     search_query: str = "",
     only_with_data: bool = True,
     favorite_api_ids: Optional[List[int]] = None,
+    show_empty: bool = False,
 ) -> List[Dict]:
-    """Fast league picker feed grouped by Favourites, Popular, and Region/Country, keyed by api_id."""
+    """Fast league picker feed keyed by api_id.
+
+    Group order: Favourites, Popular, International & continental competitions
+    (sub-grouped by permanent region with a globe label), then Region · Country.
+
+    Competitions with saved matches are never hidden. Competitions with no saved
+    matches are shown only when ``show_empty`` is true and are marked 'Data loading'.
+    """
     init_db(db_path)
     session = get_session(db_path)
     fav_set = {int(x) for x in (favorite_api_ids or [])}
     try:
         q = session.query(LeagueRegistry).filter(LeagueRegistry.status != "Disabled")
-        if only_with_data:
+        # Never hide a competition that has saved matches. No-data competitions are
+        # included only when show_empty is requested.
+        if show_empty:
+            pass
+        elif only_with_data:
             q = q.filter(LeagueRegistry.matches_saved > 0)
         if search_query and search_query.strip():
             term = f"%{search_query.strip()}%"
@@ -353,36 +435,67 @@ def get_picker_leagues(
             limited = (0 < saved < 20)
             div_tier = int(getattr(r, "division_tier", 1) or 1)
             b = country_badge(r.country, r.country_code)
-            q_badge = "Full stats" if r.coverage_tier == "full_stats" else "Scores only"
-            lim_txt = " · Limited data" if limited else ""
+            q_badge = "Full stats" if r.coverage_tier == "full_stats" else ("Scores only" if r.coverage_tier == "scores_only" else "Minimal")
+            comp_type = getattr(r, "competition_type", "league") or "league"
+            is_continental = is_continental_competition(comp_type, r.country)
+            region = picker_region_for(r.api_id, r.name, r.country, r.region)
+            data_loading = saved == 0
+            lim_txt = " · Data loading" if data_loading else (" · Limited data" if limited else "")
             short_lbl = format_league_label(r.name, r.country, r.country_code, with_badge=False, division_tier=div_tier)
-            disp_lbl = f"{format_league_label(r.name, r.country, r.country_code, with_badge=True, division_tier=div_tier)} · {q_badge}{lim_txt}"
+            if is_continental:
+                globe = "🌍"
+                short_lbl = f"{globe} {region}: {r.name}"
+                disp_lbl = f"{short_lbl} · {q_badge}{lim_txt}"
+            else:
+                disp_lbl = f"{format_league_label(r.name, r.country, r.country_code, with_badge=True, division_tier=div_tier)} · {q_badge}{lim_txt}"
             is_fav = r.api_id in fav_set
             is_pop = r.api_id in POPULAR_LEAGUE_IDS
-            group_name = "Favourites" if is_fav else ("Popular" if is_pop else f"{r.region} · {r.country}")
+            if is_fav:
+                group_name, group_order, region_rank = "Favourites", 0, 0
+                sort_region, sort_country = "", ""
+            elif is_pop:
+                group_name, group_order, region_rank = "Popular", 1, 0
+                sort_region, sort_country = "", ""
+            elif is_continental:
+                group_name = f"🌍 International & continental — {region}"
+                group_order, region_rank = 2, picker_region_rank(region)
+                sort_region, sort_country = region, ""
+            else:
+                group_name = f"{r.region} · {r.country}"
+                group_order, region_rank = 3, 0
+                sort_region, sort_country = r.region, r.country
             items.append({
                 "api_id": r.api_id,
                 "name": r.name,
                 "country": r.country,
                 "badge": b,
-                "region": r.region,
+                "region": region,
                 "division_tier": div_tier,
                 "short_label": short_lbl,
                 "display_label": disp_lbl,
                 "quality_badge": q_badge,
                 "limited_data": limited,
+                "data_loading": data_loading,
                 "is_favorite": is_fav,
                 "is_popular": is_pop,
+                "is_continental": is_continental,
+                "competition_type": comp_type,
                 "group": group_name,
+                "group_order": group_order,
+                "region_rank": region_rank,
+                "sort_region": sort_region,
+                "sort_country": sort_country,
                 "matches_saved": saved,
                 "status": r.status,
             })
         items.sort(
             key=lambda x: (
-                0 if x["is_favorite"] else (1 if x["is_popular"] else 2),
+                x["group_order"],
+                x["region_rank"],
                 1 if x["limited_data"] else 0,
-                x["region"],
-                x["country"],
+                1 if x["data_loading"] else 0,
+                x["sort_region"],
+                x["sort_country"],
                 x["division_tier"],
                 x["name"],
             )

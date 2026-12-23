@@ -4079,22 +4079,84 @@ def _match_predictor_fragment():
 
     c_lg, c_home, c_away, c_go = st.columns([1.4, 1.2, 1.2, 0.9])
     with c_lg:
-        # Remember last chosen api_id across reruns
-        last_api_id = st.session_state.get("mp_league_api_id")
-        if sport == "Football" and last_api_id in label_by_api_id:
-            st.session_state[f"mp_league_{sport}"] = label_by_api_id[last_api_id]
-        if st.session_state.get(f"mp_league_{sport}") not in display_labels:
-            st.session_state[f"mp_league_{sport}"] = display_labels[0]
+        # League is identified by permanent api_id, never by name. The choice lives in
+        # session state and in the page address (?league=ID) so it survives re-runs,
+        # page switches, popups and sport changes.
+        label_by_api_id: Dict[int, str] = {}
+        meta_by_api_id: Dict[int, dict] = {}
+        if picker_rows:
+            display_labels = [r["display_label"] for r in picker_rows]
+            meta_by_api_id = {r["api_id"]: r for r in picker_rows}
+            label_by_api_id = {r["api_id"]: r["display_label"] for r in picker_rows}
+        else:
+            display_labels = league_names
+
+        # Resolve the chosen league id: live widget value > URL param > saved state > default.
+        widget_key = f"mp_league_{sport}"
+        current_label = st.session_state.get(widget_key)
+        current_api_id = None
+        if sport == "Football" and current_label in label_by_api_id.values():
+            current_api_id = next((aid for aid, lbl in label_by_api_id.items() if lbl == current_label), None)
+        url_api_id = None
+        if sport == "Football":
+            try:
+                url_val = st.query_params.get("league")
+                if url_val:
+                    url_api_id = int(url_val)
+            except (TypeError, ValueError):
+                url_api_id = None
+        if current_api_id is not None:
+            chosen_api_id = current_api_id
+        elif url_api_id is not None and url_api_id in label_by_api_id:
+            chosen_api_id = url_api_id
+        elif sport == "Football" and st.session_state.get("mp_league_api_id") in label_by_api_id:
+            chosen_api_id = st.session_state["mp_league_api_id"]
+        elif picker_rows:
+            chosen_api_id = picker_rows[0]["api_id"]
+        else:
+            chosen_api_id = None
+
+        chosen_label = label_by_api_id.get(chosen_api_id) if chosen_api_id is not None else None
+        if chosen_label is None and display_labels:
+            chosen_label = display_labels[0]
+            if sport == "Football" and picker_rows:
+                chosen_api_id = picker_rows[0]["api_id"]
+
+        # Persist the choice without overwriting a user selection made this run.
+        if chosen_label is not None:
+            st.session_state[widget_key] = chosen_label
+        if sport == "Football" and chosen_api_id is not None:
+            st.session_state["mp_league_api_id"] = chosen_api_id
+            try:
+                if st.query_params.get("league") != str(chosen_api_id):
+                    st.query_params["league"] = str(chosen_api_id)
+            except Exception:
+                pass
+
         selected_label = st.selectbox(
             "League",
             display_labels,
-            key=f"mp_league_{sport}",
+            key=widget_key,
         )
-        sel_meta = meta_by_label.get(selected_label)
+        # React to a fresh user pick: update the stored id and the page address.
+        if sport == "Football" and picker_rows:
+            sel_meta = meta_by_api_id.get(chosen_api_id)
+            # If the widget value moved, remap to the newly picked api_id.
+            picked_api_id = next((aid for aid, lbl in label_by_api_id.items() if lbl == selected_label), None)
+            if picked_api_id is not None and picked_api_id != chosen_api_id:
+                chosen_api_id = picked_api_id
+                sel_meta = meta_by_api_id.get(chosen_api_id)
+                st.session_state[widget_key] = sel_meta["display_label"]
+                st.session_state["mp_league_api_id"] = chosen_api_id
+                try:
+                    st.query_params["league"] = str(chosen_api_id)
+                except Exception:
+                    pass
+        else:
+            sel_meta = None
         selected_league = sel_meta["name"] if sel_meta else selected_label
         if sport == "Football" and sel_meta:
-            st.session_state["mp_league_api_id"] = sel_meta["api_id"]
-            st.caption(f"{sel_meta['group']} · {sel_meta['matches_saved']} matches")
+            st.caption(f"{sel_meta['group']} · {sel_meta['matches_saved']} matches" + (" · Data loading" if sel_meta.get("data_loading") else ""))
             fav_ids = st.session_state.setdefault("favorite_league_ids", [39, 140, 2])
             is_fav = sel_meta["api_id"] in fav_ids
             if st.button("★ Unfavourite" if is_fav else "☆ Favourite", key="mp_fav_toggle"):
