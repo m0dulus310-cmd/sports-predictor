@@ -297,6 +297,17 @@
       "effective_interval_minutes": 90,
       "odds_budget_remaining": 40,
       "error": null
+    },
+    {
+      "timestamp": "2026-12-26 07:29:22",
+      "status": "skipped_no_games",
+      "requests_used": 0,
+      "games_updated": 0,
+      "snapshots_saved": 0,
+      "interval_stretched": false,
+      "effective_interval_minutes": 90,
+      "odds_budget_remaining": 40,
+      "error": null
     }
   ],
   "last_refresh_at": null
