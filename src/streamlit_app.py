@@ -4076,6 +4076,14 @@ def _match_predictor_fragment():
     db_path = get_db_path()
     db_sig = _db_mtime_sig(db_path)
 
+    try:
+        from src.core.sport_health import get_sport_health_summary
+        _sp_health = next((r for r in get_sport_health_summary(db_path) if r["sport"] == sport), None)
+        if _sp_health and _sp_health["status"] != "Working":
+            st.caption(f"Status: **{_sp_health['status']}** — {_sp_health['status_note']}")
+    except Exception:
+        pass
+
     league_names, _ = _cached_match_leagues_and_teams(db_path, sport, None, db_sig)
     if not league_names:
         st.info(f"No {sport} matches saved yet.")
@@ -4115,6 +4123,7 @@ def _match_predictor_fragment():
             meta_by_label = {}
             label_by_api_id = {}
     else:
+        picker_rows = []
         display_labels = league_names
         meta_by_label = {}
         label_by_api_id = {}
@@ -6331,6 +6340,31 @@ def render_admin_page():
     from src.core.smart_scheduler import SmartScheduler
 
     db_path = get_db_path()
+    st.markdown("### Sport Health Monitor")
+    try:
+        from src.core.sport_health import get_sport_health_summary
+        _sh_rows = get_sport_health_summary(db_path)
+        for _sh in _sh_rows:
+            if _sh.get("is_stale_24h"):
+                st.warning(f"{_sh['sport']}: {_sh['status_note']}")
+        st.dataframe(
+            [
+                {
+                    "Sport": r["sport"],
+                    "Status": r["status"],
+                    "Games": r["games_saved"],
+                    "Next 36h WAT": r["upcoming_36h"],
+                    "Latest Date": r["max_date"] or "None",
+                    "Key Set": "Yes" if r["key_configured"] else "No",
+                }
+                for r in _sh_rows
+            ],
+            use_container_width=True,
+            hide_index=True,
+        )
+    except Exception:
+        st.caption("Sport health monitor unavailable.")
+
     st.markdown("### Odds Refresh & Budget Monitor")
     try:
         from datetime import date as _date_cls

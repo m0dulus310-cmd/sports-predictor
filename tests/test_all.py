@@ -4462,6 +4462,88 @@ def test_no_bundesliga_fallback_and_league_team_sync():
     print("  [OK] League-to-team mapping verified: zero Bundesliga fallback across UCL, PL & empty leagues")
 
 
+def test_all_sports_health_isolation_settlement_and_pages():
+    """Verify 4-sport health census, >24h alerts, settlement rules, prediction variety & Match Predictor page per sport."""
+    import tempfile
+    from datetime import date, datetime, timedelta
+    from streamlit.testing.v1 import AppTest
+    from src.core.sport_health import get_sport_health_summary
+    from src.core.telegram_notifier import send_sport_health_alert
+    from src.core.today_matches import build_today_matches_view
+    from src.db.models import BasketballMatch, BasketballTeamGameStats, Match, get_session, init_db
+    from src.sports.basketball.backtest.predict import BasketballBacktestEngine
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+        db_path = os.path.join(tmpdir, "sport_health.db")
+        tg_state = os.path.join(tmpdir, "tg_state.json")
+        init_db(db_path)
+        ref_now = datetime(2026, 12, 23, 12, 0, 0)
+        sess = get_session(db_path)
+        # Stale Football (>24h) + fresh Basketball upcoming in 36h WAT
+        sess.add(Match(external_id="sh_fb_1", league="Premier League", season="2026", match_date=date(2026, 12, 19), home_team="Arsenal", away_team="Chelsea", home_score=2, away_score=1, result="H"))
+        sess.add(BasketballMatch(external_id="sh_bb_1", league="NBA", season="2026-27", match_date=date(2026, 12, 23), kickoff_utc=ref_now + timedelta(hours=5), fixture_status="NS", home_team="Boston Celtics", away_team="Miami Heat"))
+        sess.add(BasketballMatch(external_id="sh_bb_2", league="NBA", season="2026-27", match_date=date(2026, 12, 23), kickoff_utc=ref_now + timedelta(hours=7), fixture_status="NS", home_team="Denver Nuggets", away_team="Utah Jazz"))
+        sess.commit()
+
+        # Stats with different strengths -> prediction variety + no draws
+        b1_h = BasketballTeamGameStats(match_id=1, team_name="Boston Celtics", is_home=1, has_enough_data_l5=1, l5_pts_for=120.0, l5_pts_against=104.0, l10_pts_for=118.0, l10_pts_against=105.0, l5_fg_pct=0.50, l5_3p_pct=0.40, l5_rebounds=46.0, l5_assists=28.0, l5_turnovers=11.0, l5_wins=5, l5_losses=0, home_l10_wins=10, home_l10_losses=1, rest_days=2)
+        b1_a = BasketballTeamGameStats(match_id=1, team_name="Miami Heat", is_home=0, has_enough_data_l5=1, l5_pts_for=102.0, l5_pts_against=114.0, l10_pts_for=103.0, l10_pts_against=113.0, l5_fg_pct=0.43, l5_3p_pct=0.33, l5_rebounds=41.0, l5_assists=21.0, l5_turnovers=15.0, l5_wins=1, l5_losses=4, away_l10_wins=3, away_l10_losses=8, rest_days=1)
+        b2_h = BasketballTeamGameStats(match_id=2, team_name="Denver Nuggets", is_home=1, has_enough_data_l5=1, l5_pts_for=105.0, l5_pts_against=115.0, l10_pts_for=106.0, l10_pts_against=114.0, l5_fg_pct=0.44, l5_3p_pct=0.34, l5_rebounds=42.0, l5_assists=22.0, l5_turnovers=14.0, l5_wins=1, l5_losses=4, home_l10_wins=4, home_l10_losses=6, rest_days=0)
+        b2_a = BasketballTeamGameStats(match_id=2, team_name="Utah Jazz", is_home=0, has_enough_data_l5=1, l5_pts_for=122.0, l5_pts_against=106.0, l10_pts_for=120.0, l10_pts_against=108.0, l5_fg_pct=0.51, l5_3p_pct=0.39, l5_rebounds=47.0, l5_assists=27.0, l5_turnovers=11.0, l5_wins=4, l5_losses=1, away_l10_wins=8, away_l10_losses=3, rest_days=3)
+        sess.close()
+
+        eng = BasketballBacktestEngine(db_path)
+        p1 = {p["type"]: p for p in eng.predictor.make_all_predictions(b1_h, b1_a)}
+        p2 = {p["type"]: p for p in eng.predictor.make_all_predictions(b2_h, b2_a)}
+        # Basketball never predicts a Draw and produces different outputs for different teams
+        assert p1["game_winner"]["pick"] in ("H", "A") and p2["game_winner"]["pick"] in ("H", "A")
+        assert p1["game_winner"]["pick"] != p2["game_winner"]["pick"]
+        # Overtime-inclusive final score settlement (H vs A, never Draw)
+        m_ot = BasketballMatch(home_score=112, away_score=109, home_ot=12, away_ot=9)
+        assert eng.predictor.evaluate_prediction({"type": "game_winner", "pick": "H"}, m_ot) is True
+        eng.close()
+
+        # Sport health census detects stale Football (>24h) and sends deduplicated Telegram alert
+        summary = {r["sport"]: r for r in get_sport_health_summary(db_path, now_dt=ref_now)}
+        assert summary["Football"]["is_stale_24h"] is True
+        assert summary["Basketball"]["status"] == "Working"
+        assert summary["Ice Hockey"]["status"] == "Not loaded"
+
+        sent_payloads = []
+        def fake_post(url, json=None, timeout=10):
+            sent_payloads.append(json)
+            class R:
+                status_code = 200
+                def raise_for_status(self): pass
+                def json(self): return {"ok": True}
+            return R()
+
+        al = send_sport_health_alert(db_path, state_file=tg_state, token="123456:fake", chat_id="999", http_post=fake_post)
+        assert al["sent"] is True and "Football" in sent_payloads[0]["text"]
+        al_dup = send_sport_health_alert(db_path, state_file=tg_state, token="123456:fake", chat_id="999", http_post=fake_post)
+        assert al_dup["status"] == "already_sent" and len(sent_payloads) == 1
+
+        # Basketball Today's matches works in 36h WAT window
+        bb_v = build_today_matches_view(db_path, "Basketball", allow_log=False, current_utc=ref_now, window_hours=36)
+        assert len(bb_v["all_cards"]) == 2
+
+    # AppTest across Football, Basketball & American Football on Match Predictor (no UnboundLocalError)
+    at = AppTest.from_file(os.path.join(project_root, "src", "streamlit_app.py"), default_timeout=60)
+    at.run()
+    for btn_key, expected_lg_key in [
+        ("nav_bridge_Sport_Football", "mp_league_Football"),
+        ("nav_bridge_Sport_Basketball", "mp_league_Basketball"),
+        ("nav_bridge_Sport_NFL", "mp_league_American Football"),
+    ]:
+        [b for b in at.button if b.key == btn_key][0].click().run()
+        [b for b in at.button if b.key == "nav_bridge_Match"][0].click().run()
+        assert not at.exception
+        sbs = [s for s in at.selectbox if s.key == expected_lg_key]
+        assert len(sbs) == 1 and len(sbs[0].options) >= 1, f"{expected_lg_key} missing or empty!"
+
+    print("  [OK] 4-sport health, >24h alerts, settlement, variety & per-sport Match Predictor verified")
+
+
 def main():
     """Run all tests."""
     print("=" * 60)
@@ -4531,6 +4613,7 @@ def main():
         ("UCL Clubs Registry & Thin Ratings", test_ucl_clubs_registry_and_thin_ratings),
         ("Group Chat Refined UI & Two Accounts", test_group_chat_refined_bubbles_grouping_and_two_accounts),
         ("No Bundesliga Fallback & League Sync", test_no_bundesliga_fallback_and_league_team_sync),
+        ("All Sports Health, Settlement & Pages", test_all_sports_health_isolation_settlement_and_pages),
     ]
     
     passed = 0

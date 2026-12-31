@@ -524,6 +524,39 @@ def send_odds_health_alert(
     return {"ok": True, "status": "sent", "sent": True, "error": None}
 
 
+def send_sport_health_alert(
+    db_path: str,
+    state_file: str = TELEGRAM_STATE_FILE,
+    token: Optional[str] = None,
+    chat_id: Optional[str] = None,
+    http_post: Optional[Callable] = None,
+) -> Dict:
+    """Send a deduplicated Telegram alert if any active sport's data is >24h stale."""
+    if not is_telegram_enabled(state_file):
+        return {"ok": True, "status": "disabled", "sent": False, "error": None}
+
+    from src.core.sport_health import get_sport_health_summary
+
+    stale_sports = [r for r in get_sport_health_summary(db_path) if r.get("is_stale_24h")]
+    if not stale_sports:
+        return {"ok": True, "status": "healthy", "sent": False, "error": None}
+
+    today_str = now_wat().date().isoformat()
+    alert_key = f"sport_stale:{today_str}:{','.join(r['sport'] for r in stale_sports)}"
+    state = load_telegram_state(state_file)
+    if alert_key in state.get("sport_alert_keys", {}):
+        return {"ok": True, "status": "already_sent", "sent": False, "error": None}
+
+    lines = ["OddVault Sport Health Alert (>24h stale)"] + [f"- {r['sport']}: {r['status_note']}" for r in stale_sports]
+    res = _send_telegram_text("\n".join(lines), token=token, chat_id=chat_id, http_post=http_post)
+    if not res["ok"]:
+        return {"ok": False, "status": "failed", "sent": False, "error": res["error"]}
+
+    state.setdefault("sport_alert_keys", {})[alert_key] = now_wat().strftime("%Y-%m-%d %H:%M:%S WAT")
+    save_telegram_state(state, state_file)
+    return {"ok": True, "status": "sent", "sent": True, "error": None}
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Telegram daily notifications helper")
     parser.add_argument("--find-chat-id", action="store_true", help="Look up your Telegram chat ID after messaging your bot")
