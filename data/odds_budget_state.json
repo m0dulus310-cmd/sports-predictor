@@ -2,17 +2,6 @@
   "daily_odds_requests": {},
   "runs": [
     {
-      "timestamp": "2026-12-27 19:30:52",
-      "status": "skipped_no_games",
-      "requests_used": 0,
-      "games_updated": 0,
-      "snapshots_saved": 0,
-      "interval_stretched": false,
-      "effective_interval_minutes": 90,
-      "odds_budget_remaining": 40,
-      "error": null
-    },
-    {
       "timestamp": "2026-12-27 23:03:23",
       "status": "skipped_no_games",
       "requests_used": 0,
@@ -322,6 +311,17 @@
     },
     {
       "timestamp": "2027-01-01 20:57:12",
+      "status": "skipped_no_games",
+      "requests_used": 0,
+      "games_updated": 0,
+      "snapshots_saved": 0,
+      "interval_stretched": false,
+      "effective_interval_minutes": 90,
+      "odds_budget_remaining": 40,
+      "error": null
+    },
+    {
+      "timestamp": "2027-01-01 23:25:33",
       "status": "skipped_no_games",
       "requests_used": 0,
       "games_updated": 0,
